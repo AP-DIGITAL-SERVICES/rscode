@@ -280,14 +280,23 @@ impl Workbench {
         self.webview_panels.panels.iter().any(|panel| panel.shows(editor))
     }
 
-    /// The body of a webview editor: an empty box the native view is placed over once laid out.
-    pub(super) fn webview_editor_body(&self, editor: &OpenEditor) -> Div {
+    /// The body of a webview editor: an empty box the native view is placed over once laid out. `shown` is the
+    /// shown editor's scheme, path and model id, taken before the call so the editor's borrow ends there.
+    pub(super) fn webview_editor_body(&mut self, shown: &(String, PathBuf, u32), window: &mut Window, cx: &mut Context<Self>) -> Div {
         // webviewEditor.ts `claimWebview` for its own group only: a panel the modal part shows too is the modal's.
         let modal = self.modal_active_editor().filter(|_| self.editors.id != crate::editor::MODAL_GROUP);
-        if modal.is_some_and(|modal| self.webview_panels.panels.iter().any(|panel| panel.shows(editor) && panel.shows(modal))) {
+        if modal.is_some_and(|modal| self.webview_panels.panels.iter().any(|panel| panel.covers(shown) && panel.shows(modal))) {
             return div().flex_1().min_h_0();
         }
-        self.webview_body(|panel| panel.shows(editor), self.color("editor.background"))
+        // webviewEditor.ts `claimWebview` for the group that shows the panel: its editor may have moved to another
+        // window (an auxiliary one's) since the webview was made, and a macOS element only draws in its own window.
+        let claim = self.webview_panels.panels.iter_mut().find(|panel| panel.covers(shown));
+        if let Some(panel) = claim {
+            if let Some(webview) = &mut panel.webview {
+                webview.reattach(window, cx);
+            }
+        }
+        self.webview_body(|panel| panel.covers(shown), self.color("editor.background"))
     }
 
     /// The box the webview of the first matching panel shows in: its element where GPUI draws the view as one, else

@@ -30,6 +30,9 @@ pub(super) struct Native {
     /// The view as an element of GPUI's content (`Native::element`): GPUI frames, shows and hides it, gives it the
     /// keyboard while its focus handle is focused, and leaves the cursor to it while the pointer is over it.
     element: Option<NativeView>,
+    /// The window the element shows in. An element only resolves in the window that made it, so the element is
+    /// remade (`Native::reattach`) when the webview's editor body is drawn in another.
+    window: Option<gpui::AnyWindowHandle>,
 }
 
 /// WebKit needs AppKit's main thread, which unit tests do not run on.
@@ -42,7 +45,7 @@ impl Native {
         let view = web_view(resources, url);
         view.setHidden(true);
         gpui_view(window).addSubview(&view);
-        Native { view, element: None }
+        Native { view, element: None, window: None }
     }
 
     /// A webview GPUI draws as an element of the window's content, where elements painted after it cover it and the
@@ -53,12 +56,13 @@ impl Native {
         // SAFETY: `view` is a live WKWebView, an NSView, made above and in no view hierarchy. GPUI retains it until the
         // last clone of the element drops; this file leaves its frame, hidden state and superview to GPUI then (`hide`,
         // `release_keyboard`, `Drop`).
+        let handle = Window::window_handle(window);
         match unsafe { NativeView::new(NonNull::from(&*view).cast(), window, cx) } {
-            Ok(element) => Native { view, element: Some(element) },
+            Ok(element) => Native { view, element: Some(element), window: Some(handle) },
             Err(_) => {
                 view.setHidden(true);
                 gpui_view(window).addSubview(&view);
-                Native { view, element: None }
+                Native { view, element: None, window: None }
             }
         }
     }
@@ -66,6 +70,37 @@ impl Native {
     /// The element that shows the view, for a webview made by `element`.
     pub(super) fn native_element(&self) -> Option<NativeView> {
         self.element.clone()
+    }
+
+    /// `webviewEditor.ts` `claimWebview` for an element: the editor group the webview's panel moved to lives in
+    /// another window, and a GPUI element only resolves in the window that made it. The element is rebuilt for
+    /// `window` around the same WKWebView, so the panel's body draws the webview in the window it moved to.
+    pub(super) fn reattach(&mut self, window: &mut Window, cx: &mut App) {
+        if self.element.is_none() || self.window == Some(Window::window_handle(window)) {
+            return;
+        }
+        // The old element drops before the view is attached again: `NativeView::new` needs the view out of every
+        // view hierarchy, which this drop ensures — a draw's clones of the element die with its arena, so this
+        // handle's is the last — and the old attachment's drop would remove the view from the new window's
+        // hierarchy were it to run after the view was attached there.
+        self.element = None;
+        // SAFETY: `view` is a live WKWebView, an NSView, made by `new`/`element`, alive in `self`, and out of
+        // every view hierarchy now that the old element dropped. GPUI retains it until the last clone of the
+        // element drops; this file leaves its frame, hidden state and superview to GPUI then (`hide`,
+        // `release_keyboard`, `Drop`).
+        let handle = Window::window_handle(window);
+        match unsafe { NativeView::new(NonNull::from(&*self.view).cast(), window, cx) } {
+            Ok(element) => {
+                self.element = Some(element);
+                self.window = Some(handle);
+            }
+            Err(_) => {
+                // As `element`'s fallback: the placed path shows the view.
+                self.view.setHidden(true);
+                gpui_view(window).addSubview(&self.view);
+                self.window = None;
+            }
+        }
     }
 
     /// The focus handle that gives the view the keyboard, for a webview made by `element`.

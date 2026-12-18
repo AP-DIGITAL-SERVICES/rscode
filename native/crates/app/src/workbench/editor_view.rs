@@ -100,8 +100,11 @@ const FOLD_CONTROLS_FADE: Duration = Duration::from_millis(500);
 impl Workbench {
     /// `secondary`: the drawn secondary side when the active editor is a side by side editor; `preferences`: the drawn
     /// Settings or Keyboard Shortcuts editor when the active editor is one.
-    pub(super) fn text_editor_part(&self, secondary: Option<gpui::AnyElement>, preferences: Option<gpui::AnyElement>, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    pub(super) fn text_editor_part(&mut self, secondary: Option<gpui::AnyElement>, preferences: Option<gpui::AnyElement>, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let editor = self.editors.pane_editor().expect("text editor part is drawn only with an editor open");
+        // The shown editor's key, taken up front: the body's closures borrow `self` mutably, so the editor's borrow
+        // can't reach them.
+        let shown_editor = (editor.document().scheme.clone(), editor.document().path.clone(), editor.model_id);
         if !self.editor_groups.drawing_inactive {
             self.schedule_unusual_line_terminators_check(editor, window, cx);
             self.forget_action_bar_items(TAB_ACTIONS);
@@ -114,7 +117,7 @@ impl Workbench {
         // The title's add tab buttons and editor actions share one key context (it clones every setting's context key),
         // built when the first of them asks for it.
         let context = OnceCell::new();
-        self.measure_group_height(part)
+        let part = self.measure_group_height(part)
             .map(|part| match show_tabs {
                 "multiple" => part.child(self.tab_strip(&context, window, cx)),
                 "single" => part.child(self.single_editor_tab_title(self.active_text_editor_control().unwrap_or(editor), breadcrumbs, &context, window, cx)),
@@ -142,23 +145,45 @@ impl Workbench {
             .map(|part| match self.editors.active_diff() {
                 Some(crate::diff_editor::DiffInput { custom: Some(custom), .. }) => part.child(self.custom_editor_diff_body(custom.inline, cx)),
                 Some(diff) => part.child(self.diff_editor_body(diff, diff.modified_editor.as_ref().unwrap_or(editor), window, cx)),
-                None if self.playground_active() => part,
-                None if editor.document().scheme == super::modal_editor_group::PREFERENCES_EDITOR_SCHEME => part.children(preferences),
-                None if matches!(editor.document().scheme.as_str(), super::extension_editor::EXTENSION_EDITOR_SCHEME | super::welcome_page::WALKTHROUGH_SCHEME | super::disassembly_view::DISASSEMBLY_SCHEME) => part,
-                // A restored webview whose extension is unavailable shows its error (webview_panels.rs).
-                None if self.shows_webview(editor) && editor.document().open_error.is_none() => part.child(self.webview_editor_body(editor)),
-                None if self.editors.active_tab().is_some_and(|tab| tab.document().scheme == crate::notebook::NOTEBOOK_EDITOR_SCHEME) => part.child(self.notebook_editor_body(window, cx)),
-                None if self.editors.active_multi_diff().is_some() => part,
-                None if editor.document().scheme == TERMINAL_EDITOR_SCHEME => part.child(self.terminal_editor_body(editor, window, cx)),
-                None if editor.document().open_error.is_some() => part.child(self.editor_placeholder(cx)),
-                None => match (self.editors.active_merge(), secondary) {
-                    (Some(merge), _) => part.child(self.merge_editor_body(merge, window, cx)),
-                    (None, Some(secondary)) => part.child(self.side_by_side_body(secondary, editor, window, cx)),
-                    // The comment editor in it has the focus: it drew before the part, unfocused.
-                    (None, None) if self.editors.active().is_some_and(|active| !std::ptr::eq(active, editor)) => part.children(self.unicode_banner(editor, cx)).children(self.code_editor_area(editor, window, cx)),
-                    (None, None) => part.children(self.unicode_banner(editor, cx)).child(self.text_area(editor, window, cx).opacity(self.unfocused_editor_opacity(window))),
-                },
-            })
+                None => part,
+            });
+        if self.editors.active_diff().is_some() {
+            return part;
+        }
+        // The editor's borrow and `self`'s mutable ones alternate: each case returns before the next borrows
+        // either. The arms of one match would hold the editor's borrow over every `&mut self` call.
+        if self.playground_active() {
+            return part;
+        }
+        if shown_editor.0 == super::modal_editor_group::PREFERENCES_EDITOR_SCHEME {
+            return part.children(preferences);
+        }
+        if matches!(shown_editor.0.as_str(), super::extension_editor::EXTENSION_EDITOR_SCHEME | super::welcome_page::WALKTHROUGH_SCHEME | super::disassembly_view::DISASSEMBLY_SCHEME) {
+            return part;
+        }
+        // A restored webview whose extension is unavailable shows its error (webview_panels.rs).
+        if self.shows_webview(editor) && editor.document().open_error.is_none() {
+            return part.child(self.webview_editor_body(&shown_editor, window, cx));
+        }
+        if self.editors.active_tab().is_some_and(|tab| tab.document().scheme == crate::notebook::NOTEBOOK_EDITOR_SCHEME) {
+            return part.child(self.notebook_editor_body(window, cx));
+        }
+        if self.editors.active_multi_diff().is_some() {
+            return part;
+        }
+        if shown_editor.0 == TERMINAL_EDITOR_SCHEME {
+            return part.child(self.terminal_editor_body(editor, window, cx));
+        }
+        if editor.document().open_error.is_some() {
+            return part.child(self.editor_placeholder(cx));
+        }
+        match (self.editors.active_merge(), secondary) {
+            (Some(merge), _) => part.child(self.merge_editor_body(merge, window, cx)),
+            (None, Some(secondary)) => part.child(self.side_by_side_body(secondary, editor, window, cx)),
+            // The comment editor in it has the focus: it drew before the part, unfocused.
+            (None, None) if self.editors.active().is_some_and(|active| !std::ptr::eq(active, editor)) => part.children(self.unicode_banner(editor, cx)).children(self.code_editor_area(editor, window, cx)),
+            (None, None) => part.children(self.unicode_banner(editor, cx)).child(self.text_area(editor, window, cx).opacity(self.unfocused_editor_opacity(window))),
+        }
     }
 
     /// breadcrumbsControl.ts `update`: no breadcrumbs for a resource without a file system provider (untitled, a
