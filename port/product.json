@@ -12,6 +12,10 @@
 	"releaseNotesUrl": "https://github.com/rokartur/rscode/releases",
 	"release": 4,
 	"extensionEnabledApiProposals": {
+		"cfly.cfactory": [
+			"contribSourceControlInputBoxMenu",
+			"browser"
+		],
 		"mrleemurray.theme-2026": [
 			"css"
 		],
