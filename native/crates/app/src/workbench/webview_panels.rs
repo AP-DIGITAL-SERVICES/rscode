@@ -243,7 +243,7 @@ impl Workbench {
 
     /// Runs `open` in `group`, which becomes the active group unless `stay`: a preserveFocus open of a webview
     /// leaves the active group (webviewWorkbenchService.ts `EditorActivation.RESTORE`).
-    fn open_in_group(&mut self, group: u32, stay: bool, open: impl FnOnce(&mut Self)) {
+    pub(super) fn open_in_group(&mut self, group: u32, stay: bool, open: impl FnOnce(&mut Self)) {
         match stay {
             true => self.with_group(group, open),
             false => {
@@ -586,6 +586,9 @@ impl Workbench {
         }
         if let Some(tab) = event.id.strip_prefix(super::notebook_editor::WEBVIEW_ID_PREFIX) {
             return self.handle_notebook_webview_event(tab.parse().unwrap_or_default(), &event.channel, &event.data, window, cx);
+        }
+        if self.browser_tabs.tabs.iter().any(|tab| tab.id == event.id) {
+            return self.handle_browser_event(&event.id, &event.channel, &event.data, window, cx);
         }
         let its_menu_open = self.context_menu.is_some() && self.webview_panels.context_menu_panel.as_ref() == Some(&event.id);
         let Some(panel) = self.webview_panel_mut(&event.id) else { return };

@@ -3,7 +3,13 @@
 # No trailing slash: a symlinked upstream must be ignored too, or port/tools/infra/studio syncs it as a broken link.
 /upstream
 /native/target
+# Second, clean target dir used by full-workspace verification runs that must not fight the day-to-day one.
+/native/target-fresh
 /out-exthost/
 /node_modules
+# The bundled cfly.cfactory extension: esbuild output (dist) and the native
+# binaries `prepare:cli-binary` downloads (bin) are build artifacts, not source.
+/port/extensions/cfactory/dist/
+/port/extensions/cfactory/bin/
 /port/results/raw
 /result

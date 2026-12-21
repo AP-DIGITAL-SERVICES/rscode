@@ -10,6 +10,7 @@ mod actions;
 mod part_navigation;
 mod activity_bar_menu;
 mod breakpoint_widget;
+mod browser_uri;
 mod inline_breakpoints;
 mod coverage_decorations;
 mod bulk_text_edits;
@@ -278,6 +279,7 @@ mod text_input;
 mod timeline_view;
 mod title_bar_actions;
 use title_bar_actions::TITLE_BAR_LEADING_GROUP;
+mod title_bar_cfactory;
 mod type_navigation;
 pub(crate) mod unattended_restart;
 mod unicode_highlight;
@@ -295,6 +297,7 @@ mod editor_insets;
 mod image_carousel;
 mod release_notes;
 pub(crate) mod webview_panels;
+pub(crate) mod browser_tabs;
 mod custom_documents;
 mod custom_editor_outline;
 mod notebook_accessible_view;
@@ -339,6 +342,9 @@ const COMMAND_CENTER: &str = "title-command-center";
 /// titlebarPart.ts `actionToolBar`: the editor, layout and global actions.
 const TITLE_ACTIONS: &str = "title-actions";
 const ACTIVITY_ITEM_GROUP: &str = "activity-item";
+
+/// The hover group a CFactory title-bar cluster item and its codicon share (patch 14's `:hover .codicon`).
+const CFACTORY_TITLE_GROUP: &str = "cfactory-title-item";
 const TITLE_BAR_TOOLBARS: [&str; 3] = [COMMAND_CENTER, update_title_bar::TOOLBAR, TITLE_ACTIONS];
 
 pub struct Workbench {
@@ -557,6 +563,7 @@ pub struct Workbench {
     pub search_editors: search_editor_view::SearchEditors,
     pub search_editor_widget: search_editor_widget::SearchEditorWidget,
     pub webview_panels: webview_panels::WebviewPanels,
+    pub browser_tabs: browser_tabs::BrowserTabs,
     notebook_views: notebook_editor::NotebookViews,
     notebook_variables: notebook_variables::NotebookVariables,
     /// breadcrumbsControl.ts `_updateEditorTypeControl` per group: computed when the group's active editor (or the
@@ -580,8 +587,6 @@ pub struct Workbench {
     /// `MenuRegistry`.
     pub menus: Vec<crate::menus::MenuItem>,
     pub(crate) context_menu: Option<context_menu::ContextMenu>,
-    /// The activity bar's Manage button, the anchor of its menu.
-    manage_bounds: Rc<Cell<gpui::Bounds<gpui::Pixels>>>,
     /// Each view container title's `...`, the anchor of its menu.
     container_more_bounds: Rc<std::cell::RefCell<HashMap<&'static str, gpui::Bounds<gpui::Pixels>>>>,
     /// The container whose `...` opened the menu, with that menu's `context_menus_shown`.
@@ -717,6 +722,7 @@ impl Render for Workbench {
         self.refresh_outline_pane(cx);
         self.mark_debug_views_created();
         self.update_webview_panels(window, cx);
+        self.update_browser_tabs(window, cx);
         self.update_notebook_views(window, cx);
         self.update_diff_editor();
         self.update_merge_editor(cx);
@@ -1005,6 +1011,7 @@ impl Workbench {
             search_editors: HashMap::new(),
             search_editor_widget: search_editor_widget::SearchEditorWidget::new(cx),
             webview_panels: Default::default(),
+            browser_tabs: Default::default(),
             notebook_views: notebook_editor::NotebookViews::new(cx),
             notebook_variables: Default::default(),
             editor_type_controls: Default::default(),
@@ -1023,7 +1030,6 @@ impl Workbench {
             extension_editors: Vec::new(),
             menus: crate::menus::workbench_menus(),
             context_menu: None,
-            manage_bounds: Rc::default(),
             container_more_bounds: Rc::default(),
             container_more_menu: None,
             context_menus_shown: 0,
@@ -1430,6 +1436,7 @@ impl Workbench {
         self.update_marker_decorations(None);
         // Send notebook and document/editor deltas before language providers request data for the opened document.
         self.sync_webview_panels();
+        self.sync_browser_tabs();
         self.text_files_editors_changed();
         self.send_notebook_changes();
         self.send_host_changes();
@@ -1678,6 +1685,14 @@ impl Workbench {
             }
         }
         actions.extend(editor_action_items);
+        // Patch 13 of the CFactory IDE (FR-018): the CFactory cluster leads the layout controls — after the
+        // editor-window actions and editor actions, ahead of the toggles and Customize Layout... — while
+        // `cfly.cfactory` is installed and the layout controls are buttons (`workbench.layoutControl.type` is
+        // not `"menu"`). An auxiliary window shows only the IDE pill (patch 14).
+        let has_cfactory = title_bar_cfactory::has_cfactory_extension(&self.extensions);
+        for item in title_bar_cfactory::cluster_items(has_cfactory, title_bar_cfactory::layout_control_type(&self.setting("workbench.layoutControl.type")), auxiliary) {
+            actions.push(title_item(actions_bar, item.command, self.cfactory_title_item(*item, cx), cx));
+        }
         // namedLayouts.contribution.ts: while named layouts are enabled the layout control is one button, whose menu
         // (`NamedLayoutsMenu`) lists the layouts, in place of the toggles and Customize Layout...; Turn Off Always on
         // Top stays ahead of it.
@@ -1718,27 +1733,9 @@ impl Workbench {
             let global = self.title_bar_global_buttons("navigation", foreground, context, cx);
             actions.extend(global.into_iter().map(|(id, button)| title_item(actions_bar, &id, button, cx)));
         }
-        // titlebarPart.ts: with the activity bar on top or bottom, its global Manage action moves to the title bar.
-        // globalCompositeBar.ts `SimpleGlobalActivityActionViewItem`: a left mouse down opens MenuId.GlobalActivity below it.
-        if !auxiliary && self.compact_activity_bar_location().is_some() {
-            let show_manage_menu = |workbench: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-                let context = workbench.key_context(window);
-                let actions = crate::menus::menu_actions(&workbench.menus, MenuId::GlobalActivity, &context);
-                workbench.show_context_menu_actions(actions, &context, workbench.manage_bounds.get(), Vec::new(), window, cx);
-            };
-            let manage = self.icon("settings-gear", 22., 16., foreground)
-                .id("manage-title")
-                .cursor_pointer()
-                .child(output_view::bounds_tracker(self.manage_bounds.clone()))
-                .child(self.hover_target("manage-title", HoverContent::Text(crate::nls::localize_key(Some("vs/workbench/browser/parts/titlebar/titlebarActions#manage"), "Manage").into_owned()), HoverOptions::instant()))
-                .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, _, window, cx| show_manage_menu(workbench, window, cx)))
-                .on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| {
-                    if event.is_keyboard() {
-                        show_manage_menu(workbench, window, cx);
-                    }
-                }));
-            actions.push(title_item(actions_bar, "manage", manage, cx));
-        }
+        // CFactory IDE patch 04: the stock Accounts + Manage activity actions never reach the title bar — the
+        // CFactory cluster's Account and Settings buttons take their place. With the activity bar on top or bottom
+        // the GlobalActivity menu still opens from the activity bar's context menu.
         // The toolbar's overflow ends it: the editor actions' secondary ones, Customize Layout and the other global groups.
         let global_overflow = global_context.is_some_and(|context| !self.title_bar_global_secondary_actions(context).is_empty());
         if editor_actions && (layout_control_enabled && !named_layouts_control || self.editors.active_index().is_some()) || global_overflow {
@@ -1797,6 +1794,47 @@ impl Workbench {
             Some(part) => TITLE_BAR_TOOLBARS.map(|bar| self.part_action_bar(bar, part)),
             None => TITLE_BAR_TOOLBARS,
         }
+    }
+
+    /// One CFactory cluster entry (patch 13's `Action2`, patch 14's styles): the codicon in the brand accent;
+    /// the pill entries (Open Agents in the main window, IDE in an auxiliary one) add the bordered label the
+    /// patch draws with `::after`. The click runs the command of the `cfly.cfactory` extension.
+    fn cfactory_title_item(&self, item: title_bar_cfactory::ClusterItem, cx: &mut Context<Self>) -> Stateful<Div> {
+        let accent = rgb(title_bar_cfactory::ACCENT);
+        let accent_hover = rgb(title_bar_cfactory::ACCENT_HOVER);
+        let pill_foreground = rgb(title_bar_cfactory::PILL_FOREGROUND);
+        let command = item.command;
+        // Patch 14: the pill's codicon is white (`#ffffff` over the filled background); the icon buttons are
+        // `#d2006f`, turning `#ff2d97` on hover (`action-item:has(...):hover .codicon`).
+        let icon = self
+            .styled_icon(item.icon, 22., 16., |icon| match item.label {
+                Some(_) => icon.text_color(pill_foreground),
+                None => icon.text_color(accent).group_hover(CFACTORY_TITLE_GROUP, move |icon| icon.text_color(accent_hover)),
+            })
+            .flex_none();
+        let button = div()
+            .id(command)
+            .debug_selector(move || command.to_owned())
+            .cursor_pointer()
+            .group(CFACTORY_TITLE_GROUP)
+            .h(px(22.))
+            .flex()
+            .items_center()
+            .gap(px(if item.label.is_some() { 6. } else { 4. }))
+            .child(icon)
+            .when_some(item.label, |button, label| {
+                // Patch 14: the Open Agents pill is a filled 22px-high rounded box, `padding: 0 10px`, 12px
+                // semibold white label; the background turns `#ff2d97` on hover.
+                button
+                    .px(px(10.))
+                    .rounded(px(10.))
+                    .bg(accent)
+                    .hover(move |button| button.bg(accent_hover))
+                    .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).line_height(px(16.)).text_color(pill_foreground).child(label))
+            })
+            .on_click(cx.listener(move |workbench, _, window, cx| drop(workbench.execute_command(command, Vec::new(), window, cx))))
+            .child(self.action_hover(item.title, command, HoverOptions::instant()));
+        button
     }
 
     /// The modern UI shell around the floating parts (floatingPanels.css), opaque as titlebarPart.ts sets it.
@@ -1916,38 +1954,9 @@ impl Workbench {
             ))
             .map(|bar| self.with_bar_end_drop("activity", bar, layout::Part::SideBar, cx))
             .on_mouse_down(MouseButton::Right, cx.listener(|workbench, event: &MouseDownEvent, window, cx| workbench.show_activity_bar_context_menu(event.position, window, cx)))
-            .child(self.action_bar("global-activity", true, div().child(self.action_bar_item("global-activity", "manage",
-                self.icon(self.manage_activity_icon(), 36., 24., self.activity_item_foreground("global-activity", "manage", window, cx))
-                    .id("manage")
-                    .role(gpui::Role::Button)
-                    .aria_label(self.manage_activity_title())
-                    .cursor_pointer()
-                    .children(self.manage_activity_badge())
-                    .child(output_view::bounds_tracker(self.manage_bounds.clone()))
-                    .child(self.hover_target("manage", HoverContent::Text(self.manage_activity_title()), hover))
-                    // globalCompositeBar.ts: a left mouse down, or the button's press, opens MenuId.GlobalActivity beside it.
-                    .on_mouse_down(MouseButton::Left, cx.listener(|workbench, _, window, cx| workbench.show_manage_menu(window, cx)))
-                    .on_click(cx.listener(|workbench, event: &ClickEvent, window, cx| {
-                        if event.is_keyboard() {
-                            workbench.show_manage_menu(window, cx);
-                        }
-                    }))
-                    .on_a11y_action(gpui::accesskit::Action::Click, {
-                        let workbench = cx.entity().downgrade();
-                        move |_, window, cx| {
-                            let _ = workbench.update(cx, |workbench, cx| workbench.show_manage_menu(window, cx));
-                        }
-                    }),
-                cx,
-            )), cx))
+            // CFactory IDE patch 05: the global composite bar's Manage gear is hidden — settings open via the
+            // CFactory title cluster (`cfactory.settingsButtonClicked`); the port has no Accounts action.
     }
-
-    fn show_manage_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let context = self.key_context(window);
-        let actions = crate::menus::menu_actions(&self.menus, MenuId::GlobalActivity, &context);
-        self.show_context_menu_beside(actions, &context, self.manage_bounds.get(), window, cx);
-    }
-
     /// The Testing container shows while it has a view (`hideIfEmpty`).
     fn testing_activity_item(&self, hover: HoverOptions, window: &Window, cx: &mut Context<Self>) -> Option<gpui::Stateful<Div>> {
         if !self.testing_container_shown() || self.container_location(view_locations::TESTING_CONTAINER) != layout::Part::SideBar || self.unpinned_containers(layout::Part::SideBar).iter().any(|id| id == "workbench.view.testing") {
@@ -1968,7 +1977,9 @@ impl Workbench {
         } else {
             indicator.when_some(self.theme.color("modernActivityBarItem.activeBackground"), |indicator, background| indicator.bg(background))
         };
-        div().relative().child(indicator).child(self.icon(name, 36., 24., self.color("modernActivityBarItem.activeForeground")))
+        // CFactory IDE patch 14 (FR-017): the activity bar's items take the brand accent.
+        let foreground = if title_bar_cfactory::has_cfactory_extension(&self.extensions) { rgb(title_bar_cfactory::ACCENT) } else { self.color("modernActivityBarItem.activeForeground") };
+        div().relative().child(indicator).child(self.icon(name, 36., 24., foreground))
     }
 
     /// activityaction.css `.action-item:focus .action-label`: an unchecked item draws in activityBar.foreground while
@@ -1982,7 +1993,8 @@ impl Workbench {
     /// modernActivityBarItem.hoverBackground, and the icon in hoverForeground.
     fn inactive_view_icon(&self, name: &str, foreground: Rgba) -> Div {
         let hover_background = self.color("modernActivityBarItem.hoverBackground");
-        let hover_foreground = self.foreground_or("modernActivityBarItem.hoverForeground");
+        // CFactory IDE patch 14 (FR-017): the activity bar's items take the bright brand accent on hover.
+        let hover_foreground = if title_bar_cfactory::has_cfactory_extension(&self.extensions) { rgb(title_bar_cfactory::ACCENT_HOVER) } else { self.foreground_or("modernActivityBarItem.hoverForeground") };
         let indicator = div().absolute().top(px(2.)).left(px(2.)).size(px(32.)).rounded(px(4.)).group_hover(ACTIVITY_ITEM_GROUP, |indicator| indicator.bg(hover_background));
         let icon = self.styled_icon(name, 36., 24., |icon| icon.text_color(foreground).group_hover(ACTIVITY_ITEM_GROUP, |icon| icon.text_color(hover_foreground)));
         div().relative().child(indicator).child(icon)
