@@ -1,0 +1,25 @@
+[package]
+name = "cef-spike"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# The spike is intentionally not a member of the parent `native` workspace
+# (`native/Cargo.toml` has `members = ["crates/*"]`); this empty table stops
+# cargo from walking up and attaching it.
+[workspace]
+
+[package.metadata.cef.bundle]
+# No separate helper binary: this spike passes `use_helper: false` to
+# `LibraryLoader`, so subprocesses re-exec the same binary and `main()`
+# short-circuits into `cef::execute_process` before touching GPUI.
+resources_path = "resources"
+
+[dependencies]
+cef = { version = "158", features = ["build-util"] }
+# The vendored gpui-fast crates (same revision the port pins) as path deps.
+# `gpui_platform_macos` re-exports and links against the vendored `gpui`, so
+# both must come from the same source or the native gpui library links twice.
+gpui = { path = "../vendor/gpui-fast/crates/gpui", default-features = false, features = ["font-kit"] }
+gpui_platform_macos = { path = "../vendor/gpui-fast/crates/gpui_platform_macos", default-features = false, features = ["font-kit"] }
+raw-window-handle = "0.6"
