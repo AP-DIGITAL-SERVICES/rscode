@@ -1,0 +1,2653 @@
+{
+  "summary": {
+    "generated": "2026-12-18T14:56:31.005Z",
+    "corpora": {
+      "builtin": {
+        "extensions": 35,
+        "verdicts": "a:10 b:18 c:5 d:2",
+        "builtinHistogram": {
+          "path": 22,
+          "fs": 18,
+          "os": 12,
+          "https": 12,
+          "child_process": 11,
+          "util": 8,
+          "url": 8,
+          "crypto": 7,
+          "http": 7,
+          "stream": 6,
+          "net": 5,
+          "events": 4,
+          "fs/promises": 4,
+          "module": 4,
+          "string_decoder": 2,
+          "assert": 2,
+          "tls": 2,
+          "zlib": 2,
+          "querystring": 1,
+          "stream/web": 1,
+          "timers": 1,
+          "worker_threads": 1,
+          "process": 1,
+          "buffer": 1,
+          "constants": 1
+        },
+        "builtinSiteHistogram": {
+          "path": 94,
+          "fs": 51,
+          "util": 22,
+          "os": 21,
+          "child_process": 17,
+          "https": 14,
+          "crypto": 13,
+          "stream": 12,
+          "fs/promises": 11,
+          "http": 8,
+          "url": 8,
+          "net": 5,
+          "events": 4,
+          "module": 4,
+          "buffer": 4,
+          "assert": 3,
+          "string_decoder": 2,
+          "tls": 2,
+          "zlib": 2,
+          "querystring": 1,
+          "stream/web": 1,
+          "timers": 1,
+          "worker_threads": 1,
+          "process": 1,
+          "constants": 1
+        }
+      },
+      "api-tests": {
+        "extensions": 1,
+        "verdicts": "d:1",
+        "builtinHistogram": {
+          "path": 1,
+          "tty": 1,
+          "fs": 1,
+          "events": 1,
+          "assert": 1,
+          "util": 1,
+          "url": 1,
+          "os": 1,
+          "stream": 1
+        },
+        "builtinSiteHistogram": {
+          "path": 34,
+          "fs": 15,
+          "util": 15,
+          "events": 6,
+          "tty": 4,
+          "assert": 4,
+          "os": 4,
+          "url": 1,
+          "stream": 1
+        }
+      },
+      "anchor": {
+        "extensions": 1,
+        "verdicts": "d:1",
+        "builtinHistogram": {
+          "process": 1,
+          "buffer": 1,
+          "os": 1,
+          "tty": 1,
+          "util": 1,
+          "fs": 1,
+          "path": 1,
+          "zlib": 1,
+          "stream": 1,
+          "crypto": 1,
+          "events": 1,
+          "https": 1,
+          "http": 1,
+          "net": 1,
+          "tls": 1,
+          "url": 1,
+          "stream/promises": 1,
+          "child_process": 1,
+          "fs/promises": 1,
+          "diagnostics_channel": 1
+        },
+        "builtinSiteHistogram": {
+          "path": 46,
+          "fs": 25,
+          "fs/promises": 12,
+          "os": 11,
+          "crypto": 10,
+          "stream": 6,
+          "process": 5,
+          "util": 5,
+          "http": 4,
+          "url": 4,
+          "child_process": 4,
+          "events": 3,
+          "buffer": 2,
+          "tty": 2,
+          "zlib": 1,
+          "https": 1,
+          "net": 1,
+          "tls": 1,
+          "stream/promises": 1,
+          "diagnostics_channel": 1
+        }
+      }
+    },
+    "missingCorpora": []
+  },
+  "extensions": [
+    {
+      "corpus": "builtin",
+      "id": "vscode.configuration-editing",
+      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/configuration-editing",
+      "entries": [
+        "./out/configurationEditingMain"
+      ],
+      "filesParsed": 9,
+      "bytesParsed": 125698,
+      "jsonFiles": 0,
+      "specifiers": {
+        "require-call": 20,
+        "import-statement": 0,
+        "dynamic-import": 0,
+        "require-resolve": 0
+      },
+      "builtins": {
+        "path": 1
+      },
+      "beyondV1Builtins": [],
+      "deferredBuiltins": [],
+      "npmPackages": {
+        "jsonc-parser": 2,
+        "@vscode/internal-github": 1
+      },
+      "unresolvedNpm": [
+        "@vscode/internal-github"
+      ],
+      "vscodeSpecifiers": 4,
+      "localFiles": 12,
+      "dynamic": {
+        "requireNonLiteral": 0,
+        "eval": 0,
+        "newFunction": 0,
+        "requireResolve": 0
+      },
+      "napi": {
+        "nodeRefs": [],
+        "loaderPackages": [],
+        "nodeFiles": []
+      },
+      "features": {},
+      "jit": {
+        "jsonParse": 0,
+        "jsonStringify": 11,
+        "newRegExp": 0,
+        "heavyFiles": [],
+        "wasmFiles": []
+      },
+      "tlaFiles": [],
+      "parseErrors": [],
+      "truncated": false,
+      "verdict": "b-builtin-v1",
+      "verdictReason": "uses only v1-tier builtins: path"
+    },
+    {
+      "corpus": "builtin",
+      "id": "GitHub.copilot-chat",
+      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/copilot",
+      "entries": [
+        "./dist/extension"
+      ],
+      "filesParsed": 0,
+      "bytesParsed": 0,
+      "jsonFiles": 0,
+      "specifiers": {
+        "require-call": 0,
+        "import-statement": 0,
+        "dynamic-import": 0,
+        "require-resolve": 0
+      },
+      "builtins": {},
+      "beyondV1Builtins": [],
+      "deferredBuiltins": [],
+      "npmPackages": {},
+      "unresolvedNpm": [],
+      "vscodeSpecifiers": 0,
+      "localFiles": 0,
+      "dynamic": {
+        "requireNonLiteral": 0,
+        "eval": 0,
+        "newFunction": 0,
+        "requireResolve": 0
+      },
+      "napi": {
+        "nodeRefs": [],
+        "loaderPackages": [],
+        "nodeFiles": []
+      },
+      "features": {},
+      "jit": {
+        "jsonParse": 0,
+        "jsonStringify": 0,
+        "newRegExp": 0,
+        "heavyFiles": [],
+        "wasmFiles": [
+          "dist/tree-sitter-go.wasm",
+          "dist/tree-sitter-python.wasm",
+          "dist/tree-sitter-php.wasm",
+          "dist/tree-sitter-java.wasm",
+          "dist/tree-sitter.wasm",
+          "dist/tree-sitter-ruby.wasm",
+          "dist/tree-sitter-rust.wasm",
+          "dist/tree-sitter-c-sharp.wasm",
+          "dist/tree-sitter-javascript.wasm",
+          "dist/external_ingest_utils_bg.wasm",
+          "dist/tree-sitter-cpp.wasm",
+          "dist/tree-sitter-tsx.wasm",
+          "dist/tree-sitter-typescript.wasm"
+        ]
+      },
+      "tlaFiles": [],
+      "parseErrors": [
+        "skipped dist/extension.js (31150063 bytes > cap)"
+      ],
+      "truncated": false,
+      "verdict": "a-clean",
+      "verdictReason": "no Node builtins, no N-API, no unanalyzable patterns"
+    },
+    {
+      "corpus": "builtin",
+      "id": "vscode.css-language-features",
+      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/css-language-features",
+      "entries": [
+        "./client/out/node/cssClientMain"
+      ],
+      "filesParsed": 114,
+      "bytesParsed": 1030895,
+      "jsonFiles": 0,
+      "specifiers": {
+        "require-call": 333,
+        "import-statement": 0,
+        "dynamic-import": 0,
+        "require-resolve": 0
+      },
+      "builtins": {
+        "fs": 1,
+        "path": 1
+      },
+      "beyondV1Builtins": [],
+      "deferredBuiltins": [],
+      "npmPackages": {
+        "vscode-languageclient": 3,
+        "vscode-languageserver-protocol": 45,
+        "vscode-uri": 2,
+        "vscode-jsonrpc": 5,
+        "vscode-languageserver-types": 3,
+        "minimatch": 2,
+        "vscode-languageserver-textdocument": 1,
+        "brace-expansion": 1,
+        "balanced-match": 1
+      },
+      "unresolvedNpm": [
+        "vscode-languageclient"
+      ],
+      "vscodeSpecifiers": 58,
+      "localFiles": 210,
+      "dynamic": {
+        "requireNonLiteral": 0,
+        "eval": 0,
+        "newFunction": 0,
+        "requireResolve": 0
+      },
+      "napi": {
+        "nodeRefs": [],
+        "loaderPackages": [],
+        "nodeFiles": []
+      },
+      "features": {
+        "Reflect": true
+      },
+      "jit": {
+        "jsonParse": 0,
+        "jsonStringify": 8,
+        "newRegExp": 11,
+        "heavyFiles": [
+          "eserver-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/api.js",
+          "eserver-types@3.18.5/node_modules/vscode-languageserver-types/lib/esm/main.js",
+          "eserver-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/messages.js",
+          "eserver-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.js",
+          "eserver-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/connection.js",
+          "eserver-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/utils/is.js",
+          "eserver-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.implementation.js",
+          "eserver-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.typeDefinition.js",
+          "eserver-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.workspaceFolder.js",
+          "eserver-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.configuration.js",
+          "eserver-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.colorProvider.js",
+          "eserver-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.foldingRange.js",
+          "eserver-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.declaration.js",
+          "eserver-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.selectionRange.js",
+          "eserver-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.progress.js",
+          "eserver-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.callHierarchy.js",
+          "eserver-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.semanticTokens.js",
+          "eserver-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.showDocument.js",
+          "eserver-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.linkedEditingRange.js",
+          "eserver-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.fileOperations.js",
+          "eserver-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.moniker.js",
+          "eserver-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.typeHierarchy.js",
+          "eserver-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.inlineValue.js",
+          "eserver-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.inlayHint.js",
+          "eserver-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.diagnostic.js",
+          "eserver-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.notebook.js",
+          "eserver-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.inlineCompletion.js",
+          "eserver-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.textDocumentContent.js",
+          "eserver-textdocument@1.0.16/node_modules/vscode-languageserver-textdocument/lib/esm/main.js"
+        ],
+        "wasmFiles": []
+      },
+      "tlaFiles": [],
+      "parseErrors": [],
+      "truncated": false,
+      "verdict": "b-builtin-v1",
+      "verdictReason": "uses only v1-tier builtins: fs, path"
+    },
+    {
+      "corpus": "builtin",
+      "id": "vscode.debug-auto-launch",
+      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/debug-auto-launch",
+      "entries": [
+        "./out/extension"
+      ],
+      "filesParsed": 1,
+      "bytesParsed": 15104,
+      "jsonFiles": 0,
+      "specifiers": {
+        "require-call": 4,
+        "import-statement": 0,
+        "dynamic-import": 0,
+        "require-resolve": 0
+      },
+      "builtins": {
+        "fs": 1,
+        "net": 1,
+        "path": 1
+      },
+      "beyondV1Builtins": [],
+      "deferredBuiltins": [],
+      "npmPackages": {},
+      "unresolvedNpm": [],
+      "vscodeSpecifiers": 1,
+      "localFiles": 0,
+      "dynamic": {
+        "requireNonLiteral": 0,
+        "eval": 0,
+        "newFunction": 0,
+        "requireResolve": 0
+      },
+      "napi": {
+        "nodeRefs": [],
+        "loaderPackages": [],
+        "nodeFiles": []
+      },
+      "features": {},
+      "jit": {
+        "jsonParse": 1,
+        "jsonStringify": 1,
+        "newRegExp": 0,
+        "heavyFiles": [],
+        "wasmFiles": []
+      },
+      "tlaFiles": [],
+      "parseErrors": [],
+      "truncated": false,
+      "verdict": "b-builtin-v1",
+      "verdictReason": "uses only v1-tier builtins: fs, net, path"
+    },
+    {
+      "corpus": "builtin",
+      "id": "vscode.debug-server-ready",
+      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/debug-server-ready",
+      "entries": [
+        "./out/extension"
+      ],
+      "filesParsed": 1,
+      "bytesParsed": 15588,
+      "jsonFiles": 0,
+      "specifiers": {
+        "require-call": 3,
+        "import-statement": 0,
+        "dynamic-import": 0,
+        "require-resolve": 0
+      },
+      "builtins": {
+        "util": 1,
+        "crypto": 1
+      },
+      "beyondV1Builtins": [],
+      "deferredBuiltins": [],
+      "npmPackages": {},
+      "unresolvedNpm": [],
+      "vscodeSpecifiers": 1,
+      "localFiles": 0,
+      "dynamic": {
+        "requireNonLiteral": 0,
+        "eval": 0,
+        "newFunction": 0,
+        "requireResolve": 0
+      },
+      "napi": {
+        "nodeRefs": [],
+        "loaderPackages": [],
+        "nodeFiles": []
+      },
+      "features": {},
+      "jit": {
+        "jsonParse": 0,
+        "jsonStringify": 0,
+        "newRegExp": 2,
+        "heavyFiles": [],
+        "wasmFiles": []
+      },
+      "tlaFiles": [],
+      "parseErrors": [],
+      "truncated": false,
+      "verdict": "b-builtin-v1",
+      "verdictReason": "uses only v1-tier builtins: crypto, util"
+    },
+    {
+      "corpus": "builtin",
+      "id": "vscode.emmet",
+      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/emmet",
+      "entries": [
+        "./out/node/emmetNodeMain"
+      ],
+      "filesParsed": 67,
+      "bytesParsed": 718077,
+      "jsonFiles": 0,
+      "specifiers": {
+        "require-call": 143,
+        "import-statement": 0,
+        "dynamic-import": 0,
+        "require-resolve": 0
+      },
+      "builtins": {
+        "os": 1,
+        "path": 4,
+        "util": 2,
+        "http": 1,
+        "https": 1,
+        "url": 1,
+        "fs": 3,
+        "events": 1
+      },
+      "beyondV1Builtins": [],
+      "deferredBuiltins": [],
+      "npmPackages": {
+        "@emmetio/html-matcher": 2,
+        "@emmetio/css-parser": 4,
+        "vscode-languageserver-textdocument": 1,
+        "@vscode/emmet-helper": 1,
+        "@emmetio/math-expression": 1,
+        "@emmetio/stream-reader": 2,
+        "@emmetio/stream-reader-utils": 2,
+        "jsonc-parser": 1,
+        "vscode-languageserver-types": 1,
+        "vscode-uri": 1,
+        "emmet": 1,
+        "image-size": 1,
+        "@emmetio/scanner": 1,
+        "queue": 1,
+        "inherits": 1
+      },
+      "unresolvedNpm": [],
+      "vscodeSpecifiers": 20,
+      "localFiles": 88,
+      "dynamic": {
+        "requireNonLiteral": 0,
+        "eval": 0,
+        "newFunction": 0,
+        "requireResolve": 0
+      },
+      "napi": {
+        "nodeRefs": [],
+        "loaderPackages": [],
+        "nodeFiles": []
+      },
+      "features": {},
+      "jit": {
+        "jsonParse": 0,
+        "jsonStringify": 8,
+        "newRegExp": 3,
+        "heavyFiles": [
+          "m/vscode-languageserver-textdocument@1.0.12/node_modules/vscode-languageserver-textdocument/lib/esm/main.js",
+          "m/vscode-languageserver-types@3.17.5/node_modules/vscode-languageserver-types/lib/esm/main.js"
+        ],
+        "wasmFiles": []
+      },
+      "tlaFiles": [],
+      "parseErrors": [],
+      "truncated": false,
+      "verdict": "b-builtin-v1",
+      "verdictReason": "uses only v1-tier builtins: events, fs, http, https, os, path, url, util"
+    },
+    {
+      "corpus": "builtin",
+      "id": "vscode.extension-editing",
+      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/extension-editing",
+      "entries": [
+        "./out/extensionEditingMain"
+      ],
+      "filesParsed": 48,
+      "bytesParsed": 748791,
+      "jsonFiles": 0,
+      "specifiers": {
+        "require-call": 105,
+        "import-statement": 0,
+        "dynamic-import": 0,
+        "require-resolve": 0
+      },
+      "builtins": {
+        "path": 1,
+        "fs": 1,
+        "url": 1,
+        "stream": 4,
+        "util": 5
+      },
+      "beyondV1Builtins": [],
+      "deferredBuiltins": [],
+      "npmPackages": {
+        "jsonc-parser": 3,
+        "markdown-it": 1,
+        "parse5": 1,
+        "mdurl": 1,
+        "uc.micro": 2,
+        "entities": 1,
+        "linkify-it": 1,
+        "punycode.js": 1
+      },
+      "unresolvedNpm": [],
+      "vscodeSpecifiers": 5,
+      "localFiles": 77,
+      "dynamic": {
+        "requireNonLiteral": 0,
+        "eval": 0,
+        "newFunction": 0,
+        "requireResolve": 0
+      },
+      "napi": {
+        "nodeRefs": [],
+        "loaderPackages": [],
+        "nodeFiles": []
+      },
+      "features": {},
+      "jit": {
+        "jsonParse": 1,
+        "jsonStringify": 6,
+        "newRegExp": 8,
+        "heavyFiles": [],
+        "wasmFiles": []
+      },
+      "tlaFiles": [],
+      "parseErrors": [],
+      "truncated": false,
+      "verdict": "b-builtin-v1",
+      "verdictReason": "uses only v1-tier builtins: fs, path, stream, url, util"
+    },
+    {
+      "corpus": "builtin",
+      "id": "vscode.git",
+      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/git",
+      "entries": [
+        "./out/main"
+      ],
+      "filesParsed": 93,
+      "bytesParsed": 2444451,
+      "jsonFiles": 1,
+      "specifiers": {
+        "require-call": 263,
+        "import-statement": 48,
+        "dynamic-import": 0,
+        "require-resolve": 0
+      },
+      "builtins": {
+        "path": 21,
+        "fs": 11,
+        "os": 7,
+        "child_process": 2,
+        "url": 1,
+        "events": 1,
+        "string_decoder": 1,
+        "https": 1,
+        "querystring": 1,
+        "http": 1,
+        "crypto": 2,
+        "stream/web": 1,
+        "stream": 2,
+        "util": 2,
+        "timers": 1,
+        "fs/promises": 6,
+        "module": 1
+      },
+      "beyondV1Builtins": [
+        "string_decoder",
+        "querystring",
+        "stream/web",
+        "fs/promises"
+      ],
+      "deferredBuiltins": [],
+      "npmPackages": {
+        "@vscode/extension-telemetry": 1,
+        "which": 1,
+        "file-type": 1,
+        "byline": 2,
+        "isexe": 1,
+        "strtok3": 2,
+        "@vscode/fs-copyfile": 1,
+        "@joaomoreno/unique-names-generator": 1,
+        "picomatch": 1,
+        "@microsoft/1ds-core-js": 1,
+        "@microsoft/1ds-post-js": 1,
+        "@microsoft/applicationinsights-common": 1,
+        "@microsoft/applicationinsights-web-basic": 1,
+        "token-types": 2,
+        "@tokenizer/inflate": 1,
+        "uint8array-extras": 1
+      },
+      "unresolvedNpm": [
+        "token-types",
+        "strtok3",
+        "@tokenizer/inflate"
+      ],
+      "vscodeSpecifiers": 38,
+      "localFiles": 192,
+      "dynamic": {
+        "requireNonLiteral": 2,
+        "eval": 0,
+        "newFunction": 0,
+        "requireResolve": 0
+      },
+      "napi": {
+        "nodeRefs": [
+          "npm/@vscode+fs-copyfile@2.0.0/node_modules/@vscode/fs-copyfile/build/Release/vscode_fs.node"
+        ],
+        "loaderPackages": [],
+        "nodeFiles": []
+      },
+      "features": {
+        "asyncGenerators": true
+      },
+      "jit": {
+        "jsonParse": 9,
+        "jsonStringify": 36,
+        "newRegExp": 17,
+        "heavyFiles": [],
+        "wasmFiles": []
+      },
+      "tlaFiles": [],
+      "parseErrors": [],
+      "truncated": false,
+      "verdict": "d-napi",
+      "verdictReason": ".node refs: npm/@vscode+fs-copyfile@2.0.0/node_modules/@vscode/fs-copyfile/build/Release/vscode_fs.node"
+    },
+    {
+      "corpus": "builtin",
+      "id": "vscode.git-base",
+      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/git-base",
+      "entries": [
+        "./out/extension.js"
+      ],
+      "filesParsed": 8,
+      "bytesParsed": 23050,
+      "jsonFiles": 0,
+      "specifiers": {
+        "require-call": 15,
+        "import-statement": 0,
+        "dynamic-import": 0,
+        "require-resolve": 0
+      },
+      "builtins": {},
+      "beyondV1Builtins": [],
+      "deferredBuiltins": [],
+      "npmPackages": {},
+      "unresolvedNpm": [],
+      "vscodeSpecifiers": 6,
+      "localFiles": 9,
+      "dynamic": {
+        "requireNonLiteral": 0,
+        "eval": 0,
+        "newFunction": 0,
+        "requireResolve": 0
+      },
+      "napi": {
+        "nodeRefs": [],
+        "loaderPackages": [],
+        "nodeFiles": []
+      },
+      "features": {},
+      "jit": {
+        "jsonParse": 0,
+        "jsonStringify": 0,
+        "newRegExp": 0,
+        "heavyFiles": [],
+        "wasmFiles": []
+      },
+      "tlaFiles": [],
+      "parseErrors": [],
+      "truncated": false,
+      "verdict": "a-clean",
+      "verdictReason": "no Node builtins, no N-API, no unanalyzable patterns"
+    },
+    {
+      "corpus": "builtin",
+      "id": "vscode.github",
+      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/github",
+      "entries": [
+        "./out/extension.js"
+      ],
+      "filesParsed": 25,
+      "bytesParsed": 1287907,
+      "jsonFiles": 0,
+      "specifiers": {
+        "require-call": 13,
+        "import-statement": 50,
+        "dynamic-import": 0,
+        "require-resolve": 0
+      },
+      "builtins": {
+        "https": 1,
+        "os": 1,
+        "util": 2,
+        "path": 2,
+        "module": 1
+      },
+      "beyondV1Builtins": [],
+      "deferredBuiltins": [],
+      "npmPackages": {
+        "@vscode/extension-telemetry": 1,
+        "@microsoft/1ds-core-js": 1,
+        "@microsoft/1ds-post-js": 1,
+        "@microsoft/applicationinsights-common": 1,
+        "@microsoft/applicationinsights-web-basic": 1
+      },
+      "unresolvedNpm": [],
+      "vscodeSpecifiers": 13,
+      "localFiles": 38,
+      "dynamic": {
+        "requireNonLiteral": 2,
+        "eval": 0,
+        "newFunction": 0,
+        "requireResolve": 0
+      },
+      "napi": {
+        "nodeRefs": [],
+        "loaderPackages": [],
+        "nodeFiles": []
+      },
+      "features": {},
+      "jit": {
+        "jsonParse": 3,
+        "jsonStringify": 12,
+        "newRegExp": 3,
+        "heavyFiles": [],
+        "wasmFiles": []
+      },
+      "tlaFiles": [],
+      "parseErrors": [],
+      "truncated": false,
+      "verdict": "b-builtin-v1",
+      "verdictReason": "uses only v1-tier builtins: https, module, os, path, util"
+    },
+    {
+      "corpus": "builtin",
+      "id": "vscode.github-authentication",
+      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/github-authentication",
+      "entries": [
+        "./out/extension.js"
+      ],
+      "filesParsed": 50,
+      "bytesParsed": 1438032,
+      "jsonFiles": 0,
+      "specifiers": {
+        "require-call": 108,
+        "import-statement": 0,
+        "dynamic-import": 0,
+        "require-resolve": 0
+      },
+      "builtins": {
+        "https": 2,
+        "os": 1,
+        "crypto": 2,
+        "path": 2,
+        "http": 2,
+        "stream": 1,
+        "url": 1,
+        "fs": 1
+      },
+      "beyondV1Builtins": [],
+      "deferredBuiltins": [],
+      "npmPackages": {
+        "@vscode/extension-telemetry": 1,
+        "vscode-tas-client": 1,
+        "@microsoft/1ds-core-js": 1,
+        "@microsoft/1ds-post-js": 1,
+        "@microsoft/applicationinsights-common": 1,
+        "@microsoft/applicationinsights-web-basic": 1,
+        "electron": 1,
+        "tas-client": 1
+      },
+      "unresolvedNpm": [
+        "electron"
+      ],
+      "vscodeSpecifiers": 18,
+      "localFiles": 70,
+      "dynamic": {
+        "requireNonLiteral": 2,
+        "eval": 0,
+        "newFunction": 0,
+        "requireResolve": 0
+      },
+      "napi": {
+        "nodeRefs": [],
+        "loaderPackages": [],
+        "nodeFiles": []
+      },
+      "features": {},
+      "jit": {
+        "jsonParse": 8,
+        "jsonStringify": 16,
+        "newRegExp": 3,
+        "heavyFiles": [],
+        "wasmFiles": []
+      },
+      "tlaFiles": [],
+      "parseErrors": [],
+      "truncated": false,
+      "verdict": "b-builtin-v1",
+      "verdictReason": "uses only v1-tier builtins: crypto, fs, http, https, os, path, stream, url"
+    },
+    {
+      "corpus": "builtin",
+      "id": "vscode.grunt",
+      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/grunt",
+      "entries": [
+        "./out/main"
+      ],
+      "filesParsed": 1,
+      "bytesParsed": 14613,
+      "jsonFiles": 0,
+      "specifiers": {
+        "require-call": 4,
+        "import-statement": 0,
+        "dynamic-import": 0,
+        "require-resolve": 0
+      },
+      "builtins": {
+        "path": 1,
+        "fs": 1,
+        "child_process": 1
+      },
+      "beyondV1Builtins": [],
+      "deferredBuiltins": [],
+      "npmPackages": {},
+      "unresolvedNpm": [],
+      "vscodeSpecifiers": 1,
+      "localFiles": 0,
+      "dynamic": {
+        "requireNonLiteral": 0,
+        "eval": 0,
+        "newFunction": 0,
+        "requireResolve": 0
+      },
+      "napi": {
+        "nodeRefs": [],
+        "loaderPackages": [],
+        "nodeFiles": []
+      },
+      "features": {},
+      "jit": {
+        "jsonParse": 0,
+        "jsonStringify": 0,
+        "newRegExp": 0,
+        "heavyFiles": [],
+        "wasmFiles": []
+      },
+      "tlaFiles": [],
+      "parseErrors": [],
+      "truncated": false,
+      "verdict": "b-builtin-v1",
+      "verdictReason": "uses only v1-tier builtins: child_process, fs, path"
+    },
+    {
+      "corpus": "builtin",
+      "id": "vscode.gulp",
+      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/gulp",
+      "entries": [
+        "./out/main"
+      ],
+      "filesParsed": 1,
+      "bytesParsed": 14291,
+      "jsonFiles": 0,
+      "specifiers": {
+        "require-call": 4,
+        "import-statement": 0,
+        "dynamic-import": 0,
+        "require-resolve": 0
+      },
+      "builtins": {
+        "path": 1,
+        "fs": 1,
+        "child_process": 1
+      },
+      "beyondV1Builtins": [],
+      "deferredBuiltins": [],
+      "npmPackages": {},
+      "unresolvedNpm": [],
+      "vscodeSpecifiers": 1,
+      "localFiles": 0,
+      "dynamic": {
+        "requireNonLiteral": 0,
+        "eval": 0,
+        "newFunction": 0,
+        "requireResolve": 0
+      },
+      "napi": {
+        "nodeRefs": [],
+        "loaderPackages": [],
+        "nodeFiles": []
+      },
+      "features": {},
+      "jit": {
+        "jsonParse": 0,
+        "jsonStringify": 0,
+        "newRegExp": 0,
+        "heavyFiles": [],
+        "wasmFiles": []
+      },
+      "tlaFiles": [],
+      "parseErrors": [],
+      "truncated": false,
+      "verdict": "b-builtin-v1",
+      "verdictReason": "uses only v1-tier builtins: child_process, fs, path"
+    },
+    {
+      "corpus": "builtin",
+      "id": "vscode.html-language-features",
+      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/html-language-features",
+      "entries": [
+        "./client/out/node/htmlClientMain"
+      ],
+      "filesParsed": 123,
+      "bytesParsed": 2227428,
+      "jsonFiles": 0,
+      "specifiers": {
+        "require-call": 344,
+        "import-statement": 0,
+        "dynamic-import": 0,
+        "require-resolve": 0
+      },
+      "builtins": {
+        "fs": 2,
+        "https": 1,
+        "os": 1
+      },
+      "beyondV1Builtins": [],
+      "deferredBuiltins": [],
+      "npmPackages": {
+        "vscode-languageclient": 3,
+        "@vscode/extension-telemetry": 1,
+        "vscode-languageserver-protocol": 45,
+        "vscode-uri": 1,
+        "@microsoft/1ds-core-js": 1,
+        "@microsoft/1ds-post-js": 1,
+        "@microsoft/applicationinsights-common": 1,
+        "@microsoft/applicationinsights-web-basic": 1,
+        "vscode-jsonrpc": 5,
+        "vscode-languageserver-types": 3,
+        "minimatch": 2,
+        "vscode-languageserver-textdocument": 1,
+        "brace-expansion": 1,
+        "balanced-match": 1
+      },
+      "unresolvedNpm": [
+        "vscode-languageclient"
+      ],
+      "vscodeSpecifiers": 58,
+      "localFiles": 215,
+      "dynamic": {
+        "requireNonLiteral": 2,
+        "eval": 0,
+        "newFunction": 0,
+        "requireResolve": 0
+      },
+      "napi": {
+        "nodeRefs": [],
+        "loaderPackages": [],
+        "nodeFiles": []
+      },
+      "features": {
+        "Reflect": true
+      },
+      "jit": {
+        "jsonParse": 3,
+        "jsonStringify": 18,
+        "newRegExp": 14,
+        "heavyFiles": [
+          "server-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/api.js",
+          "server-types@3.18.5/node_modules/vscode-languageserver-types/lib/esm/main.js",
+          "server-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/messages.js",
+          "server-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.js",
+          "server-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/connection.js",
+          "server-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/utils/is.js",
+          "server-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.implementation.js",
+          "server-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.typeDefinition.js",
+          "server-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.workspaceFolder.js",
+          "server-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.configuration.js",
+          "server-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.colorProvider.js",
+          "server-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.foldingRange.js",
+          "server-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.declaration.js",
+          "server-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.selectionRange.js",
+          "server-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.progress.js",
+          "server-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.callHierarchy.js",
+          "server-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.semanticTokens.js",
+          "server-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.showDocument.js",
+          "server-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.linkedEditingRange.js",
+          "server-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.fileOperations.js",
+          "server-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.moniker.js",
+          "server-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.typeHierarchy.js",
+          "server-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.inlineValue.js",
+          "server-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.inlayHint.js",
+          "server-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.diagnostic.js",
+          "server-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.notebook.js",
+          "server-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.inlineCompletion.js",
+          "server-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.textDocumentContent.js",
+          "server-textdocument@1.0.16/node_modules/vscode-languageserver-textdocument/lib/esm/main.js"
+        ],
+        "wasmFiles": []
+      },
+      "tlaFiles": [],
+      "parseErrors": [],
+      "truncated": false,
+      "verdict": "b-builtin-v1",
+      "verdictReason": "uses only v1-tier builtins: fs, https, os"
+    },
+    {
+      "corpus": "builtin",
+      "id": "vscode.ipynb",
+      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/ipynb",
+      "entries": [
+        "./out/ipynbMain.node.js"
+      ],
+      "filesParsed": 14,
+      "bytesParsed": 285903,
+      "jsonFiles": 0,
+      "specifiers": {
+        "require-call": 31,
+        "import-statement": 0,
+        "dynamic-import": 0,
+        "require-resolve": 0
+      },
+      "builtins": {
+        "worker_threads": 1,
+        "path": 1
+      },
+      "beyondV1Builtins": [],
+      "deferredBuiltins": [
+        "worker_threads"
+      ],
+      "npmPackages": {
+        "detect-indent": 1,
+        "@enonic/fnv-plus": 1
+      },
+      "unresolvedNpm": [],
+      "vscodeSpecifiers": 8,
+      "localFiles": 19,
+      "dynamic": {
+        "requireNonLiteral": 0,
+        "eval": 0,
+        "newFunction": 0,
+        "requireResolve": 0
+      },
+      "napi": {
+        "nodeRefs": [],
+        "loaderPackages": [],
+        "nodeFiles": []
+      },
+      "features": {},
+      "jit": {
+        "jsonParse": 12,
+        "jsonStringify": 9,
+        "newRegExp": 0,
+        "heavyFiles": [],
+        "wasmFiles": []
+      },
+      "tlaFiles": [],
+      "parseErrors": [],
+      "truncated": false,
+      "verdict": "c-deferred",
+      "verdictReason": "deferred builtins (FR-011): worker_threads"
+    },
+    {
+      "corpus": "builtin",
+      "id": "vscode.jake",
+      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/jake",
+      "entries": [
+        "./out/main"
+      ],
+      "filesParsed": 1,
+      "bytesParsed": 12723,
+      "jsonFiles": 0,
+      "specifiers": {
+        "require-call": 4,
+        "import-statement": 0,
+        "dynamic-import": 0,
+        "require-resolve": 0
+      },
+      "builtins": {
+        "path": 1,
+        "fs": 1,
+        "child_process": 1
+      },
+      "beyondV1Builtins": [],
+      "deferredBuiltins": [],
+      "npmPackages": {},
+      "unresolvedNpm": [],
+      "vscodeSpecifiers": 1,
+      "localFiles": 0,
+      "dynamic": {
+        "requireNonLiteral": 0,
+        "eval": 0,
+        "newFunction": 0,
+        "requireResolve": 0
+      },
+      "napi": {
+        "nodeRefs": [],
+        "loaderPackages": [],
+        "nodeFiles": []
+      },
+      "features": {},
+      "jit": {
+        "jsonParse": 0,
+        "jsonStringify": 0,
+        "newRegExp": 0,
+        "heavyFiles": [],
+        "wasmFiles": []
+      },
+      "tlaFiles": [],
+      "parseErrors": [],
+      "truncated": false,
+      "verdict": "b-builtin-v1",
+      "verdictReason": "uses only v1-tier builtins: child_process, fs, path"
+    },
+    {
+      "corpus": "builtin",
+      "id": "vscode.json-language-features",
+      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/json-language-features",
+      "entries": [
+        "./client/out/node/jsonClientMain"
+      ],
+      "filesParsed": 124,
+      "bytesParsed": 2283807,
+      "jsonFiles": 0,
+      "specifiers": {
+        "require-call": 355,
+        "import-statement": 0,
+        "dynamic-import": 0,
+        "require-resolve": 0
+      },
+      "builtins": {
+        "fs": 3,
+        "path": 2,
+        "assert": 1,
+        "events": 1,
+        "fs/promises": 1,
+        "http": 1,
+        "https": 2,
+        "net": 1,
+        "tls": 1,
+        "url": 1,
+        "zlib": 1,
+        "os": 1,
+        "crypto": 1
+      },
+      "beyondV1Builtins": [
+        "fs/promises",
+        "tls",
+        "zlib"
+      ],
+      "deferredBuiltins": [],
+      "npmPackages": {
+        "vscode-languageclient": 2,
+        "request-light": 1,
+        "@vscode/extension-telemetry": 1,
+        "vscode-languageserver-protocol": 45,
+        "@microsoft/1ds-core-js": 1,
+        "@microsoft/1ds-post-js": 1,
+        "@microsoft/applicationinsights-common": 1,
+        "@microsoft/applicationinsights-web-basic": 1,
+        "vscode-jsonrpc": 5,
+        "vscode-languageserver-types": 3,
+        "minimatch": 2,
+        "vscode-languageserver-textdocument": 1,
+        "brace-expansion": 1,
+        "balanced-match": 1
+      },
+      "unresolvedNpm": [
+        "vscode-languageclient"
+      ],
+      "vscodeSpecifiers": 56,
+      "localFiles": 216,
+      "dynamic": {
+        "requireNonLiteral": 2,
+        "eval": 0,
+        "newFunction": 0,
+        "requireResolve": 0
+      },
+      "napi": {
+        "nodeRefs": [],
+        "loaderPackages": [],
+        "nodeFiles": []
+      },
+      "features": {
+        "asyncGenerators": true,
+        "Reflect": true
+      },
+      "jit": {
+        "jsonParse": 8,
+        "jsonStringify": 18,
+        "newRegExp": 14,
+        "heavyFiles": [
+          "server-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/api.js",
+          "server-types@3.18.5/node_modules/vscode-languageserver-types/lib/esm/main.js",
+          "server-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/messages.js",
+          "server-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.js",
+          "server-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/connection.js",
+          "server-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/utils/is.js",
+          "server-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.implementation.js",
+          "server-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.typeDefinition.js",
+          "server-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.workspaceFolder.js",
+          "server-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.configuration.js",
+          "server-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.colorProvider.js",
+          "server-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.foldingRange.js",
+          "server-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.declaration.js",
+          "server-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.selectionRange.js",
+          "server-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.progress.js",
+          "server-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.callHierarchy.js",
+          "server-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.semanticTokens.js",
+          "server-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.showDocument.js",
+          "server-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.linkedEditingRange.js",
+          "server-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.fileOperations.js",
+          "server-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.moniker.js",
+          "server-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.typeHierarchy.js",
+          "server-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.inlineValue.js",
+          "server-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.inlayHint.js",
+          "server-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.diagnostic.js",
+          "server-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.notebook.js",
+          "server-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.inlineCompletion.js",
+          "server-protocol@3.18.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.textDocumentContent.js",
+          "server-textdocument@1.0.16/node_modules/vscode-languageserver-textdocument/lib/esm/main.js"
+        ],
+        "wasmFiles": []
+      },
+      "tlaFiles": [],
+      "parseErrors": [],
+      "truncated": false,
+      "verdict": "c-beyond-v1",
+      "verdictReason": "builtins beyond the v1 tier (design §6.3): fs/promises, tls, zlib"
+    },
+    {
+      "corpus": "builtin",
+      "id": "vscode.markdown-language-features",
+      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/markdown-language-features",
+      "entries": [
+        "./out/extension"
+      ],
+      "filesParsed": 623,
+      "bytesParsed": 7194984,
+      "jsonFiles": 0,
+      "specifiers": {
+        "require-call": 854,
+        "import-statement": 541,
+        "dynamic-import": 1,
+        "require-resolve": 1
+      },
+      "builtins": {
+        "module": 1,
+        "url": 1,
+        "path": 13,
+        "child_process": 2,
+        "fs": 1,
+        "https": 1,
+        "os": 2,
+        "crypto": 1,
+        "net": 1,
+        "util": 1
+      },
+      "beyondV1Builtins": [],
+      "deferredBuiltins": [],
+      "npmPackages": {
+        "vscode-languageclient": 4,
+        "vscode-markdown-languageserver": 1,
+        "markdown-it": 1,
+        "highlight.js": 1,
+        "vscode-languageserver-protocol": 45,
+        "semver": 2,
+        "vscode-uri": 11,
+        "vscode-languageserver-textdocument": 3,
+        "picomatch": 2,
+        "@vscode/web-editors": 2,
+        "@vscode/observables": 3,
+        "@vscode/extension-telemetry": 1,
+        "yaml": 1,
+        "mdurl": 1,
+        "uc.micro": 2,
+        "entities": 1,
+        "linkify-it": 1,
+        "punycode.js": 1,
+        "@vscode/hubrpc": 5,
+        "zod": 4,
+        "vscode-jsonrpc": 7,
+        "minimatch": 3,
+        "lru-cache": 1,
+        "@microsoft/1ds-core-js": 1,
+        "@microsoft/1ds-post-js": 1,
+        "@microsoft/applicationinsights-common": 1,
+        "@microsoft/applicationinsights-web-basic": 1,
+        "vscode-languageserver-types": 3,
+        "brace-expansion": 1,
+        "yallist": 1,
+        "balanced-match": 1
+      },
+      "unresolvedNpm": [
+        "@vscode/web-editors",
+        "@vscode/hubrpc"
+      ],
+      "vscodeSpecifiers": 105,
+      "localFiles": 1155,
+      "dynamic": {
+        "requireNonLiteral": 2,
+        "eval": 2,
+        "newFunction": 1,
+        "requireResolve": 1
+      },
+      "napi": {
+        "nodeRefs": [],
+        "loaderPackages": [],
+        "nodeFiles": []
+      },
+      "features": {
+        "Proxy": true,
+        "Reflect": true,
+        "asyncGenerators": true,
+        "BigInt": true
+      },
+      "jit": {
+        "jsonParse": 31,
+        "jsonStringify": 117,
+        "newRegExp": 70,
+        "heavyFiles": [
+          "er-protocol@3.17.5/node_modules/vscode-languageserver-protocol/node.js",
+          "er-textdocument@1.0.12/node_modules/vscode-languageserver-textdocument/lib/esm/main.js",
+          "/node_modules/highlight.js/lib/languages/typescript.js",
+          "er-protocol@3.17.5/node_modules/vscode-languageserver-protocol/lib/node/main.js",
+          "er-protocol@3.17.5/node_modules/vscode-languageserver-protocol/lib/common/api.js",
+          "er-types@3.17.5/node_modules/vscode-languageserver-types/lib/esm/main.js",
+          "er-protocol@3.17.5/node_modules/vscode-languageserver-protocol/lib/common/messages.js",
+          "er-protocol@3.17.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.js",
+          "er-protocol@3.17.5/node_modules/vscode-languageserver-protocol/lib/common/connection.js",
+          "er-protocol@3.17.5/node_modules/vscode-languageserver-protocol/lib/common/utils/is.js",
+          "er-protocol@3.17.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.implementation.js",
+          "er-protocol@3.17.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.typeDefinition.js",
+          "er-protocol@3.17.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.workspaceFolder.js",
+          "er-protocol@3.17.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.configuration.js",
+          "er-protocol@3.17.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.colorProvider.js",
+          "er-protocol@3.17.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.foldingRange.js",
+          "er-protocol@3.17.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.declaration.js",
+          "er-protocol@3.17.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.selectionRange.js",
+          "er-protocol@3.17.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.progress.js",
+          "er-protocol@3.17.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.callHierarchy.js",
+          "er-protocol@3.17.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.semanticTokens.js",
+          "er-protocol@3.17.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.showDocument.js",
+          "er-protocol@3.17.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.linkedEditingRange.js",
+          "er-protocol@3.17.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.fileOperations.js",
+          "er-protocol@3.17.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.moniker.js",
+          "er-protocol@3.17.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.typeHierarchy.js",
+          "er-protocol@3.17.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.inlineValue.js",
+          "er-protocol@3.17.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.inlayHint.js",
+          "er-protocol@3.17.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.diagnostic.js",
+          "er-protocol@3.17.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.notebook.js",
+          "er-protocol@3.17.5/node_modules/vscode-languageserver-protocol/lib/common/protocol.inlineCompletion.js"
+        ],
+        "wasmFiles": []
+      },
+      "tlaFiles": [],
+      "parseErrors": [],
+      "truncated": false,
+      "verdict": "b-builtin-v1",
+      "verdictReason": "uses only v1-tier builtins: child_process, crypto, fs, https, module, net, os, path, url, util"
+    },
+    {
+      "corpus": "builtin",
+      "id": "vscode.markdown-math",
+      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/markdown-math",
+      "entries": [
+        "./out/extension"
+      ],
+      "filesParsed": 3,
+      "bytesParsed": 639253,
+      "jsonFiles": 0,
+      "specifiers": {
+        "require-call": 3,
+        "import-statement": 0,
+        "dynamic-import": 0,
+        "require-resolve": 0
+      },
+      "builtins": {},
+      "beyondV1Builtins": [],
+      "deferredBuiltins": [],
+      "npmPackages": {
+        "@vscode/markdown-it-katex": 1,
+        "katex": 1
+      },
+      "unresolvedNpm": [],
+      "vscodeSpecifiers": 1,
+      "localFiles": 0,
+      "dynamic": {
+        "requireNonLiteral": 0,
+        "eval": 0,
+        "newFunction": 0,
+        "requireResolve": 0
+      },
+      "napi": {
+        "nodeRefs": [],
+        "loaderPackages": [],
+        "nodeFiles": []
+      },
+      "features": {},
+      "jit": {
+        "jsonParse": 0,
+        "jsonStringify": 0,
+        "newRegExp": 3,
+        "heavyFiles": [],
+        "wasmFiles": []
+      },
+      "tlaFiles": [],
+      "parseErrors": [],
+      "truncated": false,
+      "verdict": "a-clean",
+      "verdictReason": "no Node builtins, no N-API, no unanalyzable patterns"
+    },
+    {
+      "corpus": "builtin",
+      "id": "vscode.merge-conflict",
+      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/merge-conflict",
+      "entries": [
+        "./out/mergeConflictMain"
+      ],
+      "filesParsed": 20,
+      "bytesParsed": 1256026,
+      "jsonFiles": 0,
+      "specifiers": {
+        "require-call": 31,
+        "import-statement": 0,
+        "dynamic-import": 0,
+        "require-resolve": 0
+      },
+      "builtins": {
+        "https": 1,
+        "os": 1
+      },
+      "beyondV1Builtins": [],
+      "deferredBuiltins": [],
+      "npmPackages": {
+        "@vscode/extension-telemetry": 1,
+        "@microsoft/1ds-core-js": 1,
+        "@microsoft/1ds-post-js": 1,
+        "@microsoft/applicationinsights-common": 1,
+        "@microsoft/applicationinsights-web-basic": 1
+      },
+      "unresolvedNpm": [],
+      "vscodeSpecifiers": 8,
+      "localFiles": 16,
+      "dynamic": {
+        "requireNonLiteral": 2,
+        "eval": 0,
+        "newFunction": 0,
+        "requireResolve": 0
+      },
+      "napi": {
+        "nodeRefs": [],
+        "loaderPackages": [],
+        "nodeFiles": []
+      },
+      "features": {},
+      "jit": {
+        "jsonParse": 3,
+        "jsonStringify": 12,
+        "newRegExp": 3,
+        "heavyFiles": [],
+        "wasmFiles": []
+      },
+      "tlaFiles": [],
+      "parseErrors": [],
+      "truncated": false,
+      "verdict": "b-builtin-v1",
+      "verdictReason": "uses only v1-tier builtins: https, os"
+    },
+    {
+      "corpus": "builtin",
+      "id": "vscode.mermaid-markdown-features",
+      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/mermaid-markdown-features",
+      "entries": [
+        "./out/extension"
+      ],
+      "filesParsed": 11,
+      "bytesParsed": 46278,
+      "jsonFiles": 0,
+      "specifiers": {
+        "require-call": 21,
+        "import-statement": 0,
+        "dynamic-import": 0,
+        "require-resolve": 0
+      },
+      "builtins": {},
+      "beyondV1Builtins": [],
+      "deferredBuiltins": [],
+      "npmPackages": {},
+      "unresolvedNpm": [],
+      "vscodeSpecifiers": 5,
+      "localFiles": 16,
+      "dynamic": {
+        "requireNonLiteral": 0,
+        "eval": 0,
+        "newFunction": 0,
+        "requireResolve": 0
+      },
+      "napi": {
+        "nodeRefs": [],
+        "loaderPackages": [],
+        "nodeFiles": []
+      },
+      "features": {},
+      "jit": {
+        "jsonParse": 1,
+        "jsonStringify": 4,
+        "newRegExp": 1,
+        "heavyFiles": [],
+        "wasmFiles": []
+      },
+      "tlaFiles": [],
+      "parseErrors": [],
+      "truncated": false,
+      "verdict": "a-clean",
+      "verdictReason": "no Node builtins, no N-API, no unanalyzable patterns"
+    },
+    {
+      "corpus": "builtin",
+      "id": "vscode.microsoft-authentication",
+      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/microsoft-authentication",
+      "entries": [
+        "./out/extension.js"
+      ],
+      "filesParsed": 112,
+      "bytesParsed": 2169716,
+      "jsonFiles": 0,
+      "specifiers": {
+        "require-call": 255,
+        "import-statement": 0,
+        "dynamic-import": 0,
+        "require-resolve": 0
+      },
+      "builtins": {
+        "crypto": 5,
+        "http": 1,
+        "fs": 2,
+        "path": 2,
+        "https": 1,
+        "os": 1,
+        "process": 1,
+        "module": 1,
+        "stream": 3,
+        "util": 4,
+        "buffer": 4
+      },
+      "beyondV1Builtins": [],
+      "deferredBuiltins": [],
+      "npmPackages": {
+        "@azure/ms-rest-azure-env": 2,
+        "@azure/msal-node": 3,
+        "@vscode/extension-telemetry": 1,
+        "jsonwebtoken": 1,
+        "@azure/msal-node-extensions": 1,
+        "keytar": 1,
+        "@azure/msal-node-runtime": 1,
+        "@microsoft/1ds-core-js": 1,
+        "@microsoft/1ds-post-js": 1,
+        "@microsoft/applicationinsights-common": 1,
+        "@microsoft/applicationinsights-web-basic": 1,
+        "jws": 3,
+        "lodash.includes": 1,
+        "lodash.isboolean": 1,
+        "lodash.isinteger": 1,
+        "lodash.isnumber": 1,
+        "lodash.isplainobject": 1,
+        "lodash.isstring": 1,
+        "lodash.once": 1,
+        "ms": 1,
+        "semver": 3,
+        "safe-buffer": 5,
+        "jwa": 2,
+        "ecdsa-sig-formatter": 1,
+        "buffer-equal-constant-time": 1
+      },
+      "unresolvedNpm": [],
+      "vscodeSpecifiers": 14,
+      "localFiles": 179,
+      "dynamic": {
+        "requireNonLiteral": 2,
+        "eval": 0,
+        "newFunction": 0,
+        "requireResolve": 0
+      },
+      "napi": {
+        "nodeRefs": [
+          "runtime@0.20.1/node_modules/@azure/msal-node-runtime/dist/msal-node-runtime.node"
+        ],
+        "loaderPackages": [],
+        "nodeFiles": []
+      },
+      "features": {},
+      "jit": {
+        "jsonParse": 28,
+        "jsonStringify": 29,
+        "newRegExp": 5,
+        "heavyFiles": [],
+        "wasmFiles": []
+      },
+      "tlaFiles": [],
+      "parseErrors": [],
+      "truncated": false,
+      "verdict": "d-napi",
+      "verdictReason": ".node refs: runtime@0.20.1/node_modules/@azure/msal-node-runtime/dist/msal-node-runtime.node"
+    },
+    {
+      "corpus": "builtin",
+      "id": "vscode.npm",
+      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/npm",
+      "entries": [
+        "./out/npmMain"
+      ],
+      "filesParsed": 92,
+      "bytesParsed": 524731,
+      "jsonFiles": 0,
+      "specifiers": {
+        "require-call": 210,
+        "import-statement": 0,
+        "dynamic-import": 0,
+        "require-resolve": 0
+      },
+      "builtins": {
+        "assert": 2,
+        "events": 1,
+        "fs": 8,
+        "http": 1,
+        "https": 1,
+        "net": 1,
+        "path": 15,
+        "tls": 1,
+        "url": 1,
+        "zlib": 1,
+        "child_process": 1,
+        "fs/promises": 2,
+        "util": 5,
+        "constants": 1,
+        "stream": 1
+      },
+      "beyondV1Builtins": [
+        "tls",
+        "zlib",
+        "fs/promises",
+        "constants"
+      ],
+      "deferredBuiltins": [],
+      "npmPackages": {
+        "request-light": 1,
+        "which": 1,
+        "jsonc-parser": 2,
+        "minimatch": 1,
+        "vscode-uri": 1,
+        "isexe": 1,
+        "brace-expansion": 1,
+        "find-yarn-workspace-root": 1,
+        "find-up": 1,
+        "which-pm": 1,
+        "balanced-match": 1,
+        "micromatch": 1,
+        "locate-path": 1,
+        "path-exists": 2,
+        "load-yaml-file": 1,
+        "braces": 1,
+        "picomatch": 2,
+        "p-locate": 1,
+        "graceful-fs": 1,
+        "pify": 1,
+        "strip-bom": 1,
+        "js-yaml": 1,
+        "p-limit": 1,
+        "fill-range": 2,
+        "yocto-queue": 1,
+        "to-regex-range": 1,
+        "is-number": 1
+      },
+      "unresolvedNpm": [],
+      "vscodeSpecifiers": 11,
+      "localFiles": 126,
+      "dynamic": {
+        "requireNonLiteral": 0,
+        "eval": 0,
+        "newFunction": 2,
+        "requireResolve": 0
+      },
+      "napi": {
+        "nodeRefs": [],
+        "loaderPackages": [],
+        "nodeFiles": []
+      },
+      "features": {
+        "asyncGenerators": true
+      },
+      "jit": {
+        "jsonParse": 11,
+        "jsonStringify": 18,
+        "newRegExp": 13,
+        "heavyFiles": [],
+        "wasmFiles": []
+      },
+      "tlaFiles": [],
+      "parseErrors": [],
+      "truncated": false,
+      "verdict": "c-beyond-v1",
+      "verdictReason": "builtins beyond the v1 tier (design §6.3): tls, zlib, fs/promises, constants"
+    },
+    {
+      "corpus": "builtin",
+      "id": "vscode.pdf-preview",
+      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/pdf-preview",
+      "entries": [
+        "./out/extension"
+      ],
+      "filesParsed": 1,
+      "bytesParsed": 16581,
+      "jsonFiles": 0,
+      "specifiers": {
+        "require-call": 1,
+        "import-statement": 0,
+        "dynamic-import": 0,
+        "require-resolve": 0
+      },
+      "builtins": {},
+      "beyondV1Builtins": [],
+      "deferredBuiltins": [],
+      "npmPackages": {},
+      "unresolvedNpm": [],
+      "vscodeSpecifiers": 1,
+      "localFiles": 0,
+      "dynamic": {
+        "requireNonLiteral": 0,
+        "eval": 0,
+        "newFunction": 0,
+        "requireResolve": 0
+      },
+      "napi": {
+        "nodeRefs": [],
+        "loaderPackages": [],
+        "nodeFiles": []
+      },
+      "features": {},
+      "jit": {
+        "jsonParse": 0,
+        "jsonStringify": 0,
+        "newRegExp": 0,
+        "heavyFiles": [],
+        "wasmFiles": []
+      },
+      "tlaFiles": [],
+      "parseErrors": [],
+      "truncated": false,
+      "verdict": "a-clean",
+      "verdictReason": "no Node builtins, no N-API, no unanalyzable patterns"
+    },
+    {
+      "corpus": "builtin",
+      "id": "vscode.php-language-features",
+      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/php-language-features",
+      "entries": [
+        "./out/phpMain"
+      ],
+      "filesParsed": 14,
+      "bytesParsed": 305560,
+      "jsonFiles": 0,
+      "specifiers": {
+        "require-call": 29,
+        "import-statement": 0,
+        "dynamic-import": 0,
+        "require-resolve": 0
+      },
+      "builtins": {
+        "child_process": 1,
+        "string_decoder": 1,
+        "path": 2,
+        "fs": 3
+      },
+      "beyondV1Builtins": [
+        "string_decoder"
+      ],
+      "deferredBuiltins": [],
+      "npmPackages": {
+        "which": 1,
+        "isexe": 1
+      },
+      "unresolvedNpm": [],
+      "vscodeSpecifiers": 5,
+      "localFiles": 15,
+      "dynamic": {
+        "requireNonLiteral": 0,
+        "eval": 4,
+        "newFunction": 0,
+        "requireResolve": 0
+      },
+      "napi": {
+        "nodeRefs": [],
+        "loaderPackages": [],
+        "nodeFiles": []
+      },
+      "features": {},
+      "jit": {
+        "jsonParse": 0,
+        "jsonStringify": 0,
+        "newRegExp": 0,
+        "heavyFiles": [],
+        "wasmFiles": []
+      },
+      "tlaFiles": [],
+      "parseErrors": [],
+      "truncated": false,
+      "verdict": "c-beyond-v1",
+      "verdictReason": "builtins beyond the v1 tier (design §6.3): string_decoder"
+    },
+    {
+      "corpus": "builtin",
+      "id": "vscode.references-view",
+      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/references-view",
+      "entries": [
+        "./out/extension"
+      ],
+      "filesParsed": 11,
+      "bytesParsed": 73682,
+      "jsonFiles": 0,
+      "specifiers": {
+        "require-call": 26,
+        "import-statement": 0,
+        "dynamic-import": 0,
+        "require-resolve": 0
+      },
+      "builtins": {},
+      "beyondV1Builtins": [],
+      "deferredBuiltins": [],
+      "npmPackages": {},
+      "unresolvedNpm": [],
+      "vscodeSpecifiers": 10,
+      "localFiles": 16,
+      "dynamic": {
+        "requireNonLiteral": 0,
+        "eval": 0,
+        "newFunction": 0,
+        "requireResolve": 0
+      },
+      "napi": {
+        "nodeRefs": [],
+        "loaderPackages": [],
+        "nodeFiles": []
+      },
+      "features": {},
+      "jit": {
+        "jsonParse": 0,
+        "jsonStringify": 1,
+        "newRegExp": 0,
+        "heavyFiles": [],
+        "wasmFiles": []
+      },
+      "tlaFiles": [],
+      "parseErrors": [],
+      "truncated": false,
+      "verdict": "a-clean",
+      "verdictReason": "no Node builtins, no N-API, no unanalyzable patterns"
+    },
+    {
+      "corpus": "builtin",
+      "id": "vscode.search-result",
+      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/search-result",
+      "entries": [
+        "./out/extension.js"
+      ],
+      "filesParsed": 1,
+      "bytesParsed": 12834,
+      "jsonFiles": 0,
+      "specifiers": {
+        "require-call": 2,
+        "import-statement": 0,
+        "dynamic-import": 0,
+        "require-resolve": 0
+      },
+      "builtins": {
+        "path": 1
+      },
+      "beyondV1Builtins": [],
+      "deferredBuiltins": [],
+      "npmPackages": {},
+      "unresolvedNpm": [],
+      "vscodeSpecifiers": 1,
+      "localFiles": 0,
+      "dynamic": {
+        "requireNonLiteral": 0,
+        "eval": 0,
+        "newFunction": 0,
+        "requireResolve": 0
+      },
+      "napi": {
+        "nodeRefs": [],
+        "loaderPackages": [],
+        "nodeFiles": []
+      },
+      "features": {},
+      "jit": {
+        "jsonParse": 0,
+        "jsonStringify": 0,
+        "newRegExp": 0,
+        "heavyFiles": [],
+        "wasmFiles": []
+      },
+      "tlaFiles": [],
+      "parseErrors": [],
+      "truncated": false,
+      "verdict": "b-builtin-v1",
+      "verdictReason": "uses only v1-tier builtins: path"
+    },
+    {
+      "corpus": "builtin",
+      "id": "vscode.simple-browser",
+      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/simple-browser",
+      "entries": [
+        "./out/extension"
+      ],
+      "filesParsed": 5,
+      "bytesParsed": 17852,
+      "jsonFiles": 0,
+      "specifiers": {
+        "require-call": 7,
+        "import-statement": 0,
+        "dynamic-import": 0,
+        "require-resolve": 0
+      },
+      "builtins": {},
+      "beyondV1Builtins": [],
+      "deferredBuiltins": [],
+      "npmPackages": {},
+      "unresolvedNpm": [],
+      "vscodeSpecifiers": 2,
+      "localFiles": 5,
+      "dynamic": {
+        "requireNonLiteral": 0,
+        "eval": 0,
+        "newFunction": 0,
+        "requireResolve": 0
+      },
+      "napi": {
+        "nodeRefs": [],
+        "loaderPackages": [],
+        "nodeFiles": []
+      },
+      "features": {},
+      "jit": {
+        "jsonParse": 0,
+        "jsonStringify": 1,
+        "newRegExp": 0,
+        "heavyFiles": [],
+        "wasmFiles": []
+      },
+      "tlaFiles": [],
+      "parseErrors": [],
+      "truncated": false,
+      "verdict": "a-clean",
+      "verdictReason": "no Node builtins, no N-API, no unanalyzable patterns"
+    },
+    {
+      "corpus": "builtin",
+      "id": "vscode.terminal-suggest",
+      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/terminal-suggest",
+      "entries": [
+        "./out/terminalSuggestMain"
+      ],
+      "filesParsed": 154,
+      "bytesParsed": 3078597,
+      "jsonFiles": 0,
+      "specifiers": {
+        "require-call": 213,
+        "import-statement": 0,
+        "dynamic-import": 0,
+        "require-resolve": 0
+      },
+      "builtins": {
+        "fs": 1,
+        "path": 1,
+        "fs/promises": 2,
+        "os": 1,
+        "child_process": 2
+      },
+      "beyondV1Builtins": [
+        "fs/promises"
+      ],
+      "deferredBuiltins": [],
+      "npmPackages": {},
+      "unresolvedNpm": [],
+      "vscodeSpecifiers": 12,
+      "localFiles": 194,
+      "dynamic": {
+        "requireNonLiteral": 0,
+        "eval": 0,
+        "newFunction": 0,
+        "requireResolve": 0
+      },
+      "napi": {
+        "nodeRefs": [],
+        "loaderPackages": [],
+        "nodeFiles": []
+      },
+      "features": {
+        "Intl": true
+      },
+      "jit": {
+        "jsonParse": 49,
+        "jsonStringify": 2,
+        "newRegExp": 0,
+        "heavyFiles": [],
+        "wasmFiles": []
+      },
+      "tlaFiles": [],
+      "parseErrors": [],
+      "truncated": false,
+      "verdict": "c-beyond-v1",
+      "verdictReason": "builtins beyond the v1 tier (design §6.3): fs/promises"
+    },
+    {
+      "corpus": "builtin",
+      "id": "vscode.tunnel-forwarding",
+      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/tunnel-forwarding",
+      "entries": [
+        "./out/extension"
+      ],
+      "filesParsed": 3,
+      "bytesParsed": 16365,
+      "jsonFiles": 0,
+      "specifiers": {
+        "require-call": 6,
+        "import-statement": 0,
+        "dynamic-import": 0,
+        "require-resolve": 0
+      },
+      "builtins": {
+        "child_process": 1,
+        "path": 1,
+        "stream": 1
+      },
+      "beyondV1Builtins": [],
+      "deferredBuiltins": [],
+      "npmPackages": {},
+      "unresolvedNpm": [],
+      "vscodeSpecifiers": 1,
+      "localFiles": 2,
+      "dynamic": {
+        "requireNonLiteral": 0,
+        "eval": 0,
+        "newFunction": 0,
+        "requireResolve": 0
+      },
+      "napi": {
+        "nodeRefs": [],
+        "loaderPackages": [],
+        "nodeFiles": []
+      },
+      "features": {},
+      "jit": {
+        "jsonParse": 1,
+        "jsonStringify": 1,
+        "newRegExp": 0,
+        "heavyFiles": [],
+        "wasmFiles": []
+      },
+      "tlaFiles": [],
+      "parseErrors": [],
+      "truncated": false,
+      "verdict": "b-builtin-v1",
+      "verdictReason": "uses only v1-tier builtins: child_process, path, stream"
+    },
+    {
+      "corpus": "builtin",
+      "id": "vscode.typescript-language-features",
+      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/typescript-language-features",
+      "entries": [
+        "./out/extension"
+      ],
+      "filesParsed": 202,
+      "bytesParsed": 2189074,
+      "jsonFiles": 0,
+      "specifiers": {
+        "require-call": 667,
+        "import-statement": 0,
+        "dynamic-import": 0,
+        "require-resolve": 0
+      },
+      "builtins": {
+        "fs": 8,
+        "https": 1,
+        "os": 3,
+        "path": 17,
+        "child_process": 2
+      },
+      "beyondV1Builtins": [],
+      "deferredBuiltins": [],
+      "npmPackages": {
+        "@vscode/extension-telemetry": 1,
+        "vscode-tas-client": 1,
+        "jsonc-parser": 2,
+        "vscode-uri": 2,
+        "@microsoft/1ds-core-js": 1,
+        "@microsoft/1ds-post-js": 1,
+        "@microsoft/applicationinsights-common": 1,
+        "@microsoft/applicationinsights-web-basic": 1,
+        "semver": 1,
+        "tas-client": 1,
+        "lru-cache": 1,
+        "@vscode/sync-api-common": 1,
+        "yallist": 1
+      },
+      "unresolvedNpm": [],
+      "vscodeSpecifiers": 88,
+      "localFiles": 533,
+      "dynamic": {
+        "requireNonLiteral": 2,
+        "eval": 0,
+        "newFunction": 0,
+        "requireResolve": 0
+      },
+      "napi": {
+        "nodeRefs": [],
+        "loaderPackages": [],
+        "nodeFiles": []
+      },
+      "features": {
+        "Reflect": true,
+        "WeakRef": true
+      },
+      "jit": {
+        "jsonParse": 6,
+        "jsonStringify": 31,
+        "newRegExp": 7,
+        "heavyFiles": [],
+        "wasmFiles": []
+      },
+      "tlaFiles": [],
+      "parseErrors": [],
+      "truncated": false,
+      "verdict": "b-builtin-v1",
+      "verdictReason": "uses only v1-tier builtins: child_process, fs, https, os, path"
+    },
+    {
+      "corpus": "builtin",
+      "id": "vscode.vscode-api-tests",
+      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/vscode-api-tests",
+      "entries": [
+        "./out/extension"
+      ],
+      "filesParsed": 1,
+      "bytesParsed": 629,
+      "jsonFiles": 0,
+      "specifiers": {
+        "require-call": 0,
+        "import-statement": 0,
+        "dynamic-import": 0,
+        "require-resolve": 0
+      },
+      "builtins": {},
+      "beyondV1Builtins": [],
+      "deferredBuiltins": [],
+      "npmPackages": {},
+      "unresolvedNpm": [],
+      "vscodeSpecifiers": 0,
+      "localFiles": 0,
+      "dynamic": {
+        "requireNonLiteral": 0,
+        "eval": 0,
+        "newFunction": 0,
+        "requireResolve": 0
+      },
+      "napi": {
+        "nodeRefs": [],
+        "loaderPackages": [],
+        "nodeFiles": []
+      },
+      "features": {},
+      "jit": {
+        "jsonParse": 0,
+        "jsonStringify": 0,
+        "newRegExp": 0,
+        "heavyFiles": [],
+        "wasmFiles": []
+      },
+      "tlaFiles": [],
+      "parseErrors": [],
+      "truncated": false,
+      "verdict": "a-clean",
+      "verdictReason": "no Node builtins, no N-API, no unanalyzable patterns"
+    },
+    {
+      "corpus": "builtin",
+      "id": "vscode.vscode-colorize-perf-tests",
+      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/vscode-colorize-perf-tests",
+      "entries": [
+        "./out/colorizerTestMain"
+      ],
+      "filesParsed": 1,
+      "bytesParsed": 535,
+      "jsonFiles": 0,
+      "specifiers": {
+        "require-call": 0,
+        "import-statement": 0,
+        "dynamic-import": 0,
+        "require-resolve": 0
+      },
+      "builtins": {},
+      "beyondV1Builtins": [],
+      "deferredBuiltins": [],
+      "npmPackages": {},
+      "unresolvedNpm": [],
+      "vscodeSpecifiers": 0,
+      "localFiles": 0,
+      "dynamic": {
+        "requireNonLiteral": 0,
+        "eval": 0,
+        "newFunction": 0,
+        "requireResolve": 0
+      },
+      "napi": {
+        "nodeRefs": [],
+        "loaderPackages": [],
+        "nodeFiles": []
+      },
+      "features": {},
+      "jit": {
+        "jsonParse": 0,
+        "jsonStringify": 0,
+        "newRegExp": 0,
+        "heavyFiles": [],
+        "wasmFiles": []
+      },
+      "tlaFiles": [],
+      "parseErrors": [],
+      "truncated": false,
+      "verdict": "a-clean",
+      "verdictReason": "no Node builtins, no N-API, no unanalyzable patterns"
+    },
+    {
+      "corpus": "builtin",
+      "id": "vscode.vscode-colorize-tests",
+      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/vscode-colorize-tests",
+      "entries": [
+        "./out/colorizerTestMain"
+      ],
+      "filesParsed": 6,
+      "bytesParsed": 87505,
+      "jsonFiles": 0,
+      "specifiers": {
+        "require-call": 10,
+        "import-statement": 0,
+        "dynamic-import": 0,
+        "require-resolve": 0
+      },
+      "builtins": {},
+      "beyondV1Builtins": [],
+      "deferredBuiltins": [],
+      "npmPackages": {
+        "jsonc-parser": 1
+      },
+      "unresolvedNpm": [],
+      "vscodeSpecifiers": 1,
+      "localFiles": 8,
+      "dynamic": {
+        "requireNonLiteral": 0,
+        "eval": 0,
+        "newFunction": 0,
+        "requireResolve": 0
+      },
+      "napi": {
+        "nodeRefs": [],
+        "loaderPackages": [],
+        "nodeFiles": []
+      },
+      "features": {},
+      "jit": {
+        "jsonParse": 0,
+        "jsonStringify": 6,
+        "newRegExp": 0,
+        "heavyFiles": [],
+        "wasmFiles": []
+      },
+      "tlaFiles": [],
+      "parseErrors": [],
+      "truncated": false,
+      "verdict": "a-clean",
+      "verdictReason": "no Node builtins, no N-API, no unanalyzable patterns"
+    },
+    {
+      "corpus": "builtin",
+      "id": "vscode.vscode-test-resolver",
+      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/vscode-test-resolver",
+      "entries": [
+        "./out/extension"
+      ],
+      "filesParsed": 3,
+      "bytesParsed": 41580,
+      "jsonFiles": 0,
+      "specifiers": {
+        "require-call": 17,
+        "import-statement": 0,
+        "dynamic-import": 0,
+        "require-resolve": 0
+      },
+      "builtins": {
+        "child_process": 3,
+        "path": 3,
+        "fs": 2,
+        "os": 1,
+        "net": 1,
+        "http": 1,
+        "crypto": 1,
+        "https": 1,
+        "url": 1
+      },
+      "beyondV1Builtins": [],
+      "deferredBuiltins": [],
+      "npmPackages": {},
+      "unresolvedNpm": [],
+      "vscodeSpecifiers": 1,
+      "localFiles": 2,
+      "dynamic": {
+        "requireNonLiteral": 0,
+        "eval": 0,
+        "newFunction": 0,
+        "requireResolve": 0
+      },
+      "napi": {
+        "nodeRefs": [],
+        "loaderPackages": [],
+        "nodeFiles": []
+      },
+      "features": {},
+      "jit": {
+        "jsonParse": 1,
+        "jsonStringify": 0,
+        "newRegExp": 0,
+        "heavyFiles": [],
+        "wasmFiles": []
+      },
+      "tlaFiles": [],
+      "parseErrors": [],
+      "truncated": false,
+      "verdict": "b-builtin-v1",
+      "verdictReason": "uses only v1-tier builtins: child_process, crypto, fs, http, https, net, os, path, url"
+    },
+    {
+      "corpus": "api-tests",
+      "id": "vscode.vscode-api-tests",
+      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/vscode-api-tests",
+      "entries": [
+        "./out/extension",
+        "out/singlefolder-tests/index.js",
+        "out/workspace-tests/index.js"
+      ],
+      "filesParsed": 165,
+      "bytesParsed": 1246244,
+      "jsonFiles": 3,
+      "specifiers": {
+        "require-call": 432,
+        "import-statement": 0,
+        "dynamic-import": 0,
+        "require-resolve": 2
+      },
+      "builtins": {
+        "path": 34,
+        "tty": 4,
+        "fs": 15,
+        "events": 6,
+        "assert": 4,
+        "util": 15,
+        "url": 1,
+        "os": 4,
+        "stream": 1
+      },
+      "beyondV1Builtins": [
+        "tty"
+      ],
+      "deferredBuiltins": [],
+      "npmPackages": {
+        "glob": 2,
+        "mocha": 1,
+        "source-map-support": 1,
+        "minimatch": 7,
+        "inherits": 2,
+        "path-is-absolute": 3,
+        "inflight": 2,
+        "once": 3,
+        "source-map": 1,
+        "buffer-from": 1,
+        "brace-expansion": 2,
+        "wrappy": 2,
+        "escape-string-regexp": 2,
+        "debug": 14,
+        "concat-map": 1,
+        "balanced-match": 2,
+        "he": 1,
+        "ms": 4,
+        "diff": 1,
+        "supports-color": 3,
+        "log-symbols": 2,
+        "serialize-javascript": 1,
+        "workerpool": 2,
+        "has-flag": 2,
+        "chalk": 1,
+        "is-unicode-supported": 1,
+        "ansi-styles": 1,
+        "ansi-colors": 2,
+        "color-convert": 1,
+        "chokidar": 1,
+        "readdirp": 1,
+        "anymatch": 1,
+        "glob-parent": 1,
+        "is-glob": 2,
+        "braces": 1,
+        "normalize-path": 2,
+        "color-name": 1,
+        "picomatch": 2,
+        "is-extglob": 1,
+        "is-binary-path": 1,
+        "fsevents": 1,
+        "fs.realpath": 2,
+        "fill-range": 2,
+        "binary-extensions": 1,
+        "to-regex-range": 1,
+        "is-number": 1
+      },
+      "unresolvedNpm": [],
+      "vscodeSpecifiers": 0,
+      "localFiles": 260,
+      "dynamic": {
+        "requireNonLiteral": 7,
+        "eval": 8,
+        "newFunction": 2,
+        "requireResolve": 2
+      },
+      "napi": {
+        "nodeRefs": [
+          "2.3.2/node_modules/fsevents/fsevents.node"
+        ],
+        "loaderPackages": [],
+        "nodeFiles": []
+      },
+      "features": {
+        "asyncGenerators": true,
+        "BigInt": true,
+        "Reflect": true
+      },
+      "jit": {
+        "jsonParse": 2,
+        "jsonStringify": 20,
+        "newRegExp": 16,
+        "heavyFiles": [],
+        "wasmFiles": []
+      },
+      "tlaFiles": [],
+      "parseErrors": [],
+      "truncated": false,
+      "verdict": "d-napi",
+      "verdictReason": ".node refs: 2.3.2/node_modules/fsevents/fsevents.node"
+    },
+    {
+      "corpus": "anchor",
+      "id": "cfly.cfactory",
+      "dir": "/Users/cristiano/.rscode/extensions/cfly.cfactory-3.35.0",
+      "entries": [
+        "./dist/extension.js"
+      ],
+      "filesParsed": 1,
+      "bytesParsed": 7846689,
+      "jsonFiles": 0,
+      "specifiers": {
+        "require-call": 232,
+        "import-statement": 0,
+        "dynamic-import": 0,
+        "require-resolve": 0
+      },
+      "builtins": {
+        "process": 5,
+        "buffer": 2,
+        "os": 11,
+        "tty": 2,
+        "util": 5,
+        "fs": 25,
+        "path": 46,
+        "zlib": 1,
+        "stream": 6,
+        "crypto": 10,
+        "events": 3,
+        "https": 1,
+        "http": 4,
+        "net": 1,
+        "tls": 1,
+        "url": 4,
+        "stream/promises": 1,
+        "child_process": 4,
+        "fs/promises": 12,
+        "diagnostics_channel": 1
+      },
+      "beyondV1Builtins": [
+        "tty",
+        "zlib",
+        "tls",
+        "stream/promises",
+        "fs/promises",
+        "diagnostics_channel"
+      ],
+      "deferredBuiltins": [],
+      "npmPackages": {
+        "bufferutil": 1,
+        "utf-8-validate": 1
+      },
+      "unresolvedNpm": [
+        "bufferutil",
+        "utf-8-validate"
+      ],
+      "vscodeSpecifiers": 85,
+      "localFiles": 0,
+      "dynamic": {
+        "requireNonLiteral": 0,
+        "eval": 2,
+        "newFunction": 0,
+        "requireResolve": 0
+      },
+      "napi": {
+        "nodeRefs": [],
+        "loaderPackages": [],
+        "nodeFiles": [
+          "bin/onnx-native/node_modules/onnxruntime-node/bin/napi-v3/darwin/arm64/onnxruntime_binding.node"
+        ]
+      },
+      "features": {
+        "Proxy": true,
+        "Reflect": true,
+        "BigInt": true,
+        "asyncGenerators": true,
+        "WebAssembly": true
+      },
+      "jit": {
+        "jsonParse": 27,
+        "jsonStringify": 73,
+        "newRegExp": 52,
+        "heavyFiles": [],
+        "wasmFiles": [
+          "bin/tree-sitter/tree-sitter-elm.wasm",
+          "bin/tree-sitter/tree-sitter-go.wasm",
+          "bin/tree-sitter/tree-sitter-python.wasm",
+          "bin/tree-sitter/tree-sitter-css.wasm",
+          "bin/tree-sitter/tree-sitter-systemrdl.wasm",
+          "bin/tree-sitter/tree-sitter-kotlin.wasm",
+          "bin/tree-sitter/tree-sitter-solidity.wasm",
+          "bin/tree-sitter/tree-sitter-c.wasm",
+          "bin/tree-sitter/tree-sitter-php.wasm",
+          "bin/tree-sitter/tree-sitter-java.wasm",
+          "bin/tree-sitter/tree-sitter-scala.wasm",
+          "bin/tree-sitter/tree-sitter.wasm",
+          "bin/tree-sitter/tree-sitter-ql.wasm",
+          "bin/tree-sitter/tree-sitter-vue.wasm",
+          "bin/tree-sitter/tree-sitter-toml.wasm",
+          "bin/tree-sitter/tree-sitter-embedded_template.wasm",
+          "bin/tree-sitter/tree-sitter-tlaplus.wasm",
+          "bin/tree-sitter/tree-sitter-ruby.wasm",
+          "bin/tree-sitter/tree-sitter-rust.wasm",
+          "bin/tree-sitter/tree-sitter-dart.wasm",
+          "bin/tree-sitter/tree-sitter-c_sharp.wasm",
+          "bin/tree-sitter/tree-sitter-json.wasm",
+          "bin/tree-sitter/tree-sitter-javascript.wasm",
+          "bin/tree-sitter/tree-sitter-cpp.wasm",
+          "bin/tree-sitter/tree-sitter-yaml.wasm",
+          "bin/tree-sitter/tree-sitter-swift.wasm",
+          "bin/tree-sitter/tree-sitter-ocaml.wasm",
+          "bin/tree-sitter/tree-sitter-tsx.wasm",
+          "bin/tree-sitter/tree-sitter-bash.wasm",
+          "bin/tree-sitter/tree-sitter-objc.wasm",
+          "bin/tree-sitter/tree-sitter-elisp.wasm",
+          "bin/tree-sitter/tree-sitter-typescript.wasm",
+          "bin/tree-sitter/tree-sitter-zig.wasm",
+          "bin/tree-sitter/tree-sitter-rescript.wasm",
+          "bin/tree-sitter/tree-sitter-elixir.wasm",
+          "bin/tree-sitter/tree-sitter-html.wasm",
+          "bin/tree-sitter/tree-sitter-lua.wasm"
+        ]
+      },
+      "tlaFiles": [],
+      "parseErrors": [],
+      "truncated": false,
+      "verdict": "d-napi",
+      "verdictReason": ".node files: bin/onnx-native/node_modules/onnxruntime-node/bin/napi-v3/darwin/arm64/onnxruntime_binding.node"
+    }
+  ]
+}

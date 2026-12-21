@@ -1,0 +1,137 @@
+#!/usr/bin/env bash
+# Rust extension host, task 43 (FR-024/FR-025, SC-006): drill the rollback path
+# Rust → Bun → Rust with no reinstall and no data migration, and check the packaged
+# app ships both runtimes beside `rscode` (the mechanism `Runtime::executable` resolves
+# `rscode-exthost` next to the app binary first relies on).
+#
+# What this script proves on one machine, one checkout:
+#  1. Selection: flag > environment > setting, default Bun, and selecting Bun again is
+#     a value like any other (the unit gate is
+#     `native/crates/exthost/src/lib.rs::runtime_selection_prefers_flag_then_env_then_setting_then_bun`;
+#     this script re-runs it so the drill output is self-contained).
+#  2. Parity: the same extension folder activates on the Rust host and on the Bun host
+#     through `exthost-probe` with no install step between the two runs — the probe
+#     loads `extensions/` in place, so switching runtimes is exactly the rollback step.
+#  3. Packaging: a packaged RSCode.app (pass --app) contains both `Contents/Resources/bun`
+#     and `Contents/Resources/rscode-exthost`; without --app the script checks the local
+#     release targets the packager copies (port/tools/macos/package-app fails the build
+#     when the Rust host binary is missing).
+#
+# Usage:
+#   port/tools/perf/rollback-drill [--extensions DIR] [--app PATH/TO/RSCode.app]
+#
+# Output is a flat checklist on stdout, intended to be pasted into
+# port/results/exthost/rollback-drill.md. Exit 1 on the first failed row.
+
+set -euo pipefail
+cd "$(dirname "$0")/../../.."
+
+extensions="${HOME}/.rscode/extensions"
+app=""
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --extensions) extensions="$2"; shift 2 ;;
+        --app) app="$2"; shift 2 ;;
+        *) echo "unknown flag $1" >&2; exit 2 ;;
+    esac
+done
+
+row() { printf '%-58s %s\n' "$1" "$2"; }
+fail() { row "$1" "FAIL: $2"; exit 1; }
+
+echo "# rollback drill — $(date -u '+%Y-%m-%d %H:%M UTC'), $(uname -m) macOS $(sw_vers -productVersion)"
+echo
+
+## 1. Selection unit gate -------------------------------------------------------
+if (cd native && cargo test -p exthost --lib runtime_selection -- --nocapture >/dev/null 2>&1); then
+    row "selection: flag > env > setting > bun, re-select bun" "PASS (cargo test -p exthost --lib runtime_selection)"
+else
+    fail "selection unit gate" "cargo test -p exthost --lib runtime_selection failed"
+fi
+
+## 2. Runtime parity on the same extension folder --------------------------------
+cargo build -p exthost --bin exthost-probe --quiet 2>/dev/null || (cd native && cargo build -p exthost --bin exthost-probe --quiet)
+probe() { # runtime -> json on fd 1
+    # The Bun/Node entry defaults to out-exthost/bootstrap-exthost.js, a workspace-relative
+    # path, so the probe runs from the workspace root on every runtime (the Rust host ignores
+    # the entry); native/ is on Cargo's workspace path from the root too.
+    cargo run --manifest-path native/Cargo.toml -p exthost --bin exthost-probe --quiet -- --runtime "$1" --extensions "$extensions" 2>/dev/null
+}
+parse() { # json-file -> two lines: "id id ..." (sorted set) and "id:result id:result ..."
+    python3 - "$1" <<'EOF'
+import json, sys
+with open(sys.argv[1]) as f:
+    data = json.load(f)
+acts = data.get("activations", [])
+print(" ".join(sorted(a["id"] for a in acts)))
+print(" ".join(sorted(f"{a['id']}:{'ok' if a['result'] else 'FAIL'}" for a in acts)))
+EOF
+}
+
+rust_json="$(mktemp)"; bun_json="$(mktemp)"
+trap 'rm -f "$rust_json" "$bun_json"' EXIT
+
+if probe rust >"$rust_json"; then
+    row "rust probe ran" "PASS"
+else
+    fail "rust probe" "exthost-probe --runtime rust exited non-zero"
+fi
+if probe bun >"$bun_json"; then
+    row "bun probe ran" "PASS"
+else
+    fail "bun probe" "exthost-probe --runtime bun exited non-zero (needs out-exthost/bootstrap-exthost.js and bun on PATH)"
+fi
+
+rust_ids="$(parse "$rust_json" | sed -n 1p)"; rust_outcomes="$(parse "$rust_json" | sed -n 2p)"
+bun_ids="$(parse "$bun_json" | sed -n 1p)"; bun_outcomes="$(parse "$bun_json" | sed -n 2p)"
+
+# Rollback parity (FR-024): the SAME extensions activate with no reinstall or migration —
+# switching runtimes touches nothing under extensions/. Extension-set equality is the
+# rollback gate; per-extension outcome differences are the Rust host's named gaps
+# (task 41's SC-002 gate), reported but not a rollback failure.
+if [[ "$rust_ids" == "$bun_ids" ]]; then
+    row "rollback: same extension set both ways, no reinstall" "PASS ($(echo $rust_ids | wc -w | tr -d ' ') extensions: $rust_ids)"
+else
+    fail "rollback" "extension sets differ (rust: $rust_ids / bun: $bun_ids)"
+fi
+row "rust outcomes" "$rust_outcomes"
+row "bun outcomes" "$bun_outcomes"
+if [[ "$rust_outcomes" == "$bun_outcomes" ]]; then
+    row "outcome parity" "PASS"
+else
+    row "outcome parity" "GAP (named Rust gaps, task 41/SC-002 — not a rollback failure):"
+    python3 - "$rust_json" "$bun_json" <<'EOF'
+import json, sys
+def outcomes(path):
+    with open(path) as f:
+        return {a["id"]: bool(a["result"]) for a in json.load(f).get("activations", [])}
+rust, bun = outcomes(sys.argv[1]), outcomes(sys.argv[2])
+for ext in sorted(set(rust) | set(bun)):
+    r, b = rust.get(ext), bun.get(ext)
+    if r != b:
+        print(f"  - {ext}: bun {'ok' if b else 'FAIL'} / rust {'ok' if r else 'FAIL'}")
+EOF
+fi
+
+## 3. Packaged app ships both runtimes -------------------------------------------
+if [[ -n "$app" ]]; then
+    macos="$app/Contents/MacOS"
+    resources="$app/Contents/Resources"
+    [[ -f "$macos/rscode" ]] || fail "packaged app" "$macos/rscode missing"
+    [[ -f "$resources/bun" ]] || fail "packaged app" "$resources/bun missing"
+    [[ -f "$resources/rscode-exthost" ]] || fail "packaged app" "$resources/rscode-exthost missing (FR-024: rollback would need a reinstall)"
+    row "packaged app: rscode + bun + rscode-exthost" "PASS ($resources)"
+else
+    missing=""
+    for bin in rscode rscode-exthost; do
+        [[ -f "native/target/release/$bin" ]] || missing="$missing $bin"
+    done
+    if [[ -z "$missing" ]]; then
+        row "local release targets the packager ships" "PASS (native/target/release/{rscode,rscode-exthost}; re-run with --app for the bundle row)"
+    else
+        fail "local release targets" "missing:$missing — cargo build --release -p rscode -p exthost_rt"
+    fi
+fi
+
+echo
+row "drill" "PASS"

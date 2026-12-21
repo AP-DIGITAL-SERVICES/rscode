@@ -614,9 +614,12 @@ impl WindowExtensions {
 }
 
 /// `dedupExtensions`: a user extension replaces the built-in with its id unless the built-in is newer.
+/// A mandatory built-in (product.json `extensionMandatoryBuiltins`) always wins over the user's copy.
 pub fn add_user_extensions(extensions: &mut Vec<ScannedExtension>, user: Vec<ScannedExtension>) {
+    let mandatory = crate::product_overlay()["extensionMandatoryBuiltins"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>();
     for extension in user {
         match extensions.iter().position(|other| other.id.eq_ignore_ascii_case(&extension.id)) {
+            Some(index) if mandatory.iter().any(|id| id.eq_ignore_ascii_case(&extensions[index].id)) && extensions[index].description["isBuiltin"] == true => {}
             Some(index) if version_of(&extensions[index]) > version_of(&extension) => {}
             Some(index) => extensions[index] = extension,
             None => extensions.push(extension),

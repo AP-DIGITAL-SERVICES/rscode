@@ -1,0 +1,17 @@
+{
+  "name": "rust-hybrid",
+  "publisher": "rscode-fixtures",
+  "version": "1.0.0",
+  "description": "SC-005 fixture: one package serving VS Code (JS main) and RSCode's Rust host (WASM component)",
+  "engines": { "vscode": "^1.80.0" },
+  "main": "./main.js",
+  "activationEvents": ["onCommand:rscode-fixtures.rust-hybrid.hello"],
+  "contributes": {
+    "commands": [{ "command": "rscode-fixtures.rust-hybrid.hello", "title": "Rust Hybrid: Hello" }]
+  },
+  "rscode": {
+    "version": 1,
+    "native": { "tier": "wasm", "artifact": "./native/hybrid.wasm" },
+    "capabilities": []
+  }
+}

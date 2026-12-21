@@ -57,8 +57,14 @@ impl Arg {
 
 fn decode_buffer(value: &Value) -> Option<Vec<u8>> {
     use base64::Engine;
-    let encoded = value.as_object().filter(|object| object.len() == 1)?.get(VSBUFFER_KEY)?.as_str()?;
-    base64::engine::general_purpose::STANDARD.decode(encoded).ok()
+    let encoded = value
+        .as_object()
+        .filter(|object| object.len() == 1)?
+        .get(VSBUFFER_KEY)?
+        .as_str()?;
+    base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .ok()
 }
 
 /// rpcProtocol.ts `stringifyJsonWithBufferRefs`: each buffer becomes `{"$$ref$$": index}`.
@@ -69,8 +75,12 @@ fn take_buffers(value: &mut Value, buffers: &mut Vec<Vec<u8>>) {
         return;
     }
     match value {
-        Value::Object(map) => map.values_mut().for_each(|value| take_buffers(value, buffers)),
-        Value::Array(items) => items.iter_mut().for_each(|value| take_buffers(value, buffers)),
+        Value::Object(map) => map
+            .values_mut()
+            .for_each(|value| take_buffers(value, buffers)),
+        Value::Array(items) => items
+            .iter_mut()
+            .for_each(|value| take_buffers(value, buffers)),
         _ => {}
     }
 }
@@ -81,7 +91,10 @@ pub enum Arg {
     Json(Value),
     Buffer(Vec<u8>),
     /// JSON in which `{"$$ref$$": i}` stands for `buffers[i]`.
-    JsonWithBuffers { json: Value, buffers: Vec<Vec<u8>> },
+    JsonWithBuffers {
+        json: Value,
+        buffers: Vec<Vec<u8>>,
+    },
     Undefined,
 }
 
@@ -95,18 +108,40 @@ pub enum Reply {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Message {
-    Request { req: u32, rpc_id: u8, method: String, args: Vec<Arg>, cancellable: bool },
-    Acknowledged { req: u32 },
-    Cancel { req: u32 },
-    ReplyOk { req: u32, value: Reply },
+    Request {
+        req: u32,
+        rpc_id: u8,
+        method: String,
+        args: Vec<Arg>,
+        cancellable: bool,
+    },
+    Acknowledged {
+        req: u32,
+    },
+    Cancel {
+        req: u32,
+    },
+    ReplyOk {
+        req: u32,
+        value: Reply,
+    },
     /// `None` is ReplyErrEmpty; otherwise the serialized error (`{$isError, name, message, stack}`).
-    ReplyErr { req: u32, error: Option<Value> },
+    ReplyErr {
+        req: u32,
+        error: Option<Value>,
+    },
 }
 
 pub fn encode(message: &Message) -> Vec<u8> {
     let mut out = Vec::new();
     match message {
-        Message::Request { req, rpc_id, method, args, cancellable } => {
+        Message::Request {
+            req,
+            rpc_id,
+            method,
+            args,
+            cancellable,
+        } => {
             let mixed = args.iter().any(|arg| !matches!(arg, Arg::Json(_)));
             let kind = match (mixed, cancellable) {
                 (false, false) => MessageType::RequestJsonArgs,
@@ -153,8 +188,13 @@ pub fn encode(message: &Message) -> Vec<u8> {
                 }
             }
         },
-        Message::ReplyErr { req, error: None } => header(&mut out, MessageType::ReplyErrEmpty, *req),
-        Message::ReplyErr { req, error: Some(error) } => {
+        Message::ReplyErr { req, error: None } => {
+            header(&mut out, MessageType::ReplyErrEmpty, *req)
+        }
+        Message::ReplyErr {
+            req,
+            error: Some(error),
+        } => {
             header(&mut out, MessageType::ReplyErrError, *req);
             write_long(&mut out, serde_json::to_string(error).unwrap().as_bytes());
         }
@@ -178,13 +218,28 @@ pub fn decode(bytes: &[u8]) -> anyhow::Result<Message> {
                 read_mixed_args(&mut r)?
             };
             let cancellable = kind == 2 || kind == 4;
-            Message::Request { req, rpc_id, method, args, cancellable }
+            Message::Request {
+                req,
+                rpc_id,
+                method,
+                args,
+                cancellable,
+            }
         }
         5 => Message::Acknowledged { req },
         6 => Message::Cancel { req },
-        7 => Message::ReplyOk { req, value: Reply::Empty },
-        8 => Message::ReplyOk { req, value: Reply::Buffer(r.long()?.to_vec()) },
-        9 => Message::ReplyOk { req, value: Reply::Json(serde_json::from_slice(r.long()?)?) },
+        7 => Message::ReplyOk {
+            req,
+            value: Reply::Empty,
+        },
+        8 => Message::ReplyOk {
+            req,
+            value: Reply::Buffer(r.long()?.to_vec()),
+        },
+        9 => Message::ReplyOk {
+            req,
+            value: Reply::Json(serde_json::from_slice(r.long()?)?),
+        },
         10 => {
             let count = r.u32()?;
             let mut json = serde_json::from_slice(r.long()?)?;
@@ -193,9 +248,15 @@ pub fn decode(bytes: &[u8]) -> anyhow::Result<Message> {
             for _ in 0..count {
                 buffers.push(r.long()?.to_vec());
             }
-            Message::ReplyOk { req, value: Reply::JsonWithBuffers { json, buffers } }
+            Message::ReplyOk {
+                req,
+                value: Reply::JsonWithBuffers { json, buffers },
+            }
         }
-        11 => Message::ReplyErr { req, error: Some(serde_json::from_slice(r.long()?)?) },
+        11 => Message::ReplyErr {
+            req,
+            error: Some(serde_json::from_slice(r.long()?)?),
+        },
         12 => Message::ReplyErr { req, error: None },
         other => anyhow::bail!("unknown rpc message type {other}"),
     })
@@ -317,22 +378,56 @@ mod tests {
     #[test]
     fn round_trips_every_message_kind() {
         let messages = [
-            Message::Request { req: 1, rpc_id: 9, method: "$test_latency".into(), args: vec![Arg::Json(json!(42))], cancellable: false },
+            Message::Request {
+                req: 1,
+                rpc_id: 9,
+                method: "$test_latency".into(),
+                args: vec![Arg::Json(json!(42))],
+                cancellable: false,
+            },
             Message::Request {
                 req: 2,
                 rpc_id: 3,
                 method: "$x".into(),
-                args: vec![Arg::Undefined, Arg::Buffer(vec![1, 2]), Arg::JsonWithBuffers { json: json!({"$$ref$$": 0}), buffers: vec![vec![7]] }],
+                args: vec![
+                    Arg::Undefined,
+                    Arg::Buffer(vec![1, 2]),
+                    Arg::JsonWithBuffers {
+                        json: json!({"$$ref$$": 0}),
+                        buffers: vec![vec![7]],
+                    },
+                ],
                 cancellable: true,
             },
             Message::Acknowledged { req: 3 },
             Message::Cancel { req: 4 },
-            Message::ReplyOk { req: 5, value: Reply::Empty },
-            Message::ReplyOk { req: 6, value: Reply::Buffer(vec![0, 255]) },
-            Message::ReplyOk { req: 7, value: Reply::Json(json!({"a": [1, "ż"]})) },
-            Message::ReplyOk { req: 8, value: Reply::JsonWithBuffers { json: json!([{"$$ref$$": 0}]), buffers: vec![vec![9, 9]] } },
-            Message::ReplyErr { req: 9, error: Some(json!({"$isError": true, "message": "boom"})) },
-            Message::ReplyErr { req: 10, error: None },
+            Message::ReplyOk {
+                req: 5,
+                value: Reply::Empty,
+            },
+            Message::ReplyOk {
+                req: 6,
+                value: Reply::Buffer(vec![0, 255]),
+            },
+            Message::ReplyOk {
+                req: 7,
+                value: Reply::Json(json!({"a": [1, "ż"]})),
+            },
+            Message::ReplyOk {
+                req: 8,
+                value: Reply::JsonWithBuffers {
+                    json: json!([{"$$ref$$": 0}]),
+                    buffers: vec![vec![9, 9]],
+                },
+            },
+            Message::ReplyErr {
+                req: 9,
+                error: Some(json!({"$isError": true, "message": "boom"})),
+            },
+            Message::ReplyErr {
+                req: 10,
+                error: None,
+            },
         ];
         for message in messages {
             assert_eq!(decode(&encode(&message)).unwrap(), message);
@@ -342,17 +437,43 @@ mod tests {
     /// Bytes produced by upstream's MessageIO for `$test_latency(42)` with req 1 on rpc id 9.
     #[test]
     fn matches_upstream_json_request_layout() {
-        let bytes = encode(&Message::Request { req: 1, rpc_id: 9, method: "$m".into(), args: vec![Arg::Json(json!(42))], cancellable: false });
-        assert_eq!(bytes, [&[1u8, 0, 0, 0, 1, 9, 2][..], b"$m", &[0, 0, 0, 4], b"[42]"].concat());
+        let bytes = encode(&Message::Request {
+            req: 1,
+            rpc_id: 9,
+            method: "$m".into(),
+            args: vec![Arg::Json(json!(42))],
+            cancellable: false,
+        });
+        assert_eq!(
+            bytes,
+            [&[1u8, 0, 0, 0, 1, 9, 2][..], b"$m", &[0, 0, 0, 4], b"[42]"].concat()
+        );
     }
 
     /// `{ oldResource: undefined, newResource }` as `stringifyJsonWithBufferRefs` writes it.
     #[test]
     fn undefined_refs_become_missing_keys() {
         let json = json!({ "oldResource": {"$$ref$$": -1}, "newResource": {"path": "/a"}, "list": [{"$$ref$$": -1}, {"$$ref$$": 0}] });
-        let message = Message::Request { req: 1, rpc_id: 2, method: "$m".into(), args: vec![Arg::JsonWithBuffers { json, buffers: vec![vec![1]] }], cancellable: false };
-        let Message::Request { args, .. } = decode(&encode(&message)).unwrap() else { panic!("request expected") };
-        assert_eq!(args[0], Arg::JsonWithBuffers { json: json!({ "newResource": {"path": "/a"}, "list": [null, {"$$ref$$": 0}] }), buffers: vec![vec![1]] });
+        let message = Message::Request {
+            req: 1,
+            rpc_id: 2,
+            method: "$m".into(),
+            args: vec![Arg::JsonWithBuffers {
+                json,
+                buffers: vec![vec![1]],
+            }],
+            cancellable: false,
+        };
+        let Message::Request { args, .. } = decode(&encode(&message)).unwrap() else {
+            panic!("request expected")
+        };
+        assert_eq!(
+            args[0],
+            Arg::JsonWithBuffers {
+                json: json!({ "newResource": {"path": "/a"}, "list": [null, {"$$ref$$": 0}] }),
+                buffers: vec![vec![1]]
+            }
+        );
     }
 
     #[test]
@@ -363,9 +484,24 @@ mod tests {
 
     #[test]
     fn marked_buffers_become_buffer_arguments() {
-        assert_eq!(Arg::from_value(json!({ "$vsbuffer": "AQI=" })), Arg::Buffer(vec![1, 2]));
+        assert_eq!(
+            Arg::from_value(json!({ "$vsbuffer": "AQI=" })),
+            Arg::Buffer(vec![1, 2])
+        );
         let marked = json!({ "$withBuffers": { "items": [{ "mime": "a", "valueBytes": { "$vsbuffer": "Aw==" } }] } });
-        assert_eq!(Arg::from_value(marked), Arg::JsonWithBuffers { json: json!({ "items": [{ "mime": "a", "valueBytes": { "$$ref$$": 0 } }] }), buffers: vec![vec![3]] });
-        assert_eq!(Arg::from_value(json!({ "$withBuffers": {} })), Arg::JsonWithBuffers { json: json!({}), buffers: Vec::new() });
+        assert_eq!(
+            Arg::from_value(marked),
+            Arg::JsonWithBuffers {
+                json: json!({ "items": [{ "mime": "a", "valueBytes": { "$$ref$$": 0 } }] }),
+                buffers: vec![vec![3]]
+            }
+        );
+        assert_eq!(
+            Arg::from_value(json!({ "$withBuffers": {} })),
+            Arg::JsonWithBuffers {
+                json: json!({}),
+                buffers: Vec::new()
+            }
+        );
     }
 }

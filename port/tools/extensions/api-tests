@@ -5,26 +5,62 @@
 # The test extension, its compiled tests and mocha come from the untouched 1.151.0 reference checkout, copied so the
 # tests' file writes stay out of it. Each suite ends after SUITE_TIMEOUT seconds; counts are then the partial ones.
 # MOCHA_GREP=<pattern> runs only the matching tests (test/integration/electron/testrunner.js reads it).
+# `--ext-host-runtime bun|node|rust` picks the extension host runtime the app launches with (the app's own flag,
+# exthost/src/lib.rs::Runtime). The default bun run is byte-identical to before. The rust mode also builds
+# rscode-exthost into native/target/release first — the parent spawns the host binary from beside the app binary —
+# and writes port/results/extensions/api-tests-rust.md in the same format, so SC-002 compares per suite on one build.
 set -uo pipefail
+runtime=bun
+if [[ ${1:-} == --ext-host-runtime ]]; then
+  runtime=${2:?"usage: port/tools/extensions/api-tests [--ext-host-runtime bun|node|rust]"}
+  shift 2
+fi
+case $runtime in
+  bun) host="Bun host" ;;
+  node) host="Node host" ;;
+  rust) host="Rust host (\`rscode-exthost\`)" ;;
+  *) echo "api-tests: unknown extension host runtime $runtime (expected bun, node or rust)" >&2; exit 1 ;;
+esac
 REF=${REF:-$HOME/Developer/vscode-ref-1.151.0}
+# GNU timeout(1) is coreutils (present on the Studio); on machines without it, the perl shim in
+# port/tools/infra covers the one form this script uses.
+command -v timeout >/dev/null || PATH="$(cd "$(dirname "$0")/../infra" && pwd):$PATH"
 # The tests compare workspace paths with their realpath'd __dirname, so the tree sits under /private/tmp, not /tmp.
-OUT=${OUT:-$(cd /tmp && pwd -P)/api-tests-$(basename "$PWD")}
+OUT=${OUT:-$(cd /tmp && pwd -P)/api-tests$([[ $runtime == bun ]] || echo "-$runtime")-$(basename "$PWD")}
 SUITE_TIMEOUT=${SUITE_TIMEOUT:-1800}
-results=port/results/extensions/api-tests.md
+results=port/results/extensions/api-tests$([[ $runtime == bun ]] || echo "-$runtime").md
 
 rm -rf "$OUT" && mkdir -p "$OUT/tree/extensions" "$OUT/tree/test/integration/electron"
 cp -cR "$REF/extensions/vscode-api-tests" "$OUT/tree/extensions/"
 cp "$REF/test/integration/electron/testrunner.js" "$OUT/tree/test/integration/electron/"
 ln -s "$REF/node_modules" "$OUT/tree/node_modules"
 tests=$OUT/tree/extensions/vscode-api-tests
+# FR-011: the Rust host defers `http`/`https` with a named-gap error at load, and mocha's load
+# phase (`testrunner.js` glob + `addFile`) is eager, so one top-level `require('http')` would
+# sink the whole suite before a single test runs. The Rust lane drops the three files that
+# require them: `browser.test.js` and `browser.tools.test.js`, whose suites are all removed
+# features (browser tools, integrated browser and CDP — the removed table in
+# api-tests-reference.md), and `proxy.test.js`, whose 3 network-proxy tests are in target but
+# need real `https`. Their 37 reference tests report as not-reached until `http`/`https` land.
+[[ $runtime != rust ]] || rm -f "$tests/out/singlefolder-tests/browser.test.js" "$tests/out/singlefolder-tests/browser.tools.test.js" "$tests/out/singlefolder-tests/proxy.test.js"
 (cd native && cargo gc build --release -q -p app) || exit 1
+# The Rust host spawns from beside the app binary (exthost/src/lib.rs::Runtime::executable) and its spawn-time gate
+# refuses a missing or stale rscode-exthost by name (FR-025), so the release build of the host has to exist first.
+# EXT_HOST_FEATURES forwards cargo feature flags to that build — the task-11b engine spike measures
+# `engine-rquickjs` and `engine-llrt` builds through this lane (design §6.1).
+[[ $runtime != rust ]] || (cd native && cargo gc build --release -q -p exthost_rt ${EXT_HOST_FEATURES:+--features "$EXT_HOST_FEATURES"}) || exit 1
 source port/tools/infra/gui-lock.sh
+
+# The default run keeps today's command line exactly; another runtime reaches the app through its own flag.
+# (${arr[@]+"${arr[@]}"}: /bin/bash 3.2 calls an empty "${arr[@]}" unbound under set -u.)
+runtime_args=()
+[[ $runtime == bun ]] || runtime_args=(--ext-host-runtime "$runtime")
 
 rows=()
 run_suite() { # <suite> <folder or workspace file> <tests folder> <tests in the reference run>
   local log=$OUT/$1.log started=$SECONDS
   SHELL=/bin/bash VSCODE_GPUI_EXTENSIONS=$REF/extensions timeout "$SUITE_TIMEOUT" native/target/release/rscode "$2" \
-    --user-data-dir "$(mktemp -d)" --skip-welcome --disable-workspace-trust --extensionDevelopmentPath="$tests" --extensionTestsPath="$tests/out/$3" >"$log" 2>&1
+    --user-data-dir "$(mktemp -d)" --skip-welcome --disable-workspace-trust ${runtime_args[@]+"${runtime_args[@]}"} --extensionDevelopmentPath="$tests" --extensionTestsPath="$tests/out/$3" >"$log" 2>&1
   local code=$? seconds=$((SECONDS - started)) text run passing pending failing
   text=$(sed $'s/\x1b\\[[0-9;]*m//g' "$log")
   count() { grep -Eo "^ *[0-9]+ $1" <<<"$text" | grep -Eo '[0-9]+' || echo 0; }
@@ -44,10 +80,17 @@ run_suite() { # <suite> <folder or workspace file> <tests folder> <tests in the 
 run_suite api-folder "$tests/testWorkspace" singlefolder-tests 413
 run_suite api-workspace "$tests/testworkspace.code-workspace" workspace-tests 4
 
+invocation=port/tools/extensions/api-tests
+[[ $runtime == bun ]] || invocation="$invocation --ext-host-runtime $runtime"
+
 {
   echo "# vscode-api-tests on the port"
   echo
-  echo "Written by \`port/tools/extensions/api-tests\` at $(git describe --always --dirty) on $(date -u +%Y-%m-%d), \`SHELL=/bin/bash\`, Bun host, built-in extensions and test extension from the reference checkout. Reference: \`port/results/extensions/api-tests-reference.md\` (folder 366/47/0, workspace 4/0/0)."
+  echo "Written by \`$invocation\` at $(git describe --always --dirty) on $(date -u +%Y-%m-%d), \`SHELL=/bin/bash\`, $host, built-in extensions and test extension from the reference checkout. Reference: \`port/results/extensions/api-tests-reference.md\` (folder 366/47/0, workspace 4/0/0)."
+  if [[ $runtime == rust ]]; then
+    echo
+    echo "SC-002 compares this table per suite against the Bun run on the same build (\`port/results/extensions/api-tests.md\`). The Rust lane drops \`browser.test.js\` and \`browser.tools.test.js\` (removed-feature suites) and \`proxy.test.js\` (in-target but needs real \`https\`): their top-level \`require('http')\`/\`require('https')\` hits the FR-011 named gap and would sink mocha's eager load phase. 37 reference tests report as not-reached until \`http\`/\`https\` land; closing the proxy 3 is part of the FR-011 follow-up."
+  fi
   echo
   echo "Not reached: tests of the reference run (413 folder, 4 workspace) the port did not get to before the suite ended."
   echo

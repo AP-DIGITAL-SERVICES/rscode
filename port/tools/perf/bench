@@ -82,10 +82,11 @@ tree_cpu() {
     }'
 }
 
-# The extension host: bootstrap-exthost.js in its arguments (port), or an Electron utility process whose
-# environment has VSCODE_ESM_ENTRYPOINT=vs/workbench/api/node/extensionHostProcess (VS Code).
+# The extension host: bootstrap-exthost.js in its arguments (port's Bun/Node host), the Rust host's own binary
+# (port's rust runtime), or an Electron utility process whose environment has
+# VSCODE_ESM_ENTRYPOINT=vs/workbench/api/node/extensionHostProcess (VS Code).
 is_extension_host() {
-  ps -E -o command= -p "$1" | rg -q 'bootstrap-exthost|VSCODE_ESM_ENTRYPOINT=vs/workbench/api/node/extensionHostProcess'
+  ps -E -o command= -p "$1" | rg -q 'bootstrap-exthost|rscode-exthost|VSCODE_ESM_ENTRYPOINT=vs/workbench/api/node/extensionHostProcess'
 }
 
 # Prints "<window s> <ready s> <cpu s> <idle %> <extension host MiB> <quit s>" and the line of bench-memory watch.

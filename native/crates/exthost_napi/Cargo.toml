@@ -1,0 +1,27 @@
+[package]
+name = "exthost_napi"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+# `links` guarantees the build script runs exactly once in any final binary and propagates its
+# `cargo::rustc-link-arg` force-references to that binary's link: every executable embedding the
+# shim (the host, any test harness) exports the N-API surface, or a dyn-symbols addon's undefined
+# `napi_*` references have nothing to bind from (design §7.3). A given name must be unique
+# workspace-wide, so `DEP_NAPI_SYMBOLS_*` is this crate's own metadata namespace.
+links = "napi_symbols"
+
+[lints]
+workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# The shim targets the D7-chosen engine: llrt_core re-exports rquickjs 0.11. Pinning the same
+# version here lets Cargo unify the dependency so the final binary links one QuickJS.
+rquickjs = { version = "0.11", features = ["parallel"] }
+libloading = "0.8"
+
+[dev-dependencies]
+# Tests construct their own Runtime/Context pairs; same pin so one QuickJS is linked.
+rquickjs = { version = "0.11", features = ["parallel"] }
