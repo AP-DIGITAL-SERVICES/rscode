@@ -165,6 +165,9 @@ impl Workbench {
         if self.shows_webview(editor) && editor.document().open_error.is_none() {
             return part.child(self.webview_editor_body(&shown_editor, window, cx));
         }
+        if self.shows_browser(editor) {
+            return part.child(self.browser_editor_body(&shown_editor, window, cx));
+        }
         if self.editors.active_tab().is_some_and(|tab| tab.document().scheme == crate::notebook::NOTEBOOK_EDITOR_SCHEME) {
             return part.child(self.notebook_editor_body(window, cx));
         }
@@ -329,14 +332,20 @@ impl Workbench {
             return actions;
         }
         let mut ordered = self.editor_title_actions(bar, context, window, cx);
-        let split = self.icon("split-horizontal", 22., 16., color).id("split-editor").debug_selector(|| "split-editor".into()).cursor_pointer().on_click(cx.listener(|workbench, _, window, cx| {
-            workbench.execute_command("workbench.action.splitEditor", Vec::new(), window, cx);
-        }));
-        // editor.contribution.ts `SPLIT_ORDER`: Split Editor sits before the items ordered after 100000 (Toggle Files).
-        ordered.push((100000., self.title_action(bar, "split", split, cx)));
+        // CFactory IDE patch 12: no split/lock on an auxiliary editor title.
+        let auxiliary = self.drawing_auxiliary_part();
+        if !auxiliary {
+            let split = self.icon("split-horizontal", 22., 16., color).id("split-editor").debug_selector(|| "split-editor".into()).cursor_pointer().on_click(cx.listener(|workbench, _, window, cx| {
+                workbench.execute_command("workbench.action.splitEditor", Vec::new(), window, cx);
+            }));
+            // editor.contribution.ts `SPLIT_ORDER`: Split Editor sits before the items ordered after 100000 (Toggle Files).
+            ordered.push((100000., self.title_action(bar, "split", split, cx)));
+        }
         ordered.sort_by(|a, b| a.0.total_cmp(&b.0));
         actions.extend(ordered.into_iter().map(|(_, element)| element));
-        actions.extend(self.lock_group_action(self.editors.id, cx).map(|lock| self.title_action(bar, "lock", lock, cx)));
+        if !auxiliary {
+            actions.extend(self.lock_group_action(self.editors.id, cx).map(|lock| self.title_action(bar, "lock", lock, cx)));
+        }
         actions.extend(self.editor_title_close_action(color, cx).map(|close| self.title_action(bar, "close", close, cx)));
         actions
     }
@@ -4401,7 +4410,7 @@ mod tests {
         }
         workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("workbench.action.pinEditor", vec![json!({ "editorIndex": 0 })], window, cx));
         cx.run_until_parked();
-        let builds = |draw: &dyn Fn(&Workbench, &mut gpui::Window, &mut gpui::Context<Workbench>), cx: &mut VisualTestContext| {
+        let builds = |draw: &dyn Fn(&mut Workbench, &mut gpui::Window, &mut gpui::Context<Workbench>), cx: &mut VisualTestContext| {
             workbench.update_in(cx, |workbench, window, cx| {
                 KEY_CONTEXT_BUILDS.with(|builds| builds.set(0));
                 draw(workbench, window, cx);

@@ -130,6 +130,15 @@ impl Native {
         self.host.clone()
     }
 
+    /// A browser tab's page: WebView2 navigates to `url` as its top-level document; before the controller arrives
+    /// there is no webview to navigate, as with `evaluate` before the host page loaded.
+    pub(super) fn navigate(&self, url: &str) {
+        if let Some(webview) = &*self.host.webview.borrow() {
+            // SAFETY: a live webview on its thread.
+            let _ = unsafe { webview.Navigate(&HSTRING::from(url)) };
+        }
+    }
+
     pub(super) fn hide(&self) {
         self.release_keyboard();
         self.host.set_visible(false);

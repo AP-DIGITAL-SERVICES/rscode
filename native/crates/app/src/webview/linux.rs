@@ -772,6 +772,12 @@ impl Native {
         self.view.clone()
     }
 
+    /// A browser tab's page: the view loads `url` as its top-level document, as `load_with_http_rules`' load does.
+    pub(super) fn navigate(&self, url: &str) {
+        self.view.web.load_uri(url);
+        pump::nudge_pump();
+    }
+
     pub(super) fn hide(&self) {
         self.view.hide();
     }

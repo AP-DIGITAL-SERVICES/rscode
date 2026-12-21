@@ -53,10 +53,10 @@ impl Native {
     /// arrow there: GPUI's cursor rect covers the whole window.
     pub(super) fn element(window: &mut Window, cx: &mut App, resources: Rc<Resources>, url: String) -> Self {
         let view = web_view(resources, url);
+        let handle = Window::window_handle(window);
         // SAFETY: `view` is a live WKWebView, an NSView, made above and in no view hierarchy. GPUI retains it until the
         // last clone of the element drops; this file leaves its frame, hidden state and superview to GPUI then (`hide`,
         // `release_keyboard`, `Drop`).
-        let handle = Window::window_handle(window);
         match unsafe { NativeView::new(NonNull::from(&*view).cast(), window, cx) } {
             Ok(element) => Native { view, element: Some(element), window: Some(handle) },
             Err(_) => {
@@ -84,11 +84,11 @@ impl Native {
         // handle's is the last — and the old attachment's drop would remove the view from the new window's
         // hierarchy were it to run after the view was attached there.
         self.element = None;
+        let handle = Window::window_handle(window);
         // SAFETY: `view` is a live WKWebView, an NSView, made by `new`/`element`, alive in `self`, and out of
         // every view hierarchy now that the old element dropped. GPUI retains it until the last clone of the
         // element drops; this file leaves its frame, hidden state and superview to GPUI then (`hide`,
         // `release_keyboard`, `Drop`).
-        let handle = Window::window_handle(window);
         match unsafe { NativeView::new(NonNull::from(&*self.view).cast(), window, cx) } {
             Ok(element) => {
                 self.element = Some(element);
@@ -110,6 +110,15 @@ impl Native {
 
     pub(super) fn view(&self) -> View {
         self.view.clone()
+    }
+
+    /// A browser tab's page: WKWebView loads `url` as its top-level document, as `web_view`'s first load does.
+    pub(super) fn navigate(&self, url: &str) {
+        let Some(nsurl) = objc2_foundation::NSURL::URLWithString(&NSString::from_str(url)) else { return };
+        let request = objc2_foundation::NSURLRequest::requestWithURL(&nsurl);
+        // SAFETY: `request` is a live NSURLRequest made above, and the view is on the main thread
+        // (`web_view` holds a MainThreadMarker).
+        unsafe { self.view.loadRequest(&request) };
     }
 
     pub(super) fn hide(&self) {

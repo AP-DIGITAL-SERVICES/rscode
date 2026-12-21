@@ -190,6 +190,12 @@ impl Webview {
         self.native.view()
     }
 
+    /// A browser tab's page: the native view loads `url` as its top-level document, where a webview panel loads
+    /// the host page (browserViewWorkbenchService's view; port/notes.md "Integrated browser reopened for cfly.cfactory").
+    pub fn navigate(&self, url: &str) {
+        self.native.navigate(url);
+    }
+
     pub fn hide(&self) {
         self.native.hide();
     }
