@@ -1,0 +1,145 @@
+#!/usr/bin/env bash
+# Scaffold a hybrid Rust-native extension (rust-exthost task 38, P3 scenario): a buildable
+# package with a JS `main` (Bun/VS Code fallback) plus the `rscode` manifest section for the
+# Rust host's WASM tier, minimal declared capabilities, and one contributed command.
+#
+# Usage: scaffold-rust-ext <directory> <publisher> <name> [display-name]
+#
+# The generated package builds with `npm install && npm run build` (JS main) and
+# `cargo build --target wasm32-wasip2` (WASM artifact); the WASM build writes to
+# `native/extension.wasm`, the path the manifest's `rscode.native.artifact` names.
+set -euo pipefail
+
+if [[ $# -lt 3 ]]; then
+  echo "usage: scaffold-rust-ext <directory> <publisher> <name> [display-name]" >&2
+  exit 2
+fi
+
+dir="$1"
+publisher="$2"
+name="$3"
+display_name="${4:-$3}"
+
+if [[ -e "$dir" ]]; then
+  echo "scaffold-rust-ext: $dir already exists" >&2
+  exit 1
+fi
+
+mkdir -p "$dir/src" "$dir/native"
+
+# The SDK path is absolute so the generated Cargo.toml is self-contained; the author can move
+# it to a registry version once the SDK is published (out of scope for task 37). Resolve from
+# the script's own location so the tool works from any working directory (the activation test
+# invokes it from the target dir).
+TOOL_DIR="$(cd "$(dirname "$0")" && pwd)"
+RSCODE_SDK_PATH="$(cd "$TOOL_DIR/../../../native/crates/rscode_sdk" && pwd)"
+
+# --- package.json: hybrid manifest (FR-020, design §9.1) ---
+cat > "$dir/package.json" <<EOF
+{
+  "name": "$name",
+  "displayName": "$display_name",
+  "description": "A hybrid Rust-native extension",
+  "version": "0.1.0",
+  "publisher": "$publisher",
+  "license": "Apache-2.0",
+  "engines": { "vscode": "^1.96.0" },
+  "categories": ["Other"],
+  "activationEvents": ["onCommand:$publisher.$name.hello"],
+  "main": "./out/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "$publisher.$name.hello",
+        "title": "$display_name: Hello"
+      }
+    ]
+  },
+  "rscode": {
+    "version": 1,
+    "native": {
+      "tier": "wasm",
+      "artifact": "./native/extension.wasm"
+    },
+    "capabilities": ["webview"]
+  },
+  "scripts": {
+    "build": "npm run build:js && npm run build:wasm",
+    "build:js": "node -e \"require('fs').mkdirSync('out',{recursive:true});require('fs').copyFileSync('src/extension.js','out/extension.js')\"",
+    "build:wasm": "cargo build --target wasm32-wasip2 --release && cp target/wasm32-wasip2/release/${name//-/_}.wasm native/extension.wasm"
+  }
+}
+EOF
+
+# --- src/extension.js: the JS main, the Bun/VS Code path ---
+cat > "$dir/src/extension.js" <<'EOF'
+// The JS main: activates under VS Code, Bun, and the Rust host's QuickJS fallback.
+function activate(context) {
+  const vscode = require("vscode");
+  const command = vscode.commands.registerCommand(
+    "$PUBLISHER.$NAME.hello",
+    () => vscode.window.showInformationMessage("Hello from $DISPLAY_NAME (JS)")
+  );
+  context.subscriptions.push(command);
+}
+function deactivate() {}
+module.exports = { activate, deactivate };
+EOF
+sed -i '' "s/\$PUBLISHER/$publisher/g; s/\$NAME/$name/g; s/\$DISPLAY_NAME/$display_name/g" "$dir/src/extension.js"
+
+# --- src/lib.rs: the Rust source, one implementation for both tiers ---
+crate_name="${name//-/_}"
+# Capitalize each underscore-separated word for the struct name (HelloRust from hello-rust).
+struct_name="$(echo "${crate_name}" | awk -F_ '{for(i=1;i<=NF;i++) printf "%s%s", toupper(substr($i,1,1)), substr($i,2)}')"
+cat > "$dir/src/lib.rs" <<EOF
+//! $display_name — one extension source for the WASM and native tiers (rust-exthost task 37).
+
+use rscode_sdk::{register, ActivationResult, Extension};
+
+#[derive(Default)]
+struct ${struct_name};
+
+impl Extension for ${struct_name} {
+    fn activate(&mut self) -> ActivationResult {
+        Ok(())
+    }
+}
+
+register!(${struct_name});
+EOF
+
+# --- Cargo.toml: the Rust crate, cdylib for native + component for WASM ---
+cat > "$dir/Cargo.toml" <<EOF
+[package]
+name = "$crate_name"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+rscode_sdk = { path = "$RSCODE_SDK_PATH" }
+EOF
+
+# --- .gitignore ---
+cat > "$dir/.gitignore" <<'EOF'
+node_modules/
+out/
+target/
+native/extension.wasm
+EOF
+
+echo "scaffolded $dir:"
+  echo "  package.json  — hybrid manifest (JS main + rscode wasm section)"
+  echo "  src/extension.js — JS main (VS Code / Bun / QuickJS fallback)"
+  echo "  src/lib.rs + Cargo.toml — Rust source for the WASM tier"
+  echo ""
+  echo "The scaffolded capabilities list [\"webview\"] covers the WIT event surface the SDK"
+  echo "compiles in (the world imports webview-panel resources for on-webview-message/dispose"
+  echo "handlers). A guest that calls no webview host function still imports the interface"
+  echo "structurally; the capability declares it. This is the task 38 acceptance shape; the"
+  echo "SDK's event surface lands as a follow-up (task 37's events/providers wiring)."
+  echo ""
+  echo "build: cd $dir && npm run build"

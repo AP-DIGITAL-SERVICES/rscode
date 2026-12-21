@@ -15,3 +15,10 @@ test('the packaged app asks for the microphone and the camera and is signed for 
 		expect(packageApp).toContain(`<key>${entitlement}</key><true/>`);
 	}
 });
+
+// cfly.cfactory's bin/cfactory is a Bun-compiled binary: it extracts librust_pty.dylib from itself and dlopens
+// it, which the hardened runtime's library validation rejects ("different Team IDs", ERR_DLOPEN_FAILED) unless
+// the binary is signed with bun's entitlements. Without them every extension PTY dies with "Failed to create PTY".
+test("the bundled cfactory CLI is signed with bun's entitlements", () => {
+	expect(packageApp).toContain('extensions/cfactory/bin/cfactory');
+});

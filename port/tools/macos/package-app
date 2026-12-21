@@ -62,6 +62,14 @@ async function prepare() {
 
 	cpSync(arch === hostArch ? 'native/target/release/rscode' : `native/target/${rustTarget}/release/rscode`, join(contents, 'MacOS/rscode'));
 	cpSync(arch === hostArch ? realpathSync(Bun.which('bun')!) : await downloadBun(), join(contents, 'MacOS/bun'));
+	// FR-024/SC-006 (task 43): the Rust extension host ships beside the app binary, as
+	// `Runtime::executable` resolves `rscode-exthost` next to `rscode` first — rollback is
+	// flag/env/setting-only on the installed app, no reinstall.
+	const exthostRt = `native/target/${rustTarget}/release/rscode-exthost`;
+	if (!existsSync(exthostRt)) {
+		throw new Error(`missing ${exthostRt}: build the Rust extension host for ${rustTarget} first (cargo build -p exthost_rt --release --target ${rustTarget})`);
+	}
+	cpSync(exthostRt, join(contents, 'MacOS/rscode-exthost'));
 	// gulpfile.vscode.ts: the shell command's script, with the app binary for Electron's (cli.rs takes the CLI part).
 	const shellCommand = readFileSync(join(vscodeSrc, 'resources/darwin/bin/code.sh'), 'utf8').replaceAll('@@APPNAME@@', product.applicationName).replaceAll('@@NAME@@', 'rscode');
 	mkdirSync(join(app, 'bin'));
@@ -159,8 +167,9 @@ if (!signingKeychain && process.env.STAGE_MACOS === '1') {
 	process.exit(0);
 }
 
-// Every Mach-O inside is signed first (native modules, ripgrep, bun), then the app; bun needs JIT and the
-// executable memory of JavaScriptCore, and loads native modules signed by others. The hardened runtime denies the
+// Every Mach-O inside is signed first (native modules, ripgrep, rscode-exthost, bun), then the app;
+// bun needs JIT and the executable memory of JavaScriptCore, and loads native modules signed by others
+// (rscode-exthost does not — plain Rust, signed with the inner batch). The hardened runtime denies the
 // microphone and the camera without the device entitlements of build/azure-pipelines/darwin/app-entitlements.plist;
 // its `com.apple.security.automation.apple-events` stays out, the port drives no other app through Apple events.
 const entitlements = join(contents, '..', '..', 'rscode.entitlements');
@@ -174,14 +183,19 @@ writeFileSync(entitlements, `<?xml version="1.0" encoding="UTF-8"?>
 <key>com.apple.security.device.camera</key><true/>
 </dict></plist>
 `);
-const binaries = machO.filter(file => file.startsWith(app));
+const innerBinaries = [...machO.filter(file => file.startsWith(app)), join(contents, 'MacOS/rscode-exthost')];
 const timestamp = identity === '-' ? '--timestamp=none' : '--timestamp';
 // The Developer ID key sits in the login keychain, which stays locked in an ssh session (errSecInternalComponent):
 // signing with it runs as a script opened in the GUI session.
 const keychain = identity === '-' ? '' : `--keychain ${shellQuote(signingKeychain ?? join(process.env.HOME!, 'Library/Keychains/login.keychain-db'))}`;
 const sign = (paths: string[], withEntitlements: boolean) =>
 	`codesign --force ${timestamp} --options runtime ${keychain} --sign ${shellQuote(identity)} ${withEntitlements ? `--entitlements ${shellQuote(entitlements)}` : ''} ${paths.map(shellQuote).join(' ')}`;
-const commands = [...(binaries.length ? [sign(binaries, false)] : []), sign([join(contents, 'MacOS/bun')], true), sign([out], true)];
+// cfly.cfactory's bin/cfactory is a second Bun-compiled binary: it extracts its embedded librust_pty.dylib to
+// $TMPDIR and dlopens it, which the hardened runtime's library validation kills ("mapping process and mapped
+// file (non-platform) have different Team IDs", surfaced as ERR_DLOPEN_FAILED and a dead PTY) unless it carries
+// bun's entitlements. Sign every Bun-compiled CLI with them, not only MacOS/bun.
+const bunLike = [join(contents, 'MacOS/bun'), join(app, 'extensions/cfactory/bin/cfactory')].filter(existsSync);
+const commands = [...(innerBinaries.length ? [sign(innerBinaries, false)] : []), sign(bunLike, true), sign([out], true)];
 const signed = signingKeychain || identity === '-' ? await Bun.$`bash -ec ${commands.join('\n')}`.nothrow() : await inGuiSession('sign', commands);
 rmSync(entitlements);
 if (signed.exitCode !== 0) {
@@ -206,7 +220,7 @@ if (process.env.NOTARIZE === '1') {
 	}
 }
 const verify = await Bun.$`codesign --verify --deep --strict --verbose=2 ${out}`.nothrow();
-console.log(`${out}: ${binaries.length + 2} signatures as ${identity}, codesign --verify ${verify.exitCode === 0 ? 'ok' : 'failed'}`);
+console.log(`${out}: ${innerBinaries.length + 2} signatures as ${identity}, codesign --verify ${verify.exitCode === 0 ? 'ok' : 'failed'}`);
 console.log(verify.stderr.toString().trim());
 if (verify.exitCode === 0) {
 	const zip = join(dirname(out), `RSCode-${displayVersion(product)}-${platform}-${arch}.zip`);

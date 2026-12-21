@@ -1,6 +1,6 @@
 //! The native app: the workbench, themed from the built-in theme files, over the running extension host.
 //! Usage: rscode [folder or .code-workspace file [file]] [--theme <settings id>] [--user-data-dir <dir>] [--screenshot <png>]
-//! [--screenshot-keys "<keystroke> ..."] [--screenshot-input <steps>] [--node] [--export-default-keybindings [<folder>]]
+//! [--screenshot-keys "<keystroke> ..."] [--screenshot-input <steps>] [--node] [--ext-host-runtime <bun|node|rust>] [--export-default-keybindings [<folder>]]
 //!   [--extensionDevelopmentPath=<dir> [--extensionTestsPath=<path>]]: the app exits with the test runner's code.
 // A GUI binary as Electron's, so a start from Explorer opens no console; cli::route_stdio_to_console finds the terminal's.
 #![cfg_attr(windows, windows_subsystem = "windows")]
@@ -201,7 +201,6 @@ fn main() -> anyhow::Result<()> {
     if args.get(1).is_some_and(|arg| arg == update::install::APPLY_UPDATE) {
         return update::install::apply_update(&args[2..]);
     }
-    let runtime = if args.iter().any(|arg| arg == "--node") { Runtime::Node } else { Runtime::Bun };
     let flag_value = |flag: &str| args.iter().position(|arg| arg == flag).and_then(|i| args.get(i + 1)).cloned();
     let startup_args = &args[if cli_start { 2 } else { 1 }..];
     let user_data = match argv::user_data_dir(startup_args) {
@@ -234,6 +233,16 @@ fn main() -> anyhow::Result<()> {
         std::process::exit(cli::main(args, &user_data, &working_dir, &app_root));
     }
     log_panics_to(exthost::session::window_logs_path(&user_data).parent().expect("a session folder").join("main.log"));
+    // The extension host runtime of every window (design §9.3): `--ext-host-runtime` beats
+    // `RSCODE_EXTHOST_RUNTIME` beats the `rscode.extensionHost.runtime` setting; the default is Bun (FR-023).
+    // `--node` stays as the first flag of the triple's kind. Each window's Window log names the choice (NFR-008).
+    let runtime = {
+        let flag = flag_value("--ext-host-runtime").or_else(|| args.iter().any(|arg| arg == "--node").then(|| "node".to_owned()));
+        let env = std::env::var("RSCODE_EXTHOST_RUNTIME").ok().filter(|value| !value.is_empty());
+        let user_settings = Settings::load(Registry::with_extensions(&[]), user_data.join("User"), None);
+        let setting = user_settings.get_value(Some("rscode.extensionHost.runtime"), &Overrides::default()).and_then(|value| value.as_str().map(str::to_owned));
+        Runtime::select(flag.as_deref(), env.as_deref(), setting.as_deref())?
+    };
     if args.iter().any(|arg| arg == "--version" || arg == "-v") {
         println!("{}", cli::version_message());
         return Ok(());
@@ -734,6 +743,8 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
                 }
                 let launch = HostLaunch { process: HostProcess::Runtime(runtime), user_data: user_data.clone() };
                 workbench.host_launch = Some(launch.clone());
+                // The selection of design §9.3, named in the Window log of every window that runs a host (NFR-008).
+                workbench.output.log_window(3, &format!("extension host runtime: {}", runtime.name()));
                 let activated = workbench.spawn_extension_host(host_start, launch, development, window, cx);
                 if let Some(path) = screenshot {
                     cx.spawn_in(window, async move |workbench, cx| {
@@ -1076,6 +1087,8 @@ pub(crate) fn scan_system_extensions(app_root: &Path) -> anyhow::Result<Vec<Scan
 fn a_checkout_run_scans_the_port_extensions() {
     let ids: Vec<String> = scan_system_extensions(Path::new(env!("VSCODE_SRC"))).unwrap().into_iter().map(|extension| extension.id).collect();
     assert!(ids.iter().any(|id| id == "rscode.apache") && ids.iter().any(|id| id == "rscode.dotenv-intellisense"), "{ids:?}");
+    // CFactory IDE (FR-017): the cfactory-ide-defaults overlay ships its themes and configuration defaults.
+    assert!(ids.iter().any(|id| id == "cfly.cfactory-ide-defaults"), "{ids:?}");
 }
 
 /// `os.homedir()`: a Windows session started from Explorer has `USERPROFILE` but no `HOME`.

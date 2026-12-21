@@ -1,0 +1,16 @@
+[package]
+name = "vscode_wit"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+# Codegen for the versioned `wit/vscode.wit` contract (design §8.1, task 16). The `generate!` macro is only
+# expanded in the wasm32 guest-build module (`src/lib.rs::generated`); host crates consume the canonical
+# contract through `WIT_SOURCE` and link it with wasmtime's typed API. Declaring the dependency per-target
+# keeps `cargo gc check` from flagging it as unused on host builds. Pinned to the version already in the
+# workspace lockfile (via `wasip2`); locked by `--locked` in CI.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wit-bindgen = { version = "0.57.1", default-features = false, features = ["macros"] }

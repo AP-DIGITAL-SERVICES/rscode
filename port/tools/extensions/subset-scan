@@ -1,0 +1,593 @@
+#!/usr/bin/env bun
+// Static subset-fit scanner for the rust-exthost QuickJS investment gate (spec rust-exthost, wave W3).
+// Walks each extension's runtime JS graph from its package.json `main` (plus extra entries) through local
+// requires/imports and node_modules — both ship inside the .vsix — using Bun's real parser
+// (Transpiler.scanImports for require-call / import-statement / dynamic-import, Transpiler.scan for
+// require-resolve; regex is used only for the feature probes, never for specifier classification).
+// Records per extension: specifiers classified as Node builtin / `vscode` / local / npm package; Node builtin
+// usage frequency; dynamic or unanalyzable patterns (require of a non-literal, eval, new Function,
+// require.resolve); N-API signals (.node references, bindings/node-gyp-build/prebuild-install loaders, shipped
+// .node files); engine features that matter for QuickJS (Proxy, Reflect, WeakRef, FinalizationRegistry, BigInt,
+// async generators, Intl, Temporal, WebAssembly, top-level await); and JIT-sensitive signals (bundled
+// parsers/compilers, JSON.parse/stringify and new RegExp counts, .wasm files). Each extension gets a fit
+// verdict: (a) clean ES subset, (b) needs builtin tier v1 (design §6.3 list), (c) needs deferred builtins
+// (worker_threads/vm, FR-011), builtins beyond the v1 tier, or unanalyzable dynamic patterns, (d) needs N-API.
+//
+// Usage:
+//   bun port/tools/extensions/subset-scan                     scan the three default corpora, print a summary,
+//                                                             write port/results/exthost/subset-scan.json
+//   bun port/tools/extensions/subset-scan --help              this text
+//   bun port/tools/extensions/subset-scan --corpus name=dir   add or replace a corpus (repeatable;
+//                                                             dir is one extension or a folder of extensions)
+//   bun port/tools/extensions/subset-scan --only name         restrict to one corpus
+//   bun port/tools/extensions/subset-scan --entry corpus=name=relpath
+//                                                             add an extra entry point for an extension in a
+//                                                             corpus (repeatable; used for the api-tests suites)
+//   bun port/tools/extensions/subset-scan --json path         write the machine-readable report elsewhere
+//
+// Default corpora: builtin=upstream/extensions (the probe's 27 with code, task 9), api-tests=
+// upstream/extensions/vscode-api-tests (the reference-folder corpus of port/tools/extensions/api-tests),
+// anchor=$HOME/.rscode/extensions/cfly.cfactory-3.35.0 (SC-003's anchor extension, installed copy).
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { builtinModules } from 'node:module';
+import { homedir } from 'node:os';
+import { basename, dirname, extname, join, resolve as resolvePath, sep } from 'node:path';
+
+const root = join(import.meta.dir, '../../..');
+const BUILTIN_SET = new Set([...builtinModules, ...builtinModules.map((m) => `node:${m}`)]);
+// FR-009 / design §6.3: the v1 builtin tier the design already plans to implement.
+const V1_TIER = new Set([
+	'assert',
+	'buffer',
+	'child_process',
+	'console',
+	'crypto',
+	'events',
+	'fs',
+	'http',
+	'https',
+	'module',
+	'net',
+	'os',
+	'path',
+	'process',
+	'stream',
+	'timers',
+	'url',
+	'util',
+]);
+// FR-011: deferred with a named error in v1.
+const DEFERRED = new Set(['worker_threads', 'vm']);
+const NAPI_LOADERS = new Set(['bindings', 'node-gyp-build', 'prebuild-install']);
+const MAX_FILES_PER_EXTENSION = 8000;
+const MAX_BYTES_PER_FILE = 8 * 1024 * 1024;
+
+type SpecKind = 'require-call' | 'import-statement' | 'dynamic-import' | 'require-resolve';
+
+interface ExtensionReport {
+	corpus: string;
+	id: string;
+	dir: string;
+	entries: string[];
+	filesParsed: number;
+	bytesParsed: number;
+	jsonFiles: number;
+	specifiers: Record<SpecKind, number>;
+	builtins: Record<string, number>;
+	beyondV1Builtins: string[];
+	deferredBuiltins: string[];
+	npmPackages: Record<string, number>;
+	unresolvedNpm: string[];
+	vscodeSpecifiers: number;
+	localFiles: number;
+	dynamic: { requireNonLiteral: number; eval: number; newFunction: number; requireResolve: number };
+	napi: { nodeRefs: string[]; loaderPackages: string[]; nodeFiles: string[] };
+	features: Record<string, boolean>;
+	jit: { jsonParse: number; jsonStringify: number; newRegExp: number; heavyFiles: string[]; wasmFiles: string[] };
+	tlaFiles: string[];
+	parseErrors: string[];
+	truncated: boolean;
+	verdict: 'a-clean' | 'b-builtin-v1' | 'c-deferred' | 'c-beyond-v1' | 'c-dynamic' | 'd-napi';
+	verdictReason: string;
+}
+
+const builtinName = (spec: string): string | null => {
+	const bare = spec.replace(/^node:/, '');
+	const base = bare.includes('/') ? bare.slice(0, bare.indexOf('/')) : bare;
+	if (BUILTIN_SET.has(spec) || BUILTIN_SET.has(bare) || builtinModules.includes(base)) {
+		return base === 'test' ? 'node:test' : bare;
+	}
+	return null;
+};
+
+const isLocal = (spec: string) => spec.startsWith('./') || spec.startsWith('../') || spec.startsWith('/');
+
+const RESOLVE_EXTS = ['.js', '.cjs', '.mjs', '.json', '.node'];
+function resolveAsFileOrDir(base: string): string | null {
+	for (const ext of ['', ...RESOLVE_EXTS]) {
+		if (existsSync(base + ext) && statSync(base + ext).isFile()) return base + ext;
+	}
+	if (existsSync(base) && statSync(base).isDirectory()) {
+		for (const ext of RESOLVE_EXTS) {
+			if (existsSync(join(base, 'index' + ext))) return join(base, 'index' + ext);
+		}
+	}
+	return null;
+}
+
+// require(variable) detection: Bun's parser reports only literal specifiers, so a non-literal `require(...)` call
+// is found by a brace-aware scan for `require(` whose first non-space char is not a quote — the same shape as the
+// literal ones the parser does report, so false positives are limited to `require(/*comment*/var)` style.
+function countNonLiteralRequires(src: string): number {
+	let count = 0;
+	let i = 0;
+	let depth = 0;
+	while (i < src.length) {
+		const ch = src[i];
+		if (ch === '{') depth++;
+		else if (ch === '}') depth--;
+		else if (
+			ch === 'r' &&
+			src.startsWith('require', i) &&
+			!/[.\w$]/.test(src[i - 1] ?? '') &&
+			src.slice(i + 7).match(/^\s*\(\s*[^'"`)]/)
+		) {
+			count++;
+		} else if (ch === "'" || ch === '"' || ch === '`') {
+			// skip string/template literal (templates may nest, but a mis-scan only adds require( candidates)
+			const quote = ch;
+			i++;
+			while (i < src.length && src[i] !== quote) i += src[i] === '\\' ? 2 : 1;
+		} else if (ch === '/' && src[i + 1] === '/') {
+			while (i < src.length && src[i] !== '\n') i++;
+		} else if (ch === '/' && src[i + 1] === '*') {
+			const end = src.indexOf('*/', i + 2);
+			i = end < 0 ? src.length : end + 1;
+		}
+		i++;
+	}
+	return count;
+}
+
+const PROBES: [string, RegExp][] = [
+	['Proxy', /\bnew\s+Proxy\s*\(|\bProxy\.revocable\b/],
+	['Reflect', /\bReflect\.(construct|defineProperty|ownKeys|apply|get|set)\b/],
+	['WeakRef', /\bnew\s+WeakRef\s*\(/],
+	['FinalizationRegistry', /\bnew\s+FinalizationRegistry\s*\(/],
+	['BigInt', /\bBigInt\s*\(|\b\d+n\b/],
+	['asyncGenerators', /\basync\s+function\s*\*|\bfor\s+await\s*\(/],
+	['Intl', /\bIntl\.(NumberFormat|DateTimeFormat|Collator|Segmenter|PluralRules|RelativeTimeFormat|ListFormat|DisplayNames|Locale)\b/],
+	['Temporal', /\bTemporal\./],
+	['WebAssembly', /\bWebAssembly\./],
+];
+
+function scanFeatures(src: string, features: Record<string, boolean>) {
+	for (const [name, re] of PROBES) {
+		if (!features[name] && re.test(src)) features[name] = true;
+	}
+}
+
+// Top-level await: find `await` at brace depth 0 (not inside a function). Good enough for a signal — files that
+// flag are listed so a human can verify.
+function hasTopLevelAwait(src: string): boolean {
+	let depth = 0;
+	let i = 0;
+	while (i < src.length) {
+		const ch = src[i];
+		if (ch === '{') depth++;
+		else if (ch === '}') depth = Math.max(0, depth - 1);
+		else if (depth === 0 && ch === 'a' && src.startsWith('await', i) && /[\s;(]/.test(src[i + 5] ?? '')) return true;
+		else if (ch === "'" || ch === '"' || ch === '`') {
+			const quote = ch;
+			i++;
+			while (i < src.length && src[i] !== quote) i += src[i] === '\\' ? 2 : 1;
+		} else if (ch === '/' && src[i + 1] === '/') {
+			while (i < src.length && src[i] !== '\n') i++;
+		} else if (ch === '/' && src[i + 1] === '*') {
+			const end = src.indexOf('*/', i + 2);
+			i = end < 0 ? src.length : end + 1;
+		}
+		i++;
+	}
+	return false;
+}
+
+const HEAVY_FILES = [/typescript\.js$/, /tsserverlibrary\.js$/, /prettier.*\.js$/, /eslint.*\.js$/, /vscode-languageserver/];
+
+function resolveNpmPackage(name: string, subpath: string, fromDir: string): string | null {
+	for (let dir = fromDir; ; ) {
+		// realpath: node_modules entries are pnpm symlinks; a package's own deps resolve from its real
+		// location in the .pnpm store, not through the symlink.
+		const pkgDirLink = join(dir, 'node_modules', name);
+		let pkgDir = pkgDirLink;
+		try {
+			pkgDir = realpathSync(pkgDirLink);
+		} catch {
+			// broken symlink; existsSync below fails and we keep walking up
+		}
+		if (existsSync(pkgDir) && statSync(pkgDir).isDirectory()) {
+			if (!subpath) {
+				const pkgJsonPath = join(pkgDir, 'package.json');
+				if (existsSync(pkgJsonPath)) {
+					try {
+						const pkg = JSON.parse(readFileSync(pkgJsonPath, 'utf8'));
+						const exp = pkg.exports?.['.'];
+						const viaExports =
+							(typeof exp === 'string' && exp) ||
+							(typeof exp === 'object' && exp && (exp.require ?? exp.import ?? exp.default ?? exp.node));
+						if (typeof viaExports === 'string') {
+							const r = resolveAsFileOrDir(join(pkgDir, viaExports));
+							if (r) return r;
+						}
+						if (typeof pkg.main === 'string') {
+							const r = resolveAsFileOrDir(join(pkgDir, pkg.main));
+							if (r) return r;
+						}
+					} catch {
+						// fall through to index
+					}
+				}
+				return resolveAsFileOrDir(join(pkgDir, 'index'));
+			}
+			return resolveAsFileOrDir(join(pkgDir, subpath));
+		}
+		const parent = dirname(dir);
+		if (parent === dir) return null;
+		dir = parent;
+	}
+}
+
+function scanExtension(dir: string, corpus: string, id: string, extraEntries: string[]): ExtensionReport {
+	const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
+	const main = pkg.main ?? pkg.browser;
+	const entries = main ? [main] : [];
+	entries.push(...extraEntries);
+	const report: ExtensionReport = {
+		corpus,
+		id,
+		dir,
+		entries,
+		filesParsed: 0,
+		bytesParsed: 0,
+		jsonFiles: 0,
+		specifiers: { 'require-call': 0, 'import-statement': 0, 'dynamic-import': 0, 'require-resolve': 0 },
+		builtins: {},
+		beyondV1Builtins: [],
+		deferredBuiltins: [],
+		npmPackages: {},
+		unresolvedNpm: [],
+		vscodeSpecifiers: 0,
+		localFiles: 0,
+		dynamic: { requireNonLiteral: 0, eval: 0, newFunction: 0, requireResolve: 0 },
+		napi: { nodeRefs: [], loaderPackages: [], nodeFiles: [] },
+		features: {},
+		jit: { jsonParse: 0, jsonStringify: 0, newRegExp: 0, heavyFiles: [], wasmFiles: [] },
+		tlaFiles: [],
+		parseErrors: [],
+		truncated: false,
+		verdict: 'a-clean',
+		verdictReason: '',
+	};
+
+	// N-API binary inventory: any .node or .wasm shipped in the extension dir (they are data for the scanner,
+	// walked or not).
+	const walkAll = (sub: string) => {
+		let ents;
+		try {
+			ents = readdirSync(sub, { withFileTypes: true });
+		} catch {
+			return;
+		}
+		for (const ent of ents) {
+			const p = join(sub, ent.name);
+			if (ent.isDirectory()) {
+				if (ent.name === '.git') continue;
+				walkAll(p);
+			} else if (ent.name.endsWith('.node')) {
+				report.napi.nodeFiles.push(p.slice(dir.length + 1));
+			} else if (ent.name.endsWith('.wasm')) {
+				report.jit.wasmFiles.push(p.slice(dir.length + 1));
+			}
+		}
+	};
+	walkAll(dir);
+
+	const queue: string[] = [];
+	for (const entry of entries) {
+		const r = resolveAsFileOrDir(join(dir, entry));
+		if (r) queue.push(r);
+		else report.parseErrors.push(`entry ${entry} not found`);
+	}
+	const seen = new Set<string>();
+	const transpiler = new Bun.Transpiler({ loader: 'js' });
+
+	while (queue.length) {
+		const file = queue.shift()!;
+		if (seen.has(file)) continue;
+		seen.add(file);
+		if (seen.size > MAX_FILES_PER_EXTENSION) {
+			report.truncated = true;
+			break;
+		}
+		if (file.endsWith('.node')) {
+			report.napi.nodeRefs.push(file.slice(dir.length + 1));
+			continue;
+		}
+		if (file.endsWith('.json') || file.endsWith('.d.ts')) {
+			report.jsonFiles += file.endsWith('.json') ? 1 : 0;
+			continue;
+		}
+		const size = statSync(file).size;
+		if (size > MAX_BYTES_PER_FILE) {
+			report.parseErrors.push(`skipped ${file.slice(dir.length + 1)} (${size} bytes > cap)`);
+			continue;
+		}
+		let src: string;
+		try {
+			src = readFileSync(file, 'utf8');
+		} catch (err) {
+			report.parseErrors.push(`${file.slice(dir.length + 1)}: ${err}`);
+			continue;
+		}
+		report.filesParsed++;
+		report.bytesParsed += size;
+		let imports: { kind: string; path: string }[] = [];
+		let exports: string[] = [];
+		try {
+			imports = transpiler.scanImports(src) as { kind: string; path: string }[];
+			// scanImports misses require-resolve and (for some loaders) import-statement; scan covers those.
+			const scanned = transpiler.scan(src) as { imports: { kind: string; path: string }[]; exports: string[] };
+			exports = scanned.exports ?? [];
+			const have = new Set(imports.map((i) => `${i.kind}:${i.path}`));
+			for (const imp of scanned.imports ?? []) {
+				if (!have.has(`${imp.kind}:${imp.path}`)) imports.push(imp);
+			}
+		} catch (err) {
+			report.parseErrors.push(`${file.slice(dir.length + 1)}: ${err}`);
+			continue;
+		}
+		let parserRequireCalls = 0;
+		for (const imp of imports) {
+			const kind = imp.kind as SpecKind;
+			if (kind === 'require-call') parserRequireCalls++;
+			if (kind === 'require-resolve') report.dynamic.requireResolve++;
+			report.specifiers[kind] = (report.specifiers[kind] ?? 0) + 1;
+			const spec = imp.path;
+			if (spec === 'vscode') {
+				report.vscodeSpecifiers++;
+				continue;
+			}
+			const builtin = builtinName(spec);
+			if (builtin) {
+				report.builtins[builtin] = (report.builtins[builtin] ?? 0) + 1;
+				continue;
+			}
+			if (isLocal(spec)) {
+				report.localFiles++;
+				const base = spec.startsWith('/') ? spec : join(dirname(file), spec);
+				const r = resolveAsFileOrDir(base);
+				if (r) queue.push(r);
+				continue;
+			}
+			// npm package: name is the first one or two path segments (scoped).
+			const segs = spec.split('/');
+			const name = spec.startsWith('@') ? segs.slice(0, 2).join('/') : segs[0];
+			const subpath = segs.slice(spec.startsWith('@') ? 2 : 1).join('/');
+			report.npmPackages[name] = (report.npmPackages[name] ?? 0) + 1;
+			if (NAPI_LOADERS.has(name) && !report.napi.loaderPackages.includes(name)) report.napi.loaderPackages.push(name);
+			const r = resolveNpmPackage(name, subpath, dirname(file));
+			if (r) queue.push(r);
+			else if (!report.unresolvedNpm.includes(name)) report.unresolvedNpm.push(name);
+		}
+		report.dynamic.requireNonLiteral += countNonLiteralRequires(src);
+		report.dynamic.eval += (src.match(/\beval\s*\(/g) ?? []).length;
+		report.dynamic.newFunction += (src.match(/\bnew\s+Function\s*\(/g) ?? []).length;
+		report.jit.jsonParse += (src.match(/\bJSON\.parse\s*\(/g) ?? []).length;
+		report.jit.jsonStringify += (src.match(/\bJSON\.stringify\s*\(/g) ?? []).length;
+		report.jit.newRegExp += (src.match(/\bnew\s+RegExp\s*\(/g) ?? []).length;
+		scanFeatures(src, report.features);
+		if (HEAVY_FILES.some((re) => re.test(file))) report.jit.heavyFiles.push(file.slice(dir.length + 1));
+		if (extname(file) === '.mjs' || pkg.type === 'module') {
+			if (hasTopLevelAwait(src)) report.tlaFiles.push(file.slice(dir.length + 1));
+		}
+	}
+
+	report.deferredBuiltins = Object.keys(report.builtins).filter((b) => DEFERRED.has(b));
+	report.beyondV1Builtins = Object.keys(report.builtins).filter((b) => !V1_TIER.has(b) && !DEFERRED.has(b));
+	const reasons: string[] = [];
+	if (report.napi.nodeFiles.length || report.napi.nodeRefs.length || report.napi.loaderPackages.length) {
+		report.verdict = 'd-napi';
+		const bits = [
+			report.napi.nodeFiles.length && `.node files: ${report.napi.nodeFiles.slice(0, 3).join(', ')}`,
+			report.napi.nodeRefs.length && `.node refs: ${report.napi.nodeRefs.slice(0, 3).join(', ')}`,
+			report.napi.loaderPackages.length && `loaders: ${report.napi.loaderPackages.join(', ')}`,
+		].filter(Boolean);
+		report.verdictReason = bits.join('; ');
+	} else if (report.deferredBuiltins.length) {
+		report.verdict = 'c-deferred';
+		report.verdictReason = `deferred builtins (FR-011): ${report.deferredBuiltins.join(', ')}`;
+	} else if (report.beyondV1Builtins.length) {
+		report.verdict = 'c-beyond-v1';
+		report.verdictReason = `builtins beyond the v1 tier (design §6.3): ${report.beyondV1Builtins.join(', ')}`;
+	} else if (Object.keys(report.builtins).length) {
+		report.verdict = 'b-builtin-v1';
+		report.verdictReason = `uses only v1-tier builtins: ${Object.keys(report.builtins).sort().join(', ')}`;
+	} else if (report.dynamic.requireNonLiteral || report.dynamic.eval || report.dynamic.newFunction) {
+		report.verdict = 'c-dynamic';
+		const bits = [
+			report.dynamic.requireNonLiteral && `require(non-literal) x${report.dynamic.requireNonLiteral}`,
+			report.dynamic.eval && `eval x${report.dynamic.eval}`,
+			report.dynamic.newFunction && `new Function x${report.dynamic.newFunction}`,
+		].filter(Boolean);
+		report.verdictReason = `unanalyzable dynamic patterns (no builtin need): ${bits.join(', ')}`;
+	} else {
+		report.verdict = 'a-clean';
+		report.verdictReason = 'no Node builtins, no N-API, no unanalyzable patterns';
+	}
+	if (reasons.length) report.verdictReason = reasons.join('; ');
+	return report;
+}
+
+function corpusExtensions(corpus: string, dir: string, extraEntries: Record<string, string[]>): ExtensionReport[] {
+	const reports: ExtensionReport[] = [];
+	const directPkg = join(dir, 'package.json');
+	if (existsSync(directPkg)) {
+		try {
+			const pkg = JSON.parse(readFileSync(directPkg, 'utf8'));
+			if (typeof pkg.main === 'string' || typeof pkg.browser === 'string') {
+				const id = pkg.publisher ? `${pkg.publisher}.${pkg.name}` : basename(dir).replace(/-\d+\.\d+\.\d+.*$/, '');
+				reports.push(scanExtension(dir, corpus, id, extraEntries[id] ?? extraEntries[pkg.name] ?? []));
+				return reports;
+			}
+			// A package.json without main/browser is a workspace root (upstream/extensions); scan the children.
+		} catch {
+			// not a single extension; fall through to directory scan
+		}
+	}
+	for (const name of readdirSync(dir).sort()) {
+		const sub = join(dir, name);
+		if (!statSync(sub).isDirectory()) continue;
+		if (!existsSync(join(sub, 'package.json'))) continue;
+		let pkg: Record<string, unknown>;
+		try {
+			pkg = JSON.parse(readFileSync(join(sub, 'package.json'), 'utf8'));
+		} catch {
+			continue;
+		}
+		if (typeof pkg.main !== 'string' && typeof pkg.browser !== 'string') continue; // grammar/theme-only extension
+		const id = pkg.publisher ? `${pkg.publisher}.${pkg.name}` : name;
+		reports.push(scanExtension(sub, corpus, id, extraEntries[id] ?? extraEntries[pkg.name as string] ?? []));
+	}
+	return reports;
+}
+
+const usage = () => {
+	console.log(readFileSync(import.meta.filename, 'utf8').split('\n').slice(1, 29).join('\n').replace(/^\/\/ ?/gm, ''));
+};
+
+const defaultCorpora: Record<string, string> = {
+	builtin: join(root, 'upstream/extensions'),
+	'api-tests': join(root, 'upstream/extensions/vscode-api-tests'),
+	anchor: join(homedir(), '.rscode/extensions/cfly.cfactory-3.35.0'),
+};
+const defaultExtraEntries: Record<string, Record<string, string[]>> = {
+	// port/tools/extensions/api-tests runs the compiled singlefolder and workspace suites as separate mocha
+	// programs; their files sit outside the extension's `main` graph, so they are extra entries here.
+	'api-tests': { 'vscode-api-tests': ['out/singlefolder-tests/index.js', 'out/workspace-tests/index.js'] },
+};
+
+const corpora: Record<string, string> = { ...defaultCorpora };
+const extraEntries: Record<string, Record<string, string[]>> = Object.fromEntries(
+	Object.entries(defaultExtraEntries).map(([k, v]) => [k, Object.fromEntries(Object.entries(v).map(([e, l]) => [e, [...l]]))]),
+);
+let only: string | null = null;
+let jsonPath = join(root, 'port/results/exthost/subset-scan.json');
+let quiet = false;
+
+const args = process.argv.slice(2);
+if (args.includes('--help') || args.includes('-h')) {
+	usage();
+	process.exit(0);
+}
+for (let i = 0; i < args.length; i++) {
+	const arg = args[i];
+	const value = () => {
+		const v = args[++i];
+		if (!v) throw new Error(`subset-scan: ${arg} wants a value`);
+		return v;
+	};
+	if (arg === '--corpus') {
+		const v = value();
+		const eq = v.indexOf('=');
+		if (eq < 1) throw new Error('subset-scan: --corpus wants name=dir');
+		corpora[v.slice(0, eq)] = resolvePath(v.slice(eq + 1));
+	} else if (arg === '--entry') {
+		const v = value();
+		const corpus = v.slice(0, v.indexOf('='));
+		const rest = v.slice(v.indexOf('=') + 1);
+		const eq = rest.indexOf('=');
+		if (!corpus || eq < 1) throw new Error('subset-scan: --entry wants corpus=name=relpath');
+		(extraEntries[corpus] ??= {})[rest.slice(0, eq)] = [...((extraEntries[corpus] ?? {})[rest.slice(0, eq)] ?? []), rest.slice(eq + 1)];
+	} else if (arg === '--only') {
+		only = value();
+	} else if (arg === '--json') {
+		jsonPath = resolvePath(value());
+	} else if (arg === '--quiet') {
+		quiet = true;
+	} else {
+		console.error(`subset-scan: unknown argument ${arg} (try --help)`);
+		process.exit(1);
+	}
+}
+
+const allReports: Record<string, ExtensionReport[]> = {};
+const missingCorpora: string[] = [];
+for (const [name, dir] of Object.entries(corpora)) {
+	if (only && name !== only) continue;
+	if (!existsSync(dir)) {
+		missingCorpora.push(`${name} (${dir})`);
+		continue;
+	}
+	allReports[name] = corpusExtensions(name, dir, extraEntries[name] ?? {});
+}
+
+const histogram: Record<string, Record<string, number>> = {};
+const siteHistogram: Record<string, Record<string, number>> = {};
+for (const [corpus, reports] of Object.entries(allReports)) {
+	const hist: Record<string, number> = {};
+	const sites: Record<string, number> = {};
+	for (const report of reports) {
+		for (const [builtin, count] of Object.entries(report.builtins)) {
+			hist[builtin] = (hist[builtin] ?? 0) + 1;
+			sites[builtin] = (sites[builtin] ?? 0) + count;
+		}
+	}
+	histogram[corpus] = hist;
+	siteHistogram[corpus] = sites;
+}
+
+const verdictLetter = (v: ExtensionReport['verdict']) => v[0];
+const summary = {
+	generated: new Date().toISOString(),
+	corpora: Object.fromEntries(
+		Object.entries(allReports).map(([corpus, reports]) => [
+			corpus,
+			{
+				extensions: reports.length,
+				verdicts: Object.entries(
+					reports.reduce<Record<string, number>>((acc, r) => {
+						const letter = verdictLetter(r.verdict);
+						acc[letter] = (acc[letter] ?? 0) + 1;
+						return acc;
+					}, {}),
+				)
+					.sort()
+					.map(([k, v]) => `${k}:${v}`)
+					.join(' '),
+				builtinHistogram: Object.fromEntries(Object.entries(histogram[corpus]).sort((a, b) => b[1] - a[1])),
+				builtinSiteHistogram: Object.fromEntries(Object.entries(siteHistogram[corpus]).sort((a, b) => b[1] - a[1])),
+			},
+		]),
+	),
+	missingCorpora,
+};
+const out = { summary, extensions: Object.values(allReports).flat() };
+
+await Bun.write(jsonPath, JSON.stringify(out, null, 2) + '\n');
+
+if (!quiet) {
+	console.log(`subset-scan: wrote ${jsonPath}`);
+	for (const miss of missingCorpora) console.log(`subset-scan: corpus missing: ${miss}`);
+	for (const [corpus, reports] of Object.entries(allReports)) {
+		console.log(`\n== ${corpus} (${reports.length} extensions) ==`);
+		const byVerdict = new Map<string, string[]>();
+		for (const r of reports) {
+			const letter = verdictLetter(r.verdict);
+			byVerdict.set(letter, [...(byVerdict.get(letter) ?? []), r.id]);
+		}
+		for (const [letter, ids] of [...byVerdict.entries()].sort()) {
+			console.log(`  (${letter}) ${ids.length}: ${ids.join(', ')}`);
+		}
+		console.log(`  builtins (extensions using / require sites): ${JSON.stringify(summary.corpora[corpus].builtinSiteHistogram)}`);
+	}
+}

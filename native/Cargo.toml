@@ -52,6 +52,11 @@ gpui_platform_windows = { path = "vendor/gpui-fast/crates/gpui_platform_windows"
 [patch.crates-io]
 notify = { path = "vendor/notify" }
 onig = { path = "vendor/onig" }
+# Vendored to add `copyFile`/`copyFileSync`: llrt 0.8.1-beta declares neither, but llrt routes
+# `require('fs/promises')` through the ESM linker, which only binds declaration-time exports — a
+# JS-side shim property cannot satisfy it (vscode.git's repository.js hit `Could not find export
+# 'copyFile'`). Only declare/export lines differ from upstream 0.8.1-beta (see copy_file.rs header).
+llrt_fs = { path = "vendor/llrt_fs" }
 
 # Dependencies (GPUI included) at opt-level 1, the port's crates at 0: settings_editor tests 21.5 s -> 4.3 s (port/notes.md "Build speed").
 [profile.dev.package."*"]
