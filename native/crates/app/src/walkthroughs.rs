@@ -34,64 +34,91 @@ pub struct StartEntry {
     pub command: &'static str,
 }
 
-/// `startEntries`, in order (`rankElement` is `-order`).
-pub const START_ENTRIES: [StartEntry; 6] = [
+/// `startEntries`, in order (`rankElement` is `-order`). CFactory IDE patch 15: the CFactory actions lead.
+pub const START_ENTRIES: [StartEntry; 7] = [
     StartEntry {
-        id: "welcome.showNewFileEntries",
-        title: || crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.newFile.title"), "New File...").into_owned(),
+        id: "cfactoryStartAgent",
+        title: || crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.cfactoryStartAgent.title"), "Open CFactory Agent").into_owned(),
         description: || {
             crate::nls::localize_key(
-                Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.newFile.description"),
-                "Open a new untitled text file, notebook, or custom editor.",
+                Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.cfactoryStartAgent.description"),
+                "Chat, plan, and edit from the CFactory side bar",
             )
             .into_owned()
         },
-        icon: "new-file",
+        icon: "comment-discussion",
         when: None,
-        command: "command:welcome.showNewFileEntries",
+        command: "command:cfactory.SidebarProvider.focus",
+    },
+    StartEntry {
+        id: "cfactoryStartNewTask",
+        title: || crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.cfactoryStartNewTask.title"), "New Agent Task").into_owned(),
+        description: || {
+            crate::nls::localize_key(
+                Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.cfactoryStartNewTask.description"),
+                "Start from intent — describe what you want to build or fix",
+            )
+            .into_owned()
+        },
+        icon: "add",
+        when: None,
+        command: "command:cfactory.plusButtonClicked",
+    },
+    StartEntry {
+        id: "cfactoryStartAgents",
+        title: || crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.cfactoryStartAgents.title"), "Agent Manager").into_owned(),
+        description: || {
+            crate::nls::localize_key(
+                Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.cfactoryStartAgents.description"),
+                "Run and switch between parallel agent sessions",
+            )
+            .into_owned()
+        },
+        icon: "organization",
+        when: None,
+        command: "command:cfactory.agentManagerOpen",
+    },
+    StartEntry {
+        id: "cfactoryStartSettings",
+        title: || crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.cfactoryStartSettings.title"), "CFactory Settings").into_owned(),
+        description: || {
+            crate::nls::localize_key(
+                Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.cfactoryStartSettings.description"),
+                "Models, indexing, autocomplete, and permissions",
+            )
+            .into_owned()
+        },
+        icon: "settings-gear",
+        when: None,
+        command: "command:cfactory.settingsButtonClicked",
     },
     StartEntry {
         id: "topLevelOpenMac",
-        title: || crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.openMac.title"), "Open...").into_owned(),
+        title: || crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.openMac.title"), "Open Folder...").into_owned(),
         description: || {
-            crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.openMac.description"), "Open a file or folder to start working")
-                .into_owned()
+            crate::nls::localize_key(
+                Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.openMac.description"),
+                "Open a project so indexing and agents can work against your code",
+            )
+            .into_owned()
         },
         icon: "folder-opened",
         when: Some("!isWeb && isMac"),
         command: "command:workbench.action.files.openFileFolder",
     },
     StartEntry {
-        id: "topLevelOpenFile",
-        title: || crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.openFile.title"), "Open File...").into_owned(),
-        description: || {
-            crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.openFile.description"), "Open a file to start working").into_owned()
-        },
-        icon: "go-to-file",
-        when: Some("isWeb || !isMac"),
-        command: "command:workbench.action.files.openFile",
-    },
-    StartEntry {
         id: "topLevelOpenFolder",
         title: || crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.openFolder.title"), "Open Folder...").into_owned(),
         description: || {
-            crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.openFolder.description"), "Open a folder to start working")
-                .into_owned()
+            crate::nls::localize_key(
+                Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.openFolder.description"),
+                "Open a project so indexing and agents can work against your code",
+            )
+            .into_owned()
         },
         icon: "folder-opened",
         when: Some("!isWeb && !isMac"),
         command: "command:workbench.action.files.openFolder",
-    },
-    StartEntry {
-        id: "topLevelOpenFolderWeb",
-        title: || crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.openFolder.title"), "Open Folder...").into_owned(),
-        description: || {
-            crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.openFolder.description"), "Open a folder to start working")
-                .into_owned()
-        },
-        icon: "folder-opened",
-        when: Some("!openFolderWorkspaceSupport && workbenchState == 'workspace'"),
-        command: "command:workbench.action.files.openFolderViaWorkspace",
     },
     StartEntry {
         id: "topLevelGitClone",
@@ -101,7 +128,7 @@ pub const START_ENTRIES: [StartEntry; 6] = [
         description: || {
             crate::nls::localize_key(
                 Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.topLevelGitClone.description"),
-                "Clone a remote repository to a local folder",
+                "Clone a remote repository to start an agent-ready workspace",
             )
             .into_owned()
         },
@@ -562,11 +589,12 @@ const EMPTY: (&str, &str) = ("markdown:empty", "");
 const BUILT_INS: [BuiltIn; 4] = [
     BuiltIn {
         id: "Setup",
-        title: || crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.setup.title"), "Get started with VS Code").into_owned(),
+        // CFactory IDE patch 15: Setup is the CFly Factory onboarding, not the editor's.
+        title: || crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.setup.title"), "Get started with CFly Factory").into_owned(),
         description: || {
             crate::nls::localize_key(
                 Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.setup.description"),
-                "Customize your editor, learn the basics, and start coding",
+                "Open the agent, start from a clear intent, and ship with specification-driven development",
             )
             .into_owned()
         },
@@ -575,42 +603,76 @@ const BUILT_INS: [BuiltIn; 4] = [
         when: Some("!isWeb"),
         next: Some("Beginner"),
         page_title: || {
-            crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.setup.walkthroughPageTitle"), "Setup VS Code").into_owned()
+            crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.setup.walkthroughPageTitle"), "Setup CFly Factory").into_owned()
         },
         steps: &[
             BuiltInStep {
-                id: "pickColorTheme",
-                title: || crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.pickColor.title"), "Choose your theme").into_owned(),
+                id: "cfactoryOpenAgent",
+                title: || crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.cfactoryOpenAgent.title"), "Meet your coding agent").into_owned(),
                 description: || {
                     crate::nls::localize_args(
-                        "vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.pickColor.description.interpolated",
-                        "The right theme helps you focus on your code, is easy on your eyes, and is simply more fun to use.\n{0}",
+                        "vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.cfactoryOpenAgent.description.interpolated",
+                        "Open the CFactory side bar to chat, review edits, and drive tasks from natural language.\n{0}",
                         &[&format!(
-                            "[{}](command:workbench.action.selectTheme)",
-                            crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#titleID"), "Browse Color Themes")
+                            "[{}](command:cfactory.SidebarProvider.focus)",
+                            crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#openCFactory"), "Open CFactory")
                         )],
                     )
                 },
                 when: None,
-                completion_events: &["onSettingChanged:workbench.colorTheme", "onCommand:workbench.action.selectTheme"],
-                media: ("markdown:theme_picker", ""),
+                completion_events: &["onCommand:cfactory.SidebarProvider.focus", "onView:workbench.view.extension.cfactory-ActivityBar"],
+                media: ("svg:learn.svg", "CFactory agent"),
             },
-            step(
-                "videoTutorial",
-                || crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.videoTutorial.title"), "Watch video tutorials").into_owned(),
-                || {
+            BuiltInStep {
+                id: "cfactoryFirstTask",
+                title: || crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.cfactoryFirstTask.title"), "Start from intent").into_owned(),
+                description: || {
                     crate::nls::localize_args(
-                        "vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.videoTutorial.description.interpolated",
-                        "Watch the first in a series of short & practical video tutorials for VS Code's key features.\n{0}",
+                        "vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.cfactoryFirstTask.description.interpolated",
+                        "Describe what you want to build or fix. The agent plans, edits, and runs commands against your workspace.\n{0}",
                         &[&format!(
-                            "[{}](https://aka.ms/vscode-getting-started-video)",
-                            crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#watch"), "Watch Tutorial")
+                            "[{}](command:cfactory.plusButtonClicked)",
+                            crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#newTask"), "New Task")
                         )],
                     )
                 },
-                None,
-                ("svg:learn.svg", "VS Code Settings"),
+                when: None,
+                completion_events: &["onCommand:cfactory.plusButtonClicked"],
+                media: ("svg:commandPalette.svg", "New task"),
+            },
+            step(
+                "cfactoryOpenFolder",
+                || crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.cfactoryOpenFolder.title"), "Open your project").into_owned(),
+                || {
+                    crate::nls::localize_args(
+                        "vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.cfactoryOpenFolder.description.interpolated",
+                        "Indexing and agents work best with a real folder. Open a project to unlock search, edits, and git workflows.\n{0}",
+                        &[&format!(
+                            "[{}](command:workbench.action.files.openFolder)",
+                            crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#openFolder"), "Open Folder")
+                        )],
+                    )
+                },
+                Some("workspaceFolderCount == 0"),
+                ("svg:openFolder.svg", "Open folder"),
             ),
+            BuiltInStep {
+                id: "cfactorySettings",
+                title: || crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.cfactorySettings.title"), "Tune CFactory settings").into_owned(),
+                description: || {
+                    crate::nls::localize_args(
+                        "vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.cfactorySettings.description.interpolated",
+                        "Configure models, indexing, autocomplete, and permissions — or open native editor settings when you need them.\n{0}",
+                        &[&format!(
+                            "[{}](command:cfactory.settingsButtonClicked)",
+                            crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#openCFactorySettings"), "Open CFactory Settings")
+                        )],
+                    )
+                },
+                when: None,
+                completion_events: &["onCommand:cfactory.settingsButtonClicked"],
+                media: ("svg:settings.svg", "Settings"),
+            },
         ],
     },
     BuiltIn {
@@ -934,193 +996,151 @@ const BUILT_INS: [BuiltIn; 4] = [
     },
     BuiltIn {
         id: "Beginner",
+        // CFactory IDE patch 15: the fundamentals are the agent workflow, featured beside Setup.
+        is_featured: true,
         title: || crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.beginner.title"), "Learn the Fundamentals").into_owned(),
         description: || {
             crate::nls::localize_key(
                 Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.beginner.description"),
-                "Get an overview of the most essential features",
+                "Agents, indexing, parallel sessions, and the SDD loop that keeps shipping",
             )
             .into_owned()
         },
-        is_featured: false,
         icon: "lightbulb",
         when: None,
         next: None,
         page_title: || {
-            crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.beginner.walkthroughPageTitle"), "Essential Features").into_owned()
+            crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.beginner.walkthroughPageTitle"), "CFly Factory Fundamentals").into_owned()
         },
         steps: &[
-            step(
-                "extensions",
-                || crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.extensions.title"), "Code with extensions").into_owned(),
-                || {
-                    crate::nls::localize_args(
-                        "vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.extensions.description.interpolated",
-                        "Extensions are VS Code's power-ups. They range from handy productivity hacks, expanding out-of-the-box features, to adding completely new capabilities.\n{0}",
-                        &[&format!(
-                            "[{}](command:workbench.extensions.action.showPopularExtensions)",
-                            crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#browsePopular"), "Browse Popular Extensions")
-                        )],
-                    )
-                },
-                Some("workspacePlatform != 'webworker'"),
-                ("svg:extensions.svg", "VS Code extension marketplace with featured language extensions"),
-            ),
-            step(
-                "terminal",
-                || crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.terminal.title"), "Built-in terminal").into_owned(),
-                || {
-                    crate::nls::localize_args(
-                        "vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.terminal.description.interpolated",
-                        "Quickly run shell commands and monitor build output, right next to your code.\n{0}",
-                        &[&format!(
-                            "[{}](command:workbench.action.terminal.toggleTerminal)",
-                            crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#showTerminal"), "Open Terminal")
-                        )],
-                    )
-                },
-                Some("workspacePlatform != 'webworker' && remoteName != codespaces && !terminalIsOpen"),
-                ("svg:terminal.svg", "Integrated terminal running a few npm commands"),
-            ),
-            step(
-                "debugging",
-                || crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.debug.title"), "Watch your code in action").into_owned(),
-                || {
-                    crate::nls::localize_args(
-                        "vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.debug.description.interpolated",
-                        "Accelerate your edit, build, test, and debug loop by setting up a launch configuration.\n{0}",
-                        &[&format!(
-                            "[{}](command:workbench.action.debug.selectandstart)",
-                            crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#runProject"), "Run your Project")
-                        )],
-                    )
-                },
-                Some("workspacePlatform != 'webworker' && workspaceFolderCount != 0"),
-                ("svg:debug.svg", "Run and debug view."),
-            ),
-            step(
-                "scmClone",
-                || crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.scm.title"), "Track your code with Git").into_owned(),
-                || {
-                    crate::nls::localize_args(
-                        "vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.scmClone.description.interpolated",
-                        "Set up the built-in version control for your project to track your changes and collaborate with others.\n{0}",
-                        &[&format!("[{}](command:git.clone)", crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#cloneRepo"), "Clone Repository"))],
-                    )
-                },
-                Some("config.git.enabled && !git.missing && workspaceFolderCount == 0"),
-                ("svg:git.svg", "Source Control view."),
-            ),
-            step(
-                "scmSetup",
-                || crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.scm.title"), "Track your code with Git").into_owned(),
-                || {
-                    crate::nls::localize_args(
-                        "vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.scmSetup.description.interpolated",
-                        "Set up the built-in version control for your project to track your changes and collaborate with others.\n{0}",
-                        &[&format!(
-                            "[{}](command:git.init)",
-                            crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#initRepo"), "Initialize Git Repository")
-                        )],
-                    )
-                },
-                Some("config.git.enabled && !git.missing && workspaceFolderCount != 0 && gitOpenRepositoryCount == 0"),
-                ("svg:git.svg", "Source Control view."),
-            ),
-            step(
-                "scm",
-                || crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.scm.title"), "Track your code with Git").into_owned(),
-                || {
-                    crate::nls::localize_args(
-                        "vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.scm.description.interpolated",
-                        "No more looking up Git commands! Git and GitHub workflows are seamlessly integrated.\n{0}",
-                        &[&format!(
-                            "[{}](command:workbench.view.scm)",
-                            crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#openSCM"), "Open Source Control")
-                        )],
-                    )
-                },
-                Some("config.git.enabled && !git.missing && workspaceFolderCount != 0 && gitOpenRepositoryCount != 0 && activeViewlet != 'workbench.view.scm'"),
-                ("svg:git.svg", "Source Control view."),
-            ),
             BuiltInStep {
-                id: "installGit",
-                title: || crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.installGit.title"), "Install Git").into_owned(),
-                description: || {
-                    crate::nls::localize_args(
-                        "vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.installGit.description.interpolated",
-                        "Install Git to track changes in your projects.\n{0}\n{1}Reload window{2} after installation to complete Git setup.",
-                        &[
-                            &format!(
-                                "[{}](https://aka.ms/vscode-install-git)",
-                                crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#installGit"), "Install Git")
-                            ),
-                            "[",
-                            "](command:workbench.action.reloadWindow)",
-                        ],
-                    )
-                },
-                when: Some("git.missing"),
-                completion_events: &["onContext:git.state == initialized"],
-                media: ("svg:git.svg", "Install Git."),
-            },
-            step(
-                "tasks",
-                || crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.tasks.title"), "Automate your project tasks").into_owned(),
-                || {
-                    crate::nls::localize_args(
-                        "vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.tasks.description.interpolated",
-                        "Create tasks for your common workflows and enjoy the integrated experience of running scripts and automatically checking results.\n{0}",
-                        &[&format!(
-                            "[{}](command:workbench.action.tasks.runTask)",
-                            crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#runTasks"), "Run Auto-detected Tasks")
-                        )],
-                    )
-                },
-                Some("workspaceFolderCount != 0 && workspacePlatform != 'webworker'"),
-                ("svg:runTask.svg", "Task runner."),
-            ),
-            step(
-                "shortcuts",
-                || crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.shortcuts.title"), "Customize your shortcuts").into_owned(),
-                || {
-                    crate::nls::localize_args(
-                        "vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.shortcuts.description.interpolated",
-                        "Once you have discovered your favorite commands, create custom keyboard shortcuts for instant access.\n{0}",
-                        &[&format!(
-                            "[{}](command:toSide:workbench.action.openGlobalKeybindings)",
-                            crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#keyboardShortcuts"), "Keyboard Shortcuts")
-                        )],
-                    )
-                },
-                None,
-                ("svg:shortcuts.svg", "Interactive shortcuts."),
-            ),
-            step(
-                "workspaceTrust",
-                || {
-                    crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.workspaceTrust.title"), "Safely browse and edit code")
+                id: "cfactoryAgentSessions",
+                title: || {
+                    crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.cfactoryAgentSessions.title"), "Run parallel agent sessions")
                         .into_owned()
                 },
-                || {
+                description: || {
                     crate::nls::localize_args(
-                        "vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.workspaceTrust.description.interpolated",
-                        "{0} lets you decide whether your project folders should **allow or restrict** automatic code execution __(required for extensions, debugging, etc)__.\nOpening a file/folder will prompt to grant trust. You can always {1} later.",
-                        &[
-                            &format!(
-                                "[{}](https://code.visualstudio.com/docs/editor/workspace-trust)",
-                                crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#workspaceTrust"), "Workspace Trust")
-                            ),
-                            &format!(
-                                "[{}](command:toSide:workbench.trust.manage)",
-                                crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#enableTrust"), "enable trust")
-                            ),
-                        ],
+                        "vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.cfactoryAgentSessions.description.interpolated",
+                        "Open Agent Manager to run multiple tasks side by side, switch sessions, and keep long-running work organized.\n{0}",
+                        &[&format!(
+                            "[{}](command:cfactory.agentManagerOpen)",
+                            crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#openAgentManager"), "Open Agent Manager")
+                        )],
                     )
                 },
-                Some("workspacePlatform != 'webworker' && !isWorkspaceTrusted && workspaceFolderCount == 0"),
-                ("svg:workspaceTrust.svg", "Workspace Trust editor in Restricted mode and a primary button for switching to Trusted mode."),
-            ),
+                when: None,
+                completion_events: &["onCommand:cfactory.agentManagerOpen"],
+                media: EMPTY,
+            },
+            BuiltInStep {
+                id: "cfactoryHistory",
+                title: || crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.cfactoryHistory.title"), "Resume from history").into_owned(),
+                description: || {
+                    crate::nls::localize_args(
+                        "vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.cfactoryHistory.description.interpolated",
+                        "Pick up earlier conversations and continue where an agent left off without losing context.\n{0}",
+                        &[&format!(
+                            "[{}](command:cfactory.historyButtonClicked)",
+                            crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#openHistory"), "Open History")
+                        )],
+                    )
+                },
+                when: None,
+                completion_events: &["onCommand:cfactory.historyButtonClicked"],
+                media: EMPTY,
+            },
+            BuiltInStep {
+                id: "cfactoryIndexing",
+                title: || crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.cfactoryIndexing.title"), "Index your codebase").into_owned(),
+                description: || {
+                    crate::nls::localize_args(
+                        "vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.cfactoryIndexing.description.interpolated",
+                        "Local indexing with SQLite vector search is on by default so the agent can find the right files fast. Tune provider and models from CFactory Settings.\n{0}",
+                        &[&format!(
+                            "[{}](command:cfactory.settingsButtonClicked)",
+                            crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#openIndexingSettings"), "Open Indexing Settings")
+                        )],
+                    )
+                },
+                when: None,
+                completion_events: &["onCommand:cfactory.settingsButtonClicked"],
+                media: EMPTY,
+            },
+            BuiltInStep {
+                id: "cfactoryAutocomplete",
+                title: || {
+                    crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.cfactoryAutocomplete.title"), "Ship faster with autocomplete")
+                        .into_owned()
+                },
+                description: || {
+                    crate::nls::localize_args(
+                        "vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.cfactoryAutocomplete.description.interpolated",
+                        "CFactory autocomplete suggests the next edit as you type. Keep it on while the agent handles larger changes.\n{0}",
+                        &[&format!(
+                            "[{}](command:cfactory.settingsButtonClicked)",
+                            crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#openAutocompleteSettings"), "Open Autocomplete Settings")
+                        )],
+                    )
+                },
+                when: None,
+                completion_events: &["onCommand:cfactory.settingsButtonClicked"],
+                media: EMPTY,
+            },
+            BuiltInStep {
+                id: "cfactorySdd",
+                title: || crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.cfactorySdd.title"), "Specify, Agent, Ship").into_owned(),
+                description: || {
+                    crate::nls::localize_args(
+                        "vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.cfactorySdd.description.interpolated",
+                        "Write a clear intent, let the agent implement against your repo, then review diffs and iterate until it ships.\n{0}",
+                        &[&format!(
+                            "[{}](command:cfactory.plusButtonClicked)",
+                            crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#startSddTask"), "Start a Task")
+                        )],
+                    )
+                },
+                when: None,
+                completion_events: &["onCommand:cfactory.plusButtonClicked"],
+                media: EMPTY,
+            },
+            BuiltInStep {
+                id: "cfactoryReviewGit",
+                title: || crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.cfactoryReviewGit.title"), "Review agent edits in Git").into_owned(),
+                description: || {
+                    crate::nls::localize_args(
+                        "vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.cfactoryReviewGit.description.interpolated",
+                        "Use Source Control to inspect, stage, and commit what the agent changed — keep humans in the loop before merge.\n{0}",
+                        &[&format!(
+                            "[{}](command:workbench.view.scm)",
+                            crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#openScm"), "Open Source Control")
+                        )],
+                    )
+                },
+                when: Some("config.git.enabled && !git.missing"),
+                completion_events: &["onCommand:workbench.view.scm"],
+                media: EMPTY,
+            },
+            BuiltInStep {
+                id: "cfactoryProfile",
+                title: || {
+                    crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.cfactoryProfile.title"), "Sign in and manage your profile")
+                        .into_owned()
+                },
+                description: || {
+                    crate::nls::localize_args(
+                        "vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#gettingStarted.cfactoryProfile.description.interpolated",
+                        "Connect your CFactory account for models, sync, and team features from Profile.\n{0}",
+                        &[&format!(
+                            "[{}](command:cfactory.profileButtonClicked)",
+                            crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent#openProfile"), "Open Profile")
+                        )],
+                    )
+                },
+                when: None,
+                completion_events: &["onCommand:cfactory.profileButtonClicked"],
+                media: EMPTY,
+            },
         ],
     },
     BuiltIn {
@@ -1367,13 +1387,13 @@ mod tests {
         let extension = walkthrough("pub.ext#tour", 0, false, vec![plain_step("pub.ext#tour#one", "", &[])]);
         assert!(service.note_seen(&extension, now - DAY_MS));
         service.register(extension, &context(&[]));
-        // Setup 4 + 7 featured; the extension 0 + 3 new + 2 new items (raw step ids stored) + 4 * 6/7 recency; Beginner 2.
+        // Setup 4 + 7 featured; Beginner 2 + 7 featured; the extension 0 + 3 new + 2 new items (raw step ids stored) + 4 * 6/7 recency.
         let ids = |list: Vec<&Walkthrough>| list.iter().map(|walkthrough| walkthrough.id.clone()).collect::<Vec<_>>();
         let (shown, count) = service.ranked(&[], now, &context(&[]), 5);
-        assert_eq!(ids(shown), ["Setup", "pub.ext#tour", "Beginner"]);
+        assert_eq!(ids(shown), ["Setup", "Beginner", "pub.ext#tour"]);
         assert_eq!(count, 3);
         let (shown, _) = service.ranked(&["Setup".into()], now, &context(&[("accessibilityModeEnabled", json!(true))]), 5);
-        assert_eq!(ids(shown), ["SetupAccessibility", "pub.ext#tour", "Beginner"]);
+        assert_eq!(ids(shown), ["SetupAccessibility", "Beginner", "pub.ext#tour"]);
         service.mark_opened("pub.ext#tour");
         let (new_entry, new_items, recency_bonus) = service.freshness(service.get("pub.ext#tour").unwrap(), now);
         assert_eq!((new_entry, new_items), (false, false));
@@ -1386,27 +1406,31 @@ mod tests {
     fn localized_welcome_preserves_start_and_walkthrough_commands() {
         let _pack = crate::nls::test_pack::set(json!({
             "vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent": {
-                "gettingStarted.newFile.title": "Nowy plik...",
-                "gettingStarted.pickColor.description.interpolated": "{0}\nWybierz motyw.",
-                "titleID": "Przeglądaj motywy"
+                "gettingStarted.cfactoryStartAgent.title": "Otwórz agenta CFactory",
+                "gettingStarted.cfactoryOpenAgent.description.interpolated": "{0}\nOtwórz panel boczny CFactory.",
+                "openCFactory": "Otwórz CFactory"
             }
         }));
-        assert_eq!((START_ENTRIES[0].title)(), "Nowy plik...");
-        assert_eq!(START_ENTRIES[0].command, "command:welcome.showNewFileEntries");
+        assert_eq!((START_ENTRIES[0].title)(), "Otwórz agenta CFactory");
+        assert_eq!(START_ENTRIES[0].command, "command:cfactory.SidebarProvider.focus");
         let entries = built_in(Path::new(""));
-        assert_eq!(as_button(&entries[0].steps[0].description[0]), Some(("Przeglądaj motywy", "command:workbench.action.selectTheme", None)));
+        assert_eq!(as_button(&entries[0].steps[0].description[0]), Some(("Otwórz CFactory", "command:cfactory.SidebarProvider.focus", None)));
     }
 
     #[test]
     fn filters_start_entries_and_steps_by_when() {
         let shown = |context: &crate::contextkey::KeyContext| START_ENTRIES.iter().filter(|entry| when_holds(entry.when, context)).map(|entry| entry.id).collect::<Vec<_>>();
-        let open: &[&str] = if cfg!(target_os = "macos") { &["topLevelOpenMac"] } else { &["topLevelOpenFile", "topLevelOpenFolder"] };
-        assert_eq!(shown(&context(&[("config.git.enabled", json!(true))])), [&["welcome.showNewFileEntries"], open, &["topLevelGitClone"]].concat());
-        assert_eq!(shown(&context(&[("config.git.enabled", json!(true)), ("git.missing", json!(true)), ("workbenchState", json!("workspace"))])), [&["welcome.showNewFileEntries"], open].concat());
+        let cfactory: &[&str] = &["cfactoryStartAgent", "cfactoryStartNewTask", "cfactoryStartAgents", "cfactoryStartSettings"];
+        let open: &[&str] = if cfg!(target_os = "macos") { &["topLevelOpenMac"] } else { &["topLevelOpenFolder"] };
+        assert_eq!(shown(&context(&[("config.git.enabled", json!(true))])), [cfactory, open, &["topLevelGitClone"]].concat());
+        assert_eq!(shown(&context(&[("config.git.enabled", json!(true)), ("git.missing", json!(true)), ("workbenchState", json!("workspace"))])), [cfactory, open].concat());
         let beginner = &built_in(Path::new("/app"))[2];
         let steps = |context: &crate::contextkey::KeyContext| beginner.steps.iter().filter(|step| when_holds(step.when.as_deref(), context)).map(|step| step.id.as_str()).collect::<Vec<_>>();
         let empty_window = context(&[("config.git.enabled", json!(true)), ("workspaceFolderCount", json!(0)), ("isWorkspaceTrusted", json!(false))]);
-        assert_eq!(steps(&empty_window), ["extensions", "terminal", "scmClone", "shortcuts", "workspaceTrust"]);
+        assert_eq!(
+            steps(&empty_window),
+            ["cfactoryAgentSessions", "cfactoryHistory", "cfactoryIndexing", "cfactoryAutocomplete", "cfactorySdd", "cfactoryReviewGit", "cfactoryProfile"]
+        );
     }
 
     #[test]

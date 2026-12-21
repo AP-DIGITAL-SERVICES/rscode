@@ -251,8 +251,12 @@ impl Workbench {
         ids
     }
 
-    /// `getViewContainerLocation`: the stored location, else the default one.
+    /// `getViewContainerLocation`: the stored location, else the default one. CFactory IDE patch 02 pins the
+    /// CFactory agent container to the secondary side bar — the agent dock is not movable.
     pub(super) fn container_location(&self, container: &str) -> Part {
+        if container == "workbench.view.extension.cfactory-ActivityBar" {
+            return Part::AuxiliaryBar;
+        }
         match self.view_customizations()["viewContainerLocations"][container].as_u64() {
             Some(code) => location_of_code(code),
             None if is_generated_container(container) => Part::SideBar,

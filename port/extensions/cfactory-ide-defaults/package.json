@@ -1,0 +1,40 @@
+{
+	"name": "cfactory-ide-defaults",
+	"displayName": "CFactory IDE Defaults",
+	"description": "Built-in CFactory color themes and configuration defaults",
+	"version": "1.0.0",
+	"publisher": "cfly",
+	"license": "UNLICENSED",
+	"engines": {
+		"vscode": "^1.105.0"
+	},
+	"categories": [
+		"Themes"
+	],
+	"contributes": {
+		"themes": [
+			{
+				"label": "CFactory Dark",
+				"uiTheme": "vs-dark",
+				"path": "./themes/cfactory-dark.json"
+			},
+			{
+				"label": "CFactory Light",
+				"uiTheme": "vs",
+				"path": "./themes/cfactory-light.json"
+			}
+		],
+		"configurationDefaults": {
+			"update.mode": "default",
+			"workbench.startupEditor": "welcomePage",
+			"window.autoDetectColorScheme": true,
+			"window.density.editorTabHeight": "default",
+			"workbench.activityBar.location": "top",
+			"workbench.preferredDarkColorTheme": "CFactory Dark",
+			"workbench.preferredLightColorTheme": "CFactory Light",
+			"workbench.preferredHighContrastColorTheme": "CFactory Dark",
+			"workbench.preferredHighContrastLightColorTheme": "CFactory Light",
+			"workbench.colorTheme": "CFactory Dark"
+		}
+	}
+}

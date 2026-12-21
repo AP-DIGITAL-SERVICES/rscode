@@ -1947,6 +1947,19 @@ mod tests {
         assert_eq!((half.r, half.a), (parse_hex("#CCCCCC").unwrap().r, 0.5));
     }
 
+    /// CFactory IDE (FR-017): the bundled cfactory-ide-defaults overlay contributes both CFactory themes, loadable.
+    #[test]
+    fn the_cfactory_ide_defaults_overlay_contributes_loadable_cfactory_themes() {
+        let folder = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../port/extensions/cfactory-ide-defaults"));
+        let extension = scan_extension(folder, true).unwrap();
+        assert_eq!(extension.id, "cfly.cfactory-ide-defaults");
+        for (id, dark) in [("CFactory Dark", true), ("CFactory Light", false)] {
+            let theme = load_theme(std::slice::from_ref(&extension), id).unwrap();
+            assert_eq!(!theme.kind.is_light(), dark, "{id}");
+            assert!(theme.colors.contains_key("editor.background"), "{id} has editor colors");
+        }
+    }
+
     /// colorThemeData.ts `_loadSyntaxTokens`: a JSON theme's `tokenColors` path and a theme that is a .tmTheme file.
     #[test]
     fn tm_theme_settings_give_token_rules_and_editor_colors() {

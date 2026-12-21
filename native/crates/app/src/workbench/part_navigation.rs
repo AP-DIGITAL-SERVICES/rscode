@@ -72,11 +72,11 @@ impl Workbench {
     }
 
     /// navigationActions.ts `findVisibleNeighbour`: the part after `part` in F6's order, skipping the hidden ones; an
-    /// auxiliary window has only its editor and status bar.
+    /// auxiliary window has only its editor (CFactory IDE patch 11 hides its status bar).
     fn visible_neighbour(&self, part: FocusPart, next: bool, window: &Window) -> FocusPart {
         use FocusPart::*;
         let neighbour = if self.auxiliary_part_of_window(window).is_some() {
-            if part == Editor { StatusBar } else { Editor }
+            Editor
         } else {
             match (part, next) {
                 (Editor, true) | (AuxiliaryBar, false) => Panel,
@@ -101,8 +101,8 @@ impl Workbench {
             FocusPart::AuxiliaryBar => self.is_part_visible(Part::AuxiliaryBar),
             FocusPart::SideBar => self.is_part_visible(Part::SideBar),
             FocusPart::ActivityBar => self.is_part_visible(Part::ActivityBar),
-            // Compact mode hides an editor window's status bar (auxiliaryEditorPart.ts); focusing it there is a no-op upstream.
-            FocusPart::StatusBar => self.is_status_bar_visible() && self.auxiliary_part_of_window(window).is_none_or(|part| !self.is_compact_part(part)),
+            // CFactory IDE patch 11: an editor window has no status bar to focus.
+            FocusPart::StatusBar => self.auxiliary_part_of_window(window).is_none() && self.is_status_bar_visible(),
             FocusPart::Chat => false,
         }
     }

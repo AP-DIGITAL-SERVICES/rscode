@@ -1,0 +1,1204 @@
+{
+	"name": "cfactory",
+	"displayName": "CFactory: AI Coding Agent, Copilot, and Autocomplete",
+	"description": "Open Source AI coding agent that generates code from natural language, automates tasks, and runs terminal commands. Features inline autocomplete, browser automation, automated refactoring, and custom modes for planning, coding, and debugging. Supports 500+ AI models including Claude (Anthropic), Gemini, Grok, GPT, Codex and GLM.",
+	"version": "3.35.0",
+	"icon": "assets/icons/cfactory-light.png",
+	"galleryBanner": {
+		"color": "#0d0d0d",
+		"theme": "dark"
+	},
+	"publisher": "cfly",
+	"repository": {
+		"type": "git",
+		"url": "https://github.com/AP-DIGITAL-SERVICES/cfly-factory.git",
+		"directory": "packages/cfactory-vscode"
+	},
+	"engines": {
+		"vscode": "^1.105.1"
+	},
+	"extensionKind": [
+		"workspace",
+		"ui"
+	],
+	"enabledApiProposals": [
+		"contribSourceControlInputBoxMenu",
+		"browser"
+	],
+	"license": "UNLICENSED",
+	"author": {
+		"name": "CFactory"
+	},
+	"categories": [
+		"AI",
+		"Chat",
+		"Programming Languages",
+		"Education",
+		"Snippets",
+		"Testing"
+	],
+	"keywords": [
+		"cfactory",
+		"CFactory",
+		"cfactory",
+		"ai",
+		"agent",
+		"agentic",
+		"coding",
+		"coding agent",
+		"coding assistant",
+		"autocomplete",
+		"code completion",
+		"pair programming",
+		"chat",
+		"terminal",
+		"chatgpt",
+		"claude",
+		"sonnet",
+		"anthropic",
+		"openai",
+		"zoo code",
+		"open code"
+	],
+	"activationEvents": [
+		"onStartupFinished",
+		"onView:cfactory.SidebarProvider"
+	],
+	"main": "./dist/extension.js",
+	"contributes": {
+		"themes": [
+			{
+				"label": "CFactory Dark",
+				"uiTheme": "vs-dark",
+				"path": "./themes/cfactory-dark.json"
+			},
+			{
+				"label": "CFactory Light",
+				"uiTheme": "vs",
+				"path": "./themes/cfactory-light.json"
+			}
+		],
+		"taskDefinitions": [
+			{
+				"type": "cfactory-worktree-setup",
+				"properties": {
+					"script": {
+						"type": "string",
+						"description": "The setup script command to execute"
+					}
+				}
+			}
+		],
+		"icons": {
+			"cfactory-logo": {
+				"description": "CFactory logo",
+				"default": {
+					"fontPath": "assets/icons/cfactory-icon-font.woff2",
+					"fontCharacter": "\\F101"
+				}
+			}
+		},
+		"viewsContainers": {
+			"activitybar": [
+				{
+					"id": "cfactory-ActivityBar",
+					"title": "CFactory",
+					"icon": "assets/icons/cfactory-activity.svg"
+				},
+				{
+					"id": "cfactory-SpecsBar",
+					"title": "Specs",
+					"icon": "$(checklist)"
+				}
+			]
+		},
+		"views": {
+			"cfactory-ActivityBar": [
+				{
+					"type": "webview",
+					"id": "cfactory.SidebarProvider",
+					"name": "CFactory"
+				}
+			],
+			"cfactory-SpecsBar": [
+				{
+					"type": "webview",
+					"id": "cfactory.SpecsPanel",
+					"name": "Specs"
+				}
+			]
+		},
+		"walkthroughs": [
+			{
+				"id": "cfactory.welcome",
+				"title": "Get started with CFly Factory",
+				"description": "Specification-driven development with AI agents — from first task to parallel sessions.",
+				"steps": [
+					{
+						"id": "cfactory.welcome.sidebar",
+						"title": "Open the CFactory agent",
+						"description": "Chat with your coding agent, review changes, and manage tasks from the side bar.\n[Open CFactory](command:cfactory.SidebarProvider.focus)",
+						"media": {
+							"image": "assets/icons/cfly-light.png",
+							"altText": "CFactory logo"
+						},
+						"completionEvents": [
+							"onView:cfactory.SidebarProvider"
+						]
+					},
+					{
+						"id": "cfactory.welcome.specs",
+						"title": "Open Specs",
+						"description": "The Specs activity bar lists every specification. Click a spec to open its Requirements, Design, and Tasks in the editor.\n[Open Specs](command:cfactory.specsButtonClicked)",
+						"media": {
+							"image": "assets/icons/cfly-light.png",
+							"altText": "CFactory logo"
+						},
+						"completionEvents": [
+							"onView:cfactory.SpecsPanel"
+						]
+					},
+					{
+						"id": "cfactory.welcome.task",
+						"title": "Start from a clear intent",
+						"description": "Describe what you want to build or fix. CFactory plans, edits, and runs commands following your specification.\n[New Task](command:cfactory.plusButtonClicked)",
+						"media": {
+							"image": "assets/icons/cfly-light.png",
+							"altText": "CFactory logo"
+						},
+						"completionEvents": [
+							"onCommand:cfactory.plusButtonClicked"
+						]
+					},
+					{
+						"id": "cfactory.welcome.agents",
+						"title": "Run agents in parallel",
+						"description": "Agent Manager isolates sessions in git worktrees so you can explore multiple approaches at once.\n[Open Agent Manager](command:cfactory.agentManagerOpen)",
+						"media": {
+							"image": "assets/icons/cfly-light.png",
+							"altText": "CFactory logo"
+						},
+						"completionEvents": [
+							"onCommand:cfactory.agentManagerOpen"
+						]
+					}
+				]
+			}
+		],
+		"commands": [
+			{
+				"command": "cfactory.plusButtonClicked",
+				"title": "New Task",
+				"icon": "$(add)"
+			},
+			{
+				"command": "cfactory.agentManagerOpen",
+				"title": "Agent Manager",
+				"icon": "$(organization)"
+			},
+			{
+				"command": "cfactory.cfactoryClawOpen",
+				"title": "CFactoryClaw",
+				"icon": "$(comment-discussion)"
+			},
+			{
+				"command": "cfactory.marketplaceButtonClicked",
+				"title": "Marketplace",
+				"icon": "$(extensions)"
+			},
+			{
+				"command": "cfactory.historyButtonClicked",
+				"title": "History",
+				"icon": "$(history)"
+			},
+			{
+				"command": "cfactory.specsButtonClicked",
+				"title": "Specs",
+				"category": "CFactory",
+				"icon": "$(checklist)"
+			},
+			{
+				"command": "cfactory.profileButtonClicked",
+				"title": "Profile",
+				"icon": "$(account)"
+			},
+			{
+				"command": "cfactory.settingsButtonClicked",
+				"title": "Settings",
+				"icon": "$(settings-gear)"
+			},
+			{
+				"command": "cfactory.sidebarTitle.plusButtonClicked",
+				"title": "New Task",
+				"icon": "$(add)"
+			},
+			{
+				"command": "cfactory.sidebarTitle.agentManagerOpen",
+				"title": "Agent Manager",
+				"icon": "$(organization)"
+			},
+			{
+				"command": "cfactory.sidebarTitle.cfactoryClawOpen",
+				"title": "CFactoryClaw",
+				"icon": "$(comment-discussion)"
+			},
+			{
+				"command": "cfactory.sidebarTitle.marketplaceButtonClicked",
+				"title": "Marketplace",
+				"icon": "$(extensions)"
+			},
+			{
+				"command": "cfactory.sidebarTitle.historyButtonClicked",
+				"title": "History",
+				"icon": "$(history)"
+			},
+			{
+				"command": "cfactory.sidebarTitle.specsButtonClicked",
+				"title": "Specs",
+				"icon": "$(checklist)"
+			},
+			{
+				"command": "cfactory.sidebarTitle.profileButtonClicked",
+				"title": "Profile",
+				"icon": "$(account)"
+			},
+			{
+				"command": "cfactory.sidebarTitle.settingsButtonClicked",
+				"title": "Settings",
+				"icon": "$(settings-gear)"
+			},
+			{
+				"command": "cfactory.openInTab",
+				"title": "CFactory",
+				"icon": {
+					"light": "assets/icons/cfly-light.svg",
+					"dark": "assets/icons/cfly-dark.svg"
+				}
+			},
+			{
+				"command": "cfactory.focusCodingWindow",
+				"title": "IDE",
+				"category": "CFactory",
+				"icon": "$(code)"
+			},
+			{
+				"command": "cfactory.showChanges",
+				"title": "Show Changes",
+				"category": "CFactory"
+			},
+			{
+				"command": "cfactory.autocomplete.generateSuggestions",
+				"title": "Generate Suggested Edits",
+				"category": "CFactory"
+			},
+			{
+				"command": "cfactory.autocomplete.cancelSuggestions",
+				"title": "Cancel Suggested Edits",
+				"category": "CFactory"
+			},
+			{
+				"command": "cfactory.autocomplete.nextEdit.acceptOrJump",
+				"title": "Next Edit: Accept or Jump to Suggested Edit",
+				"category": "CFactory"
+			},
+			{
+				"command": "cfactory.autocomplete.nextEdit.dismiss",
+				"title": "Next Edit: Dismiss Pending Suggestion",
+				"category": "CFactory"
+			},
+			{
+				"command": "cfactory.agentManager.previousSession",
+				"title": "Agent Manager: Previous Session",
+				"category": "CFactory"
+			},
+			{
+				"command": "cfactory.agentManager.nextSession",
+				"title": "Agent Manager: Next Session",
+				"category": "CFactory"
+			},
+			{
+				"command": "cfactory.agentManager.previousTab",
+				"title": "Agent Manager: Previous Tab",
+				"category": "CFactory"
+			},
+			{
+				"command": "cfactory.agentManager.nextTab",
+				"title": "Agent Manager: Next Tab",
+				"category": "CFactory"
+			},
+			{
+				"command": "cfactory.agentManager.showTerminal",
+				"title": "Agent Manager: Focus Terminal",
+				"category": "CFactory",
+				"icon": "$(terminal)"
+			},
+			{
+				"command": "cfactory.agentManager.runScript",
+				"title": "Agent Manager: Run Script",
+				"category": "CFactory",
+				"icon": "$(play)"
+			},
+			{
+				"command": "cfactory.agentManager.toggleDiff",
+				"title": "Agent Manager: Toggle Diff Panel",
+				"category": "CFactory",
+				"icon": "$(diff)"
+			},
+			{
+				"command": "cfactory.agentManager.showShortcuts",
+				"title": "Agent Manager: Show Keyboard Shortcuts",
+				"category": "CFactory",
+				"icon": "$(keyboard)"
+			},
+			{
+				"command": "cfactory.agentManager.newTab",
+				"title": "Agent Manager: New Tab",
+				"category": "CFactory"
+			},
+			{
+				"command": "cfactory.agentManager.newBrowserTab",
+				"title": "New Browser Tab",
+				"category": "CFactory",
+				"icon": "$(add)"
+			},
+			{
+				"command": "cfactory.agentManager.newTerminal",
+				"title": "Agent Manager: New Terminal Tab (Experimental)",
+				"category": "CFactory"
+			},
+			{
+				"command": "cfactory.agentManager.closeTab",
+				"title": "Agent Manager: Close Tab",
+				"category": "CFactory"
+			},
+			{
+				"command": "cfactory.agentManager.newWorktree",
+				"title": "Agent Manager: New Worktree",
+				"category": "CFactory"
+			},
+			{
+				"command": "cfactory.agentManager.openWorktree",
+				"title": "Agent Manager: Open Worktree",
+				"category": "CFactory"
+			},
+			{
+				"command": "cfactory.agentManager.closeWorktree",
+				"title": "Agent Manager: Close Worktree",
+				"category": "CFactory"
+			},
+			{
+				"command": "cfactory.agentManager.advancedWorktree",
+				"title": "Agent Manager: Advanced New Worktree",
+				"category": "CFactory"
+			},
+			{
+				"command": "cfactory.agentManager.jumpTo1",
+				"title": "Agent Manager: Jump to Item 1",
+				"category": "CFactory"
+			},
+			{
+				"command": "cfactory.agentManager.jumpTo2",
+				"title": "Agent Manager: Jump to Item 2",
+				"category": "CFactory"
+			},
+			{
+				"command": "cfactory.agentManager.jumpTo3",
+				"title": "Agent Manager: Jump to Item 3",
+				"category": "CFactory"
+			},
+			{
+				"command": "cfactory.agentManager.jumpTo4",
+				"title": "Agent Manager: Jump to Item 4",
+				"category": "CFactory"
+			},
+			{
+				"command": "cfactory.agentManager.jumpTo5",
+				"title": "Agent Manager: Jump to Item 5",
+				"category": "CFactory"
+			},
+			{
+				"command": "cfactory.agentManager.jumpTo6",
+				"title": "Agent Manager: Jump to Item 6",
+				"category": "CFactory"
+			},
+			{
+				"command": "cfactory.agentManager.jumpTo7",
+				"title": "Agent Manager: Jump to Item 7",
+				"category": "CFactory"
+			},
+			{
+				"command": "cfactory.agentManager.jumpTo8",
+				"title": "Agent Manager: Jump to Item 8",
+				"category": "CFactory"
+			},
+			{
+				"command": "cfactory.agentManager.jumpTo9",
+				"title": "Agent Manager: Jump to Item 9",
+				"category": "CFactory"
+			},
+			{
+				"command": "cfactory.generateCommitMessage",
+				"title": "Generate Commit Message",
+				"category": "CFactory",
+				"icon": {
+					"light": "assets/icons/cfly-light.svg",
+					"dark": "assets/icons/cfly-dark.svg"
+				}
+			},
+			{
+				"command": "cfactory.explainCode",
+				"title": "Explain Code",
+				"category": "CFactory"
+			},
+			{
+				"command": "cfactory.fixCode",
+				"title": "Fix Code",
+				"category": "CFactory"
+			},
+			{
+				"command": "cfactory.improveCode",
+				"title": "Improve Code",
+				"category": "CFactory"
+			},
+			{
+				"command": "cfactory.addToContext",
+				"title": "Add to Context",
+				"category": "CFactory"
+			},
+			{
+				"command": "cfactory.terminalAddToContext",
+				"title": "Add Terminal Content to Context",
+				"category": "CFactory"
+			},
+			{
+				"command": "cfactory.terminalFixCommand",
+				"title": "Fix This Command",
+				"category": "CFactory"
+			},
+			{
+				"command": "cfactory.terminalExplainCommand",
+				"title": "Explain This Command",
+				"category": "CFactory"
+			},
+			{
+				"command": "cfactory.focusChatInput",
+				"title": "Focus Chat Input",
+				"category": "CFactory"
+			},
+			{
+				"command": "cfactory.cycleAgentMode",
+				"title": "Cycle Agent Mode",
+				"category": "CFactory"
+			},
+			{
+				"command": "cfactory.cyclePreviousAgentMode",
+				"title": "Cycle Previous Agent Mode",
+				"category": "CFactory"
+			},
+			{
+				"command": "cfactory.toggleAutoApprove",
+				"title": "Toggle Auto-Approve",
+				"category": "CFactory"
+			},
+			{
+				"command": "cfactory.generateTerminalCommand",
+				"title": "Generate Terminal Command",
+				"category": "CFactory"
+			},
+			{
+				"command": "cfactory.takeHeapSnapshot",
+				"title": "Take Heap Snapshot",
+				"category": "CFactory"
+			}
+		],
+		"submenus": [
+			{
+				"id": "cfactory.editorContextMenu",
+				"label": "CFactory"
+			},
+			{
+				"id": "cfactory.terminalContextMenu",
+				"label": "CFactory"
+			}
+		],
+		"menus": {
+			"commandPalette": [
+				{
+					"command": "cfactory.sidebarTitle.plusButtonClicked",
+					"when": "false"
+				},
+				{
+					"command": "cfactory.sidebarTitle.historyButtonClicked",
+					"when": "false"
+				},
+				{
+					"command": "cfactory.sidebarTitle.specsButtonClicked",
+					"when": "false"
+				},
+				{
+					"command": "cfactory.sidebarTitle.agentManagerOpen",
+					"when": "false"
+				},
+				{
+					"command": "cfactory.sidebarTitle.cfactoryClawOpen",
+					"when": "false"
+				},
+				{
+					"command": "cfactory.sidebarTitle.marketplaceButtonClicked",
+					"when": "false"
+				},
+				{
+					"command": "cfactory.sidebarTitle.profileButtonClicked",
+					"when": "false"
+				},
+				{
+					"command": "cfactory.sidebarTitle.settingsButtonClicked",
+					"when": "false"
+				}
+			],
+			"scm/inputBox": [
+				{
+					"command": "cfactory.generateCommitMessage",
+					"group": "inline",
+					"when": "scmProvider == git"
+				}
+			],
+			"editor/title": [
+				{
+					"command": "cfactory.focusCodingWindow",
+					"group": "navigation@9",
+					"when": "activeWebviewPanelId == 'cfactory.AgentManagerPanel'"
+				},
+				{
+					"command": "cfactory.agentManager.newBrowserTab",
+					"group": "navigation@100001",
+					"when": "activeEditor == 'workbench.editor.browser'"
+				},
+				{
+					"command": "cfactory.plusButtonClicked",
+					"group": "navigation@0",
+					"when": "activeWebviewPanelId == cfactory.TabPanel"
+				}
+			],
+			"editor/context": [
+				{
+					"submenu": "cfactory.editorContextMenu",
+					"group": "1_cfactory"
+				}
+			],
+			"cfactory.editorContextMenu": [
+				{
+					"command": "cfactory.explainCode",
+					"group": "1_actions@1"
+				},
+				{
+					"command": "cfactory.fixCode",
+					"group": "1_actions@2"
+				},
+				{
+					"command": "cfactory.improveCode",
+					"group": "1_actions@3"
+				},
+				{
+					"command": "cfactory.addToContext",
+					"group": "1_actions@4"
+				}
+			],
+			"terminal/context": [
+				{
+					"submenu": "cfactory.terminalContextMenu",
+					"group": "2_cfactory"
+				}
+			],
+			"cfactory.terminalContextMenu": [
+				{
+					"command": "cfactory.terminalAddToContext",
+					"group": "1_actions@1"
+				},
+				{
+					"command": "cfactory.terminalFixCommand",
+					"group": "1_actions@2"
+				},
+				{
+					"command": "cfactory.terminalExplainCommand",
+					"group": "1_actions@3"
+				}
+			]
+		},
+		"keybindings": [
+			{
+				"command": "cfactory.focusChatInput",
+				"key": "ctrl+shift+a",
+				"mac": "cmd+shift+a"
+			},
+			{
+				"command": "cfactory.toggleAutoApprove",
+				"key": "ctrl+alt+a",
+				"mac": "cmd+alt+a"
+			},
+			{
+				"command": "cfactory.generateTerminalCommand",
+				"key": "ctrl+shift+g",
+				"mac": "cmd+shift+g"
+			},
+			{
+				"command": "cfactory.agentManagerOpen",
+				"key": "ctrl+shift+m",
+				"mac": "cmd+shift+m"
+			},
+			{
+				"command": "cfactory.addToContext",
+				"key": "ctrl+k ctrl+a",
+				"mac": "cmd+k cmd+a",
+				"when": "editorTextFocus && editorHasSelection"
+			},
+			{
+				"command": "cfactory.agentManager.previousSession",
+				"key": "ctrl+alt+up",
+				"mac": "cmd+alt+up",
+				"when": "activeWebviewPanelId == 'cfactory.AgentManagerPanel'"
+			},
+			{
+				"command": "cfactory.agentManager.nextSession",
+				"key": "ctrl+alt+down",
+				"mac": "cmd+alt+down",
+				"when": "activeWebviewPanelId == 'cfactory.AgentManagerPanel'"
+			},
+			{
+				"command": "cfactory.agentManager.previousTab",
+				"key": "ctrl+alt+left",
+				"mac": "cmd+alt+left",
+				"when": "activeWebviewPanelId == 'cfactory.AgentManagerPanel'"
+			},
+			{
+				"command": "cfactory.agentManager.nextTab",
+				"key": "ctrl+alt+right",
+				"mac": "cmd+alt+right",
+				"when": "activeWebviewPanelId == 'cfactory.AgentManagerPanel'"
+			},
+			{
+				"command": "cfactory.agentManager.showTerminal",
+				"key": "ctrl+/",
+				"mac": "cmd+/",
+				"when": "activeWebviewPanelId == 'cfactory.AgentManagerPanel'"
+			},
+			{
+				"command": "cfactory.agentManager.runScript",
+				"key": "ctrl+e",
+				"mac": "cmd+e",
+				"when": "activeWebviewPanelId == 'cfactory.AgentManagerPanel' && (isMac || !terminalFocus)"
+			},
+			{
+				"command": "cfactory.agentManager.toggleDiff",
+				"key": "ctrl+d",
+				"mac": "cmd+d",
+				"when": "activeWebviewPanelId == 'cfactory.AgentManagerPanel'"
+			},
+			{
+				"command": "cfactory.agentManager.showShortcuts",
+				"key": "ctrl+shift+/",
+				"mac": "cmd+shift+/",
+				"when": "activeWebviewPanelId == 'cfactory.AgentManagerPanel'"
+			},
+			{
+				"command": "cfactory.agentManager.newTab",
+				"key": "ctrl+t",
+				"mac": "cmd+t",
+				"when": "activeWebviewPanelId == 'cfactory.AgentManagerPanel'"
+			},
+			{
+				"command": "cfactory.agentManager.newTerminal",
+				"key": "ctrl+shift+t",
+				"mac": "cmd+shift+t",
+				"when": "activeWebviewPanelId == 'cfactory.AgentManagerPanel'"
+			},
+			{
+				"command": "cfactory.agentManager.closeTab",
+				"key": "ctrl+w",
+				"mac": "cmd+w",
+				"when": "activeWebviewPanelId == 'cfactory.AgentManagerPanel'"
+			},
+			{
+				"command": "cfactory.agentManager.newWorktree",
+				"key": "ctrl+n",
+				"mac": "cmd+n",
+				"when": "activeWebviewPanelId == 'cfactory.AgentManagerPanel'"
+			},
+			{
+				"command": "cfactory.agentManager.openWorktree",
+				"key": "ctrl+shift+o",
+				"mac": "cmd+shift+o",
+				"when": "activeWebviewPanelId == 'cfactory.AgentManagerPanel'"
+			},
+			{
+				"command": "cfactory.agentManager.closeWorktree",
+				"key": "ctrl+shift+w",
+				"mac": "cmd+shift+w",
+				"when": "activeWebviewPanelId == 'cfactory.AgentManagerPanel'"
+			},
+			{
+				"command": "cfactory.agentManager.advancedWorktree",
+				"key": "ctrl+shift+n",
+				"mac": "cmd+shift+n",
+				"when": "activeWebviewPanelId == 'cfactory.AgentManagerPanel'"
+			},
+			{
+				"command": "cfactory.agentManager.jumpTo1",
+				"key": "ctrl+1",
+				"mac": "cmd+1",
+				"when": "activeWebviewPanelId == 'cfactory.AgentManagerPanel'"
+			},
+			{
+				"command": "cfactory.agentManager.jumpTo2",
+				"key": "ctrl+2",
+				"mac": "cmd+2",
+				"when": "activeWebviewPanelId == 'cfactory.AgentManagerPanel'"
+			},
+			{
+				"command": "cfactory.agentManager.jumpTo3",
+				"key": "ctrl+3",
+				"mac": "cmd+3",
+				"when": "activeWebviewPanelId == 'cfactory.AgentManagerPanel'"
+			},
+			{
+				"command": "cfactory.agentManager.jumpTo4",
+				"key": "ctrl+4",
+				"mac": "cmd+4",
+				"when": "activeWebviewPanelId == 'cfactory.AgentManagerPanel'"
+			},
+			{
+				"command": "cfactory.agentManager.jumpTo5",
+				"key": "ctrl+5",
+				"mac": "cmd+5",
+				"when": "activeWebviewPanelId == 'cfactory.AgentManagerPanel'"
+			},
+			{
+				"command": "cfactory.agentManager.jumpTo6",
+				"key": "ctrl+6",
+				"mac": "cmd+6",
+				"when": "activeWebviewPanelId == 'cfactory.AgentManagerPanel'"
+			},
+			{
+				"command": "cfactory.agentManager.jumpTo7",
+				"key": "ctrl+7",
+				"mac": "cmd+7",
+				"when": "activeWebviewPanelId == 'cfactory.AgentManagerPanel'"
+			},
+			{
+				"command": "cfactory.agentManager.jumpTo8",
+				"key": "ctrl+8",
+				"mac": "cmd+8",
+				"when": "activeWebviewPanelId == 'cfactory.AgentManagerPanel'"
+			},
+			{
+				"command": "cfactory.agentManager.jumpTo9",
+				"key": "ctrl+9",
+				"mac": "cmd+9",
+				"when": "activeWebviewPanelId == 'cfactory.AgentManagerPanel'"
+			},
+			{
+				"command": "cfactory.cycleAgentMode",
+				"key": "ctrl+.",
+				"mac": "cmd+.",
+				"when": "sideBarFocus && cfactory.sidebarVisible || activeWebviewPanelId == 'cfactory.AgentManagerPanel' || activeWebviewPanelId == 'cfactory.TabPanel'"
+			},
+			{
+				"command": "cfactory.cyclePreviousAgentMode",
+				"key": "ctrl+shift+.",
+				"mac": "cmd+shift+.",
+				"when": "sideBarFocus && cfactory.sidebarVisible || activeWebviewPanelId == 'cfactory.AgentManagerPanel' || activeWebviewPanelId == 'cfactory.TabPanel'"
+			},
+			{
+				"command": "cfactory.autocomplete.cancelSuggestions",
+				"key": "escape",
+				"when": "editorTextFocus && !editorTabMovesFocus && !inSnippetMode && cfactory.autocomplete.hasSuggestions"
+			},
+			{
+				"command": "cfactory.autocomplete.generateSuggestions",
+				"key": "ctrl+l",
+				"mac": "cmd+l",
+				"when": "editorTextFocus && !editorTabMovesFocus && !inSnippetMode && cfactory.autocomplete.enableSmartInlineTaskKeybinding && !github.copilot.completions.enabled"
+			},
+			{
+				"command": "cfactory.autocomplete.showIncompatibilityExtensionPopup",
+				"key": "ctrl+l",
+				"mac": "cmd+l",
+				"when": "editorTextFocus && !editorTabMovesFocus && !inSnippetMode && cfactory.autocomplete.enableSmartInlineTaskKeybinding && github.copilot.completions.enabled"
+			},
+			{
+				"command": "cfactory.autocomplete.nextEdit.acceptOrJump",
+				"key": "tab",
+				"when": "editorTextFocus && !editorTabMovesFocus && !inSnippetMode && !suggestWidgetVisible && cfactory.nextEdit.hasPendingSuggestion"
+			},
+			{
+				"command": "cfactory.autocomplete.nextEdit.dismiss",
+				"key": "escape",
+				"when": "editorTextFocus && !editorTabMovesFocus && !inSnippetMode && cfactory.nextEdit.hasPendingSuggestion"
+			}
+		],
+		"configuration": {
+			"title": "CFactory",
+			"properties": {
+				"cfactory.language": {
+					"type": "string",
+					"default": "",
+					"description": "Override the UI language for CFactory (e.g. en, de, ja). Empty means use VS Code's display language.",
+					"enum": [
+						"",
+						"en",
+						"zh",
+						"zht",
+						"ko",
+						"de",
+						"es",
+						"fr",
+						"da",
+						"ja",
+						"pl",
+						"ru",
+						"ar",
+						"no",
+						"br",
+						"th",
+						"bs",
+						"tr",
+						"nl",
+						"uk",
+						"it"
+					],
+					"enumDescriptions": [
+						"Auto (VS Code language)",
+						"English",
+						"简体中文",
+						"繁體中文",
+						"한국어",
+						"Deutsch",
+						"Español",
+						"Français",
+						"Dansk",
+						"日本語",
+						"Polski",
+						"Русский",
+						"العربية",
+						"Norsk",
+						"Português (Brasil)",
+						"ภาษาไทย",
+						"Bosanski",
+						"Türkçe",
+						"Nederlands",
+						"Українська",
+						"Italiano"
+					]
+				},
+				"cfactory.model.providerID": {
+					"type": "string",
+					"default": "cfactory",
+					"description": "Default model provider ID for new sessions"
+				},
+				"cfactory.model.modelID": {
+					"type": "string",
+					"default": "cfactory-auto/free",
+					"description": "Default model ID for new sessions"
+				},
+				"cfactory.autocomplete.model": {
+					"type": "string",
+					"enum": [
+						"mistralai/codestral-2508",
+						"inception/mercury-edit-2",
+						"inception/mercury-next-edit",
+						"codestral-2508",
+						"mercury-edit-2",
+						"mercury-next-edit"
+					],
+					"enumDescriptions": [
+						"Codestral via CFactory Gateway",
+						"Mercury Edit 2 via CFactory Gateway",
+						"Mercury Next Edit (multi-line edit predictions with jump-to-edit UX) via CFactory Gateway",
+						"Codestral via your connected Mistral provider API key",
+						"Mercury Edit 2 (FIM) via your connected Inception provider API key",
+						"Mercury Next Edit (multi-line edit predictions with jump-to-edit UX) via your connected Inception provider API key"
+					],
+					"description": "Model to use for inline autocomplete suggestions. If unset, the recommended default is used."
+				},
+				"cfactory.autocomplete.provider": {
+					"type": "string",
+					"enum": [
+						"cfactory",
+						"mistral",
+						"inception"
+					],
+					"enumDescriptions": [
+						"Use autocomplete models through CFactory Gateway",
+						"Use autocomplete models through your connected Mistral provider API key",
+						"Use autocomplete models through your connected Inception provider API key"
+					],
+					"description": "Provider to use for inline autocomplete suggestions. If unset, CFactory Gateway is used."
+				},
+				"cfactory.autocomplete.enableAutoTrigger": {
+					"type": "boolean",
+					"default": true,
+					"description": "Enable automatic inline completion suggestions"
+				},
+				"cfactory.autocomplete.enableSmartInlineTaskKeybinding": {
+					"type": "boolean",
+					"default": false,
+					"description": "Enable smart inline task keybinding"
+				},
+				"cfactory.autocomplete.enableChatAutocomplete": {
+					"type": "boolean",
+					"default": false,
+					"description": "Enable chat textarea autocomplete"
+				},
+				"cfactory.speechToText.enabled": {
+					"type": "boolean",
+					"default": false,
+					"description": "Enable experimental speech-to-text voice input in prompt fields. Uses your CFactory account through the CFly."
+				},
+				"cfactory.speechToText.model": {
+					"type": "string",
+					"description": "Model to use for experimental speech-to-text voice input. Requires CFly."
+				},
+				"cfactory.claudeCodeCompat": {
+					"type": "boolean",
+					"default": false,
+					"description": "Load CLAUDE.md instructions and skills from your Claude Code configuration directory into CFactory sessions. Enable this if you want CFactory to use your Claude Code instructions and skills."
+				},
+				"cfactory.extraCaCerts": {
+					"type": "string",
+					"default": "",
+					"description": "Absolute path to a PEM file containing extra CA certificates to trust when the CFactory backend makes HTTPS requests (sets NODE_EXTRA_CA_CERTS on the CLI process). Use this if you're behind a corporate proxy that performs SSL inspection. Leave empty to rely on the OS trust store."
+				},
+				"cfactory.apiUrl": {
+					"type": "string",
+					"default": "",
+					"description": "Override CFactory API / device-auth base URL (sets CFACTORY_API_URL on the CLI). Empty uses the CLI default (production). For local docker gateway use http://localhost:3000."
+				},
+				"cfactory.modelsUrl": {
+					"type": "string",
+					"default": "",
+					"description": "Override models catalog URL (sets CFACTORY_MODELS_URL on the CLI). Empty falls back to cfactory.apiUrl."
+				},
+				"cfactory.marketplaceUrl": {
+					"type": "string",
+					"default": "",
+					"description": "Override marketplace API URL (sets CFACTORY_MARKETPLACE_URL on the CLI). Empty derives from cfactory.apiUrl."
+				},
+				"cfactory.autoApprove.enabled": {
+					"type": "boolean",
+					"default": false,
+					"description": "Start CFactory with the main auto-approve toggle enabled. When enabled, permission prompts are approved automatically."
+				},
+				"cfactory.fontSize": {
+					"type": "number",
+					"default": 13,
+					"minimum": 10,
+					"maximum": 24,
+					"description": "Font size in pixels for the CFactory webview UI."
+				},
+				"cfactory.browserAutomation.enabled": {
+					"type": "boolean",
+					"default": true,
+					"description": "Allow the AI agent to automate a browser using Playwright."
+				},
+				"cfactory.browserAutomation.useSystemChrome": {
+					"type": "boolean",
+					"default": false,
+					"description": "Run browser automation in a separate system Chrome window, independent of the IDE. When disabled (default), automation uses CFly's native integrated browser tab."
+				},
+				"cfactory.browserAutomation.headless": {
+					"type": "boolean",
+					"default": false,
+					"description": "Run the system Chrome automation window in headless mode (no visible window). Only applies when useSystemChrome is enabled. When disabled, you can watch the agent interact with the browser."
+				},
+				"cfactory.notifications.agent": {
+					"type": "boolean",
+					"default": true,
+					"description": "Show notification when agent completes a task"
+				},
+				"cfactory.notifications.permissions": {
+					"type": "boolean",
+					"default": true,
+					"description": "Show notification on permission requests"
+				},
+				"cfactory.notifications.errors": {
+					"type": "boolean",
+					"default": true,
+					"description": "Show notification on errors"
+				},
+				"cfactory.sounds.agent": {
+					"type": "string",
+					"default": "default",
+					"enum": [
+						"default",
+						"none"
+					],
+					"description": "Sound to play when agent completes"
+				},
+				"cfactory.sounds.permissions": {
+					"type": "string",
+					"default": "default",
+					"enum": [
+						"default",
+						"none"
+					],
+					"description": "Sound to play on permission requests"
+				},
+				"cfactory.sounds.errors": {
+					"type": "string",
+					"default": "default",
+					"enum": [
+						"default",
+						"none"
+					],
+					"description": "Sound to play on errors"
+				},
+				"cfactory.showTaskTimeline": {
+					"type": "boolean",
+					"default": true,
+					"description": "Show the task timeline graph in the chat header"
+				},
+				"cfactory.diff.renderMarkdown": {
+					"type": "boolean",
+					"default": false,
+					"description": "Render Markdown files in CFactory diff viewers by default. Toggle this from a Markdown file header in the diff viewer."
+				},
+				"cfactory.agentManager.crossProject": {
+					"type": "boolean",
+					"default": false,
+					"description": "Aggregate sessions from other CFactory projects into the Agent Manager board. When disabled (default), the board shows only sessions from the current workspace.",
+					"deprecationMessage": "The Agent Manager is now always multi-repository capable. This setting is read once to migrate legacy cross-project selections into the managed repository set and is no longer consulted for board scope."
+				}
+			}
+		}
+	},
+	"scripts": {
+		"prepare:cli-binary": "bun script/local-bin.ts",
+		"compile": "bun run prepare:cli-binary -- --force && bun run rebuild-sdk && bun run typecheck && bun run lint && node esbuild.js",
+		"watch": "bun run rebuild-sdk && bun run --parallel watch:esbuild watch:tsc",
+		"watch:esbuild": "bun run prepare:cli-binary && node esbuild.js --watch",
+		"watch:tsc": "tsc --noEmit --watch --project tsconfig.json",
+		"watch:cli": "bun script/watch-cli.ts",
+		"package": "bun run prepare:cli-binary && bun run rebuild-sdk && bun run typecheck && bun run lint && node esbuild.js --production",
+		"compile-tests": "tsc -p . --outDir out",
+		"watch-tests": "tsc -p . -w --outDir out",
+		"pretest": "bun run compile-tests && bun run compile && bun run lint",
+		"check-types": "tsc --noEmit",
+		"check-types:webview": "bun script/typecheck.ts --project webview-ui/tsconfig.json",
+		"typecheck": "bun run check-types:extension && bun run check-types:webview",
+		"check-types:extension": "bun script/typecheck.ts",
+		"format": "prettier --write .",
+		"format:check": "prettier --check .",
+		"knip": "knip",
+		"lint": "eslint src webview-ui",
+		"test": "vscode-test",
+		"test:unit": "bun --conditions=browser test tests/unit/ webview-ui/",
+		"rebuild-sdk": "bun run --cwd ../sdk/js build",
+		"storybook": "storybook dev -p 6007",
+		"build-storybook": "storybook build -o storybook-static",
+		"test:a11y": "playwright test tests/accessibility.spec.ts",
+		"test:visual": "playwright test",
+		"test:visual:update": "playwright test --update-snapshots",
+		"snapshot:build": "bun script/dev-snapshot.ts build",
+		"snapshot:install": "bun script/dev-snapshot.ts install",
+		"extension": "bun script/launch.ts",
+		"extension:local": "bun script/launch.ts --local"
+	},
+	"devDependencies": {
+		"@axe-core/playwright": "4.11.3",
+		"@playwright/test": "1.57.0",
+		"@storybook/addon-a11y": "10.2.10",
+		"@storybook/addon-docs": "10.2.10",
+		"@types/diff": "^6.0.0",
+		"@types/mocha": "^10.0.10",
+		"@types/node": "22.x",
+		"@types/qrcode": "^1.5.6",
+		"@types/vscode": "^1.105.1",
+		"@types/ws": "8.18.1",
+		"@vscode/test-cli": "^0.0.12",
+		"@vscode/test-electron": "^3.1.0",
+		"@vscode/vsce": "^3.7.1",
+		"esbuild": "^0.27.2",
+		"esbuild-plugin-solid": "^0.6.0",
+		"eslint": "^9.39.2",
+		"eslint-config-prettier": "^10.1.8",
+		"knip": "5.85.0",
+		"prettier": "3.6.2",
+		"qrcode": "^1.5.4",
+		"storybook": "10.2.10",
+		"storybook-solidjs-vite": "10.0.9",
+		"ts-morph": "27.0.2",
+		"typescript": "^5.9.3",
+		"typescript-eslint": "^8.54.0",
+		"vite": "7.3.2",
+		"vite-plugin-solid": "2.11.10"
+	},
+	"dependencies": {
+		"@anthropic-ai/sdk": "^0.39.0",
+		"@cfactory/cfactory-gateway": "workspace:*",
+		"@cfactory/cfactory-i18n": "workspace:*",
+		"@cfactory/cfactory-indexing": "workspace:*",
+		"@cfactory/cfactory-ui": "workspace:*",
+		"@cfactory/plugin-build": "workspace:*",
+		"@cfactory/sdk": "workspace:*",
+		"@cfactory/ui": "workspace:*",
+		"@codemirror/commands": "^6.8.1",
+		"@codemirror/lang-css": "^6.3.1",
+		"@codemirror/lang-html": "^6.4.9",
+		"@codemirror/lang-javascript": "^6.2.3",
+		"@codemirror/lang-json": "^6.0.1",
+		"@codemirror/lang-markdown": "^6.3.2",
+		"@codemirror/lang-python": "^6.1.7",
+		"@codemirror/language": "^6.11.0",
+		"@codemirror/search": "^6.5.10",
+		"@codemirror/state": "^6.5.2",
+		"@codemirror/theme-one-dark": "^6.1.2",
+		"@codemirror/view": "^6.36.5",
+		"@pierre/diffs": "catalog:",
+		"@thisbeyond/solid-dnd": "0.7.5",
+		"@tiptap/core": "^3",
+		"@tiptap/extension-bubble-menu": "^3",
+		"@tiptap/extension-code-block": "^3",
+		"@tiptap/extension-placeholder": "^3",
+		"@tiptap/extension-table": "^3",
+		"@tiptap/extension-table-cell": "^3",
+		"@tiptap/extension-table-header": "^3",
+		"@tiptap/extension-table-row": "^3",
+		"@tiptap/extension-task-item": "^3",
+		"@tiptap/extension-task-list": "^3",
+		"@tiptap/markdown": "^3",
+		"@tiptap/pm": "^3",
+		"@tiptap/starter-kit": "^3",
+		"@xterm/addon-clipboard": "0.2.0",
+		"@xterm/addon-fit": "0.11.0",
+		"@xterm/addon-unicode-graphemes": "0.4.0",
+		"@xterm/addon-web-links": "0.12.0",
+		"@xterm/xterm": "6.0.0",
+		"boopface": "0.8.0",
+		"diff": "8.0.4",
+		"dompurify": "3.4.2",
+		"dotenv": "^16.4.7",
+		"fastest-levenshtein": "^1.0.16",
+		"friendly-words": "1.3.1",
+		"fuzzysort": "3.1.0",
+		"ignore": "^7.0.3",
+		"js-tiktoken": "^1.0.18",
+		"lru-cache": "^11.0.2",
+		"marked": "catalog:",
+		"mermaid": "11.15.0",
+		"openai": "^4.85.4",
+		"quick-lru": "^7.0.0",
+		"simple-git": "3.36.0",
+		"solid-js": "^1.9.11",
+		"uri-js": "^4.4.1",
+		"virtua": "catalog:",
+		"web-tree-sitter": "^0.24.7",
+		"ws": "8.21.3",
+		"yaml": "2.8.3",
+		"zod": "^3.24.2"
+	},
+	"peerDependencies": {},
+	"__metadata": {
+		"installedTimestamp": 1797570779062,
+		"size": 462086617
+	}
+}

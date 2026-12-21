@@ -185,6 +185,12 @@ impl Workbench {
         self.part_of_group(self.editors.id).is_some_and(|part| self.is_compact_part(part))
     }
 
+    /// The group being drawn is in an auxiliary editor window (`IsAuxiliaryWindowContext`). CFactory IDE patch 12
+    /// hides its title's split and lock actions.
+    pub(super) fn drawing_auxiliary_part(&self) -> bool {
+        self.part_of_group(self.editors.id).is_some_and(|part| self.auxiliary_windows.windows.iter().any(|window| window.part == part))
+    }
+
     /// The relayout of a compact toggle clamps the new window's focus scroll back to 0.
     fn set_compact(&mut self, part: u32, compact: bool) {
         let active_editor = self.part_active_group(part).and_then(|group| self.editors.group_active_tab(group)).map(|editor| editor.model_id);
@@ -449,8 +455,8 @@ impl Workbench {
         context.insert("isAuxiliaryWindow".into(), json!(auxiliary));
     }
 
-    /// An editor window: the title bar, the part's groups and the status bar with the part's editor status
-    /// (auxiliaryEditorPart.ts `create`), and the overlays while it is the active window.
+    /// An editor window: the title bar, the part's groups and the overlays while it is the active window
+    /// (auxiliaryEditorPart.ts `create`). CFactory IDE patch 11: auxiliary windows do not render a status bar.
     fn auxiliary_window_contents(&mut self, part: u32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(state) = self.auxiliary_windows.windows.iter().find(|state| state.part == part) else { return div().into_any_element() };
         state.bounds.set(window.bounds());
@@ -464,7 +470,6 @@ impl Workbench {
         let editor_window = EditorWindowTitle { always_on_top, compact };
         let title_bar = self.with_group(group, |workbench| workbench.title_bar(f32::from(viewport.width), window, Some(editor_window), cx));
         let editor = self.in_part(part, |workbench| workbench.editor_groups_part(window, cx));
-        let status_bar = self.with_group(group, |workbench| workbench.auxiliary_status_bar(window, cx));
         let overlays = match self.auxiliary_windows.active == Some(part) {
             true => self.window_overlays(window, cx),
             false => Vec::new(),
@@ -486,7 +491,6 @@ impl Workbench {
             .on_key_down(cx.listener(Self::tab_key_down))
             .child(title_bar)
             .child(editor)
-            .when(self.is_status_bar_visible() && !compact, |root| root.child(status_bar))
             // Linux, a frameless window: its edges resize it, under the overlays.
             .children(super::title_bar_style::resize_edges(window))
             .children(overlays)
@@ -495,8 +499,10 @@ impl Workbench {
     }
 
     /// An editor window's `MenuId.LayoutControlMenu` items: Turn On/Off Compact Mode (auxiliaryEditorPart.ts, order 0)
-    /// and Turn On/Off Always on Top (windowActions.ts, order 1).
-    pub(super) fn editor_window_title_actions(&self, state: EditorWindowTitle, foreground: Rgba, cx: &mut Context<Self>) -> [(&'static str, gpui::Stateful<gpui::Div>); 2] {
+    /// and Turn On/Off Always on Top (windowActions.ts, order 1). Patch 14 of the CFactory IDE (FR-018) hides
+    /// Compact Mode while `cfly.cfactory` is installed: the auxiliary window of its Agent Manager keeps only the
+    /// IDE pill and Always on Top.
+    pub(super) fn editor_window_title_actions(&self, state: EditorWindowTitle, foreground: Rgba, cx: &mut Context<Self>) -> Vec<(&'static str, gpui::Stateful<gpui::Div>)> {
         let compact = match state.compact {
             true => ("screen-normal", "Turn Off Compact Mode", "workbench.action.disableCompactAuxiliaryWindow"),
             false => ("screen-full", "Turn On Compact Mode", "workbench.action.enableCompactAuxiliaryWindow"),
@@ -505,43 +511,21 @@ impl Workbench {
             true => ("pinned", "Turn Off Always on Top", "workbench.action.disableWindowAlwaysOnTop"),
             false => ("pin", "Turn On Always on Top", "workbench.action.enableWindowAlwaysOnTop"),
         };
-        [compact, always_on_top].map(|(icon, title, command)| {
-            let action = self
-                .icon(icon, 22., 16., foreground)
-                .id(command)
-                .cursor_pointer()
-                .on_click(cx.listener(move |workbench, _, window, cx| drop(workbench.execute_command(command, Vec::new(), window, cx))))
-                .child(self.action_hover(title, command, HoverOptions::instant()));
-            (command, action)
-        })
-    }
-
-    /// auxiliaryEditorPart.ts `statusbarPart`: the part's editor status items only.
-    fn auxiliary_status_bar(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
-        let (foreground, background) = match self.folder {
-            Some(_) => (self.color("statusBar.foreground"), self.color("statusBar.background")),
-            None => (self.color("statusBar.noFolderForeground"), self.color("statusBar.noFolderBackground")),
-        };
-        let window_id = window.window_handle().window_id();
-        self.status_entry_bounds.borrow_mut().retain(|(drawn_in, ..)| *drawn_in != window_id);
-        div()
-            .relative()
-            .h(px(22.))
-            .flex_none()
-            .track_focus(&self.status_bar_focus)
-            .flex()
-            .justify_end()
-            .items_center()
-            .px(px(12.))
-            .bg(background)
-            .text_color(foreground)
-            .text_size(px(12.))
-            // statusbarpart.css: the focused part's 1px `statusBar.focusBorder` outline, as in the main window.
-            .when_some(self.theme.color("statusBar.focusBorder").filter(|_| self.status_bar_focus.is_focused(window) && !self.status_entry_focus.contains_key(&window_id)), |bar, border| {
-                let radius = px(if super::is_tahoe_or_newer() { 16. } else { 10. });
-                bar.child(div().absolute().inset_0().border_1().rounded_bl(radius).rounded_br(radius).border_color(border))
+        let has_cfactory = super::title_bar_cfactory::has_cfactory_extension(&self.extensions);
+        let hide_compact = super::title_bar_cfactory::compact_mode_hidden(has_cfactory, true);
+        [compact, always_on_top]
+            .into_iter()
+            .filter(|(.., command)| !(hide_compact && *command == "workbench.action.enableCompactAuxiliaryWindow") && !(hide_compact && *command == "workbench.action.disableCompactAuxiliaryWindow"))
+            .map(|(icon, title, command)| {
+                let action = self
+                    .icon(icon, 22., 16., foreground)
+                    .id(command)
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |workbench, _, window, cx| drop(workbench.execute_command(command, Vec::new(), window, cx))))
+                    .child(self.action_hover(title, command, HoverOptions::instant()));
+                (command, action)
             })
-            .child(self.status_bar_side(self.editor_status_items(foreground, window, cx)).h(px(22.)))
+            .collect()
     }
 
     /// The overlays of the active window (quick input, menus, dialogs, hovers): the main window's while it is the

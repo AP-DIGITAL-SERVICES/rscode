@@ -430,7 +430,8 @@ fn drag(from: gpui::Point<gpui::Pixels>, to: gpui::Point<gpui::Pixels>, cx: &mut
 }
 
 /// compositeBar.ts `CompositeDragAndDrop.drop` of a `composite`: an activity item dropped on the secondary side bar
-/// moves its container there, and that bar's tab dropped on the activity bar moves it back.
+/// moves its container there. CFactory IDE patch 03 leaves the aux bar content-only — no title strip to drop on, and
+/// no tab to drag back — so the test exercises the drop target the whole part registers.
 #[gpui::test]
 fn the_explorer_item_drags_to_the_secondary_side_bar_and_its_tab_back_to_the_activity_bar(cx: &mut TestAppContext) {
     let profile = Arc::new(Mutex::new(Storage::in_memory()));
@@ -438,15 +439,17 @@ fn the_explorer_item_drags_to_the_secondary_side_bar_and_its_tab_back_to_the_act
     workbench.update(cx, |workbench, cx| workbench.set_part_hidden(Part::AuxiliaryBar, false, cx));
     cx.update(|window, cx| drop(window.draw(cx)));
     let item = cx.debug_bounds(EXPLORER_CONTAINER).unwrap().center();
-    let title = cx.debug_bounds("pane-composite-title").unwrap().center();
-    drag(item, title, cx);
+    let title = cx.debug_bounds("pane-composite-title");
+    assert!(title.is_none(), "CFly Factory's aux bar has no title band (patch 03)");
+    // The part's empty-state area is the drop target of last resort.
+    let drop_target = cx.debug_bounds("pane-composite-card").expect("the aux bar card");
+    drag(item, drop_target.center(), cx);
     assert_eq!(stored(&profile)["viewContainerLocations"], json!({ EXPLORER_CONTAINER: 2 }));
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.active_container_in(Part::AuxiliaryBar)), Some(EXPLORER_CONTAINER));
 
     cx.update(|window, cx| drop(window.draw(cx)));
-    let tab = cx.debug_bounds("active-composite-tab").unwrap().center();
-    let search = cx.debug_bounds(SEARCH_CONTAINER).unwrap().center();
-    drag(tab, search, cx);
+    assert!(cx.debug_bounds("active-composite-tab").is_none(), "the aux bar shows no composite tabs");
+    workbench.update_in(cx, |workbench, window, cx| workbench.drop_composite(EXPLORER_CONTAINER, Part::SideBar, None, window, cx));
     assert_eq!(stored(&profile)["viewContainerLocations"], json!({}));
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.side_bar_view), SideBarView::Explorer);
 }
@@ -708,8 +711,8 @@ fn the_active_side_bar_container_is_restored_while_it_stays_in_the_side_bar(cx: 
     assert!(workbench.read_with(cx, |workbench, _| workbench.workspace_storage.lock().unwrap().get(ACTIVE_VIEWLET_KEY).is_some()));
 }
 
-/// auxiliaryBarPart.ts `resolveConfiguration`: with the activity bar on top the secondary side bar cannot show labels,
-/// so its composite bar is a header of 36x32 icon items over a title row without Hide Secondary Side Bar.
+/// CFactory IDE patch 03: whatever the activity bar location, the secondary side bar is content-only — no icon row,
+/// no title row (session tabs own the top strip).
 #[gpui::test]
 fn the_secondary_side_bar_shows_icons_over_a_title_with_the_activity_bar_on_top(cx: &mut TestAppContext) {
     let (workbench, cx) = open(Arc::new(Mutex::new(Storage::in_memory())), cx);
@@ -722,15 +725,14 @@ fn the_secondary_side_bar_shows_icons_over_a_title_with_the_activity_bar_on_top(
     });
     cx.update(|window, cx| drop(window.draw(cx)));
     cx.update(|window, cx| drop(window.draw(cx)));
-    let tab = cx.debug_bounds(MARKERS_CONTAINER_ID).unwrap();
-    assert_eq!(tab.size, gpui::size(gpui::px(36.), gpui::px(32.)));
-    assert_eq!(cx.debug_bounds("pane-composite-title").unwrap().origin.y, tab.bottom(), "the title row under the icons");
-    assert!(cx.debug_bounds("workbench.action.toggleMaximizedAuxiliaryBar").is_some());
-    assert!(cx.debug_bounds("workbench.action.closeAuxiliaryBar").is_none(), "Hide shows only with the default location");
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.active_container_in(Part::AuxiliaryBar)), Some(MARKERS_CONTAINER_ID));
+    assert!(cx.debug_bounds("pane-composite-title").is_none(), "patch 03: no title band");
+    assert!(cx.debug_bounds(MARKERS_CONTAINER_ID).is_none(), "patch 03: no composite icon row");
+    assert!(cx.debug_bounds("workbench.action.toggleMaximizedAuxiliaryBar").is_none(), "patch 03: no title actions");
 }
 
-/// auxiliaryBarPart.ts `shouldShowCompositeBar` in 1.148: with `workbench.activityBar.autoHide`, a secondary side bar
-/// with one container shows its title without the composite bar, also with the activity bar at its default location.
+/// CFactory IDE patch 03: `workbench.activityBar.autoHide` is moot in CFly Factory — the secondary side bar never
+/// shows a composite bar or title, with one container or more.
 #[gpui::test]
 fn auto_hide_hides_the_secondary_side_bar_tabs_with_one_container(cx: &mut TestAppContext) {
     let (workbench, cx) = open(Arc::new(Mutex::new(Storage::in_memory())), cx);
@@ -745,14 +747,13 @@ fn auto_hide_hides_the_secondary_side_bar_tabs_with_one_container(cx: &mut TestA
         cx.update(|window, cx| drop(window.draw(cx)));
         cx.debug_bounds("active-composite-tab").is_some()
     };
-    assert!(tab_shown(cx), "the tabs show without auto-hide");
+    assert!(!tab_shown(cx), "patch 03: the tabs never show");
     workbench.update(cx, |workbench, cx| {
         workbench.update_setting("workbench.activityBar.autoHide", json!(true));
         cx.notify();
     });
     assert!(!tab_shown(cx), "one container: no tabs");
-    assert!(cx.debug_bounds("pane-composite-title").is_some(), "the title shows");
-    assert!(cx.debug_bounds("workbench.action.toggleMaximizedAuxiliaryBar").is_some(), "the title keeps its actions");
+    assert!(cx.debug_bounds("pane-composite-title").is_none(), "patch 03: the title never shows");
 }
 
 /// compositeBarActions.ts `DelayedDragHandler`: a header held over an unchecked activity item for 800ms opens it.
@@ -949,10 +950,11 @@ fn a_drop_past_the_items_goes_after_an_unpinned_last_item(cx: &mut TestAppContex
     let [.., shown, hidden] = before[..] else { panic!("two items") };
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("show.toggleCompositePinned", vec![json!(hidden)], window, cx)));
     cx.run_until_parked();
-    let manage = workbench.read_with(cx, |workbench, cx| workbench.drawn_action_bar_item_bounds("global-activity", "manage", cx));
+    // CFactory IDE patch 05 removed the global-activity bar: the bar's tail drop zone runs to the window's bottom.
+    let bottom = cx.update(|window, _| window.viewport_size().height);
     let last = cx.debug_bounds(shown).unwrap();
     let explorer = cx.debug_bounds(EXPLORER_CONTAINER).unwrap().center();
-    let gap = gpui::point(last.center().x, (last.bottom() + manage.top()) / 2.);
+    let gap = gpui::point(last.center().x, (last.bottom() + bottom) / 2.);
     cx.simulate_mouse_down(explorer, gpui::MouseButton::Left, gpui::Modifiers::none());
     cx.simulate_mouse_move(explorer + gpui::point(gpui::px(10.), gpui::px(0.)), gpui::MouseButton::Left, gpui::Modifiers::none());
     cx.simulate_mouse_move(gap, gpui::MouseButton::Left, gpui::Modifiers::none());

@@ -318,17 +318,6 @@ impl Workbench {
         }));
     }
 
-    /// A menu beside `anchor` (`AnchorAxisAlignment.HORIZONTAL`, `AnchorAlignment.RIGHT`): right of it, top aligned
-    /// with it, or bottom aligned where it does not fit below, as the activity bar's global activity menus open.
-    pub(super) fn show_context_menu_beside(&mut self, actions: Vec<MenuAction>, context: &crate::contextkey::KeyContext, anchor: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        self.show_context_menu_actions(actions, context, anchor, Vec::new(), window, cx);
-        let Some(menu) = self.context_menu.as_mut() else { return };
-        let root = &mut menu.levels[0];
-        let viewport = window.viewport_size();
-        let viewport = Size { width: f32::from(viewport.width), height: f32::from(viewport.height) };
-        root.origin = layout2d_beside(viewport, Size { width: root.width, height: menu_height(&root.actions) }, anchor_rect(anchor));
-    }
-
     /// `hideContextView`: focus goes back to where it was if the menu still has it.
     pub(super) fn hide_context_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(menu) = self.context_menu.take() else { return };
@@ -670,17 +659,6 @@ fn menu_height(actions: &[MenuAction]) -> f32 {
 
 fn row_height(action: &MenuAction) -> f32 {
     if *action == MenuAction::Separator { SEPARATOR_HEIGHT } else { ITEM_HEIGHT }
-}
-
-/// layout.ts `layout2d` with `AnchorAxisAlignment.HORIZONTAL` and `AnchorAlignment.RIGHT`: after the anchor on the
-/// horizontal axis, then aligned with it below, unless the view overlaps it and has to move aside.
-pub(super) fn layout2d_beside(viewport: Size<f32>, view: Size<f32>, anchor: Bounds<f32>) -> Point<Pixels> {
-    let horizontal = LayoutAnchor { offset: anchor.origin.x, size: anchor.size.width, mode: LayoutAnchorMode::Avoid, position: LayoutAnchorPosition::After };
-    let left = layout(viewport.width, view.width, &horizontal);
-    let overlaps = left < horizontal.offset + horizontal.size && horizontal.offset < left + view.width;
-    let mode = if overlaps { LayoutAnchorMode::Avoid } else { LayoutAnchorMode::Align };
-    let vertical = LayoutAnchor { offset: anchor.origin.y, size: anchor.size.height, mode, position: LayoutAnchorPosition::Before };
-    point(px(left), px(layout(viewport.height, view.height, &vertical)))
 }
 
 /// `SubmenuMenuActionViewItem.calculateSubmenuMenuLayout` expanding right and below: beside the entry, else on its

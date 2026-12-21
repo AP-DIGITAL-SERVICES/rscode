@@ -111,7 +111,7 @@ fn the_report_names_the_app_the_windows_and_the_hosts() {
     let report = format_diagnostics(&info, &machine, Some(&root), &stats);
     assert_eq!(counted.into_inner(), [PathBuf::from("/tmp/w")], "only the file folder is read");
     let lines: Vec<&str> = report.lines().collect();
-    assert!(lines[1].starts_with("Version:          RSCode 1.151"), "{}", lines[1]);
+    assert!(lines[1].starts_with("Version:          CFly Factory 1.151"), "{}", lines[1]);
     assert_eq!(&lines[2..10], [
         "OS Version:       Darwin arm64 25.0.0",
         "CPUs:             Apple M2 (8 x 0)",
@@ -122,7 +122,7 @@ fn the_report_names_the_app_the_windows_and_the_hosts() {
         "Process Argv:     /tmp/w",
         "GPU Status:       ",
     ]);
-    assert_eq!(&lines[11..15], ["CPU %\tMem MB\t   PID\tProcess", "    3\t   300\t    10\trscode", "    1\t    50\t    20\textension-host [1]", "    0\t     0\t    21\t   /bin/zsh -l"]);
+    assert_eq!(&lines[11..15], ["CPU %\tMem MB\t   PID\tProcess", "    3\t   300\t    10\tcfly-factory", "    1\t    50\t    20\textension-host [1]", "    0\t     0\t    21\t   /bin/zsh -l"]);
     let expected = [
         "Workspace Stats: ",
         "|  Window (a.ts \u{2014} w)",

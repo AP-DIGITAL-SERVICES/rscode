@@ -6,7 +6,7 @@ use std::time::Duration;
 use exthost::scan::scan_extension;
 use gpui::TestAppContext;
 
-use super::{LayoutAnchor, LayoutAnchorMode, LayoutAnchorPosition, focus_next, focus_previous, layout, layout2d, layout2d_beside, submenu_layout};
+use super::{LayoutAnchor, LayoutAnchorMode, LayoutAnchorPosition, focus_next, focus_previous, layout, layout2d, submenu_layout};
 use crate::host_sync::HostSync;
 use crate::languages::Languages;
 use crate::menus::MenuAction;
@@ -57,16 +57,6 @@ fn keyboard_focus_skips_separators_and_disabled_items_and_loops() {
     assert_eq!(focus_previous(&actions, 3), Some(0));
     assert_eq!(focus_previous(&actions, 0), Some(3));
     assert_eq!(focus_next(&[item(false)], 0), None);
-}
-
-/// globalCompositeBar.ts: the Manage menu opens right of the button, top aligned, or bottom aligned near the edge.
-#[test]
-fn the_manage_menu_opens_beside_its_button() {
-    let viewport = size(1000., 800.);
-    let menu = size(200., 100.);
-    let button = |y: f32| Bounds { origin: point(4., y), size: size(36., 36.) };
-    assert_eq!(layout2d_beside(viewport, menu, button(700.)), point(px(40.), px(700.)));
-    assert_eq!(layout2d_beside(viewport, menu, button(720.)), point(px(40.), px(656.)));
 }
 
 /// menu.ts `calculateSubmenuMenuLayout`: right of the entry from its top, left of the menu without room on the right,

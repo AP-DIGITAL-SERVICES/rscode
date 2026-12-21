@@ -177,8 +177,8 @@ fn a_compact_editor_window_splits_into_the_main_window_and_leaves_compact_mode_f
     assert!(!compact(cx));
 }
 
-/// navigationActions.ts `findVisibleNeighbour`: F6 in an editor window goes between its editor and its own status bar,
-/// and that bar keeps its own entry focus (statusbarPart.ts `createAuxiliaryStatusbarPart`).
+/// navigationActions.ts `findVisibleNeighbour`: CFactory IDE patch 11 removes an editor window's status bar, so F6
+/// there keeps the focus on its editor, and the main window's bar keeps its own entry focus.
 #[gpui::test]
 fn f6_in_an_editor_window_reaches_its_own_status_bar(cx: &mut TestAppContext) {
     use super::super::part_navigation::FocusPart;
@@ -201,19 +201,13 @@ fn f6_in_an_editor_window_reaches_its_own_status_bar(cx: &mut TestAppContext) {
     };
     handle.update(&mut window_cx, |_, window, cx| workbench.update(cx, |workbench, cx| workbench.focus_group(workbench.editors.id, window, cx))).unwrap();
 
+    assert!(drawn_in(handle, &mut window_cx).is_empty(), "patch 11: an editor window draws no status entries");
     window_cx.simulate_keystrokes("f6");
-    assert_eq!(state(handle, &mut window_cx), (Some(FocusPart::StatusBar), None));
-    window_cx.simulate_keystrokes("home");
-    let entries = drawn_in(handle, &mut window_cx);
-    assert!(!entries.is_empty());
-    assert_eq!(state(handle, &mut window_cx), (Some(FocusPart::StatusBar), Some(entries[0].clone())), "the editor window's own first entry");
-    assert_eq!(state(main, cx).1, None, "the main window's bar has no entry focus");
+    assert_eq!(state(handle, &mut window_cx), (Some(FocusPart::Editor), None), "F6 cycles back to the editor");
     main.update(cx, |_, window, cx| window.focus(&workbench.read(cx).status_bar_focus.clone(), cx)).unwrap();
     cx.simulate_keystrokes("end");
-    assert_eq!(state(main, cx).1, drawn_in(main, cx).last().cloned());
-    assert_eq!(state(handle, &mut window_cx).1, Some(entries[0].clone()), "the main window's focus leaves the editor window's");
-    window_cx.simulate_keystrokes("f6");
-    assert_eq!(state(handle, &mut window_cx).0, Some(FocusPart::Editor));
+    assert_eq!(state(main, cx).1, drawn_in(main, cx).last().cloned(), "the main window's bar still takes entry focus");
+    assert_eq!(state(handle, &mut window_cx).1, None, "the editor window keeps no entry focus");
 }
 
 /// titlebarPart.ts: an editor window's title bar has its own toolbars, each one tab stop before its editor part.

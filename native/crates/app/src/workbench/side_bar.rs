@@ -75,8 +75,10 @@ impl Workbench {
         let tabs: Vec<_> = containers.enumerate().map(|(index, (command, title))| {
             let view = self.compact_activity_view(command);
             let active = view == self.side_bar_view;
-            let color = if active { self.color("activityBarTop.foreground") } else { self.color("activityBarTop.inactiveForeground") };
-            let hover_color = if active { color } else { self.foreground_or("modernTab.hoverForeground") };
+            // CFactory IDE patch 14 (FR-017): the compact activity bar takes the brand accent, bright on hover.
+            let branded = super::title_bar_cfactory::has_cfactory_extension(&self.extensions);
+            let color = if active && branded { gpui::rgb(super::title_bar_cfactory::ACCENT) } else if active { self.color("activityBarTop.foreground") } else { self.color("activityBarTop.inactiveForeground") };
+            let hover_color = if active && branded { gpui::rgb(super::title_bar_cfactory::ACCENT_HOVER) } else if active { color } else { self.foreground_or("modernTab.hoverForeground") };
             let tab = div()
                 .id(command)
                 .relative()

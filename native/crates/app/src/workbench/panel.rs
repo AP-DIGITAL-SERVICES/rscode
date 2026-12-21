@@ -534,6 +534,12 @@ impl Workbench {
                 workbench.drop_view_on_location(dragged.id, part, None, cx);
             }));
         let label = active.and_then(|container| self.part_tabs(part).into_iter().find(|tab| tab.id == container)).map(|tab| self.view_header_text(tab.title, false));
+        // CFactory IDE patch 03: session tabs own the aux bar's top strip — no native title band or composite
+        // icon row (auxiliaryBarPart.ts hasTitle:false, shouldShowCompositeBar:false). An empty aux bar keeps its
+        // drop-target message; a filled one is content only.
+        if part == Part::AuxiliaryBar {
+            return card.child(content);
+        }
         if self.composite_bar_auto_hidden(part) {
             return card.child(self.icon_bar_title(part, label, view_actions, actions, drop_feedback, cx)).child(content);
         }
@@ -679,7 +685,7 @@ impl Workbench {
     }
 
     fn pane_composite_card(&self, part: Part, background: &str) -> Div {
-        let card = div().flex_1().min_w_0().flex().flex_col().overflow_hidden().border_1().bg(self.color(background));
+        let card = div().debug_selector(|| "pane-composite-card".into()).flex_1().min_w_0().flex().flex_col().overflow_hidden().border_1().bg(self.color(background));
         if !self.compact_density() {
             return card.rounded(px(8.)).border_color(self.color(if part == Part::Panel { "surface.border" } else { self.theme.side_bar_card_border() }));
         }

@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedSender, unbounded};
-use gpui::{AnyElement, ClickEvent, Context, Div, FocusHandle, FontWeight, KeyDownEvent, Pixels, Role, SharedString, Size, Stateful, Toggled, Window, canvas, div, img, prelude::*, px, relative};
+use gpui::{AnyElement, ClickEvent, Context, Div, FocusHandle, FontWeight, KeyDownEvent, Pixels, Rgba, Role, SharedString, Size, Stateful, Toggled, Window, canvas, div, img, linear_color_stop, linear_gradient, prelude::*, px, relative, rgb};
 use config::configuration::Overrides;
 use regex::Regex;
 use search::ripgrep::Cancellation;
@@ -23,6 +23,15 @@ use super::search_view::SideBarView;
 use crate::commands::Outcome;
 use crate::editor::TextDocument;
 use crate::quick_input::{Entry, Item, Kind, QuickInput};
+
+// CFactory IDE patch 16: the welcome page's brand accents, gettingStarted.css's scoped `--vscode-textLink-*`.
+fn brand() -> Rgba {
+    rgb(0xd2006f)
+}
+
+fn brand_hover() -> Rgba {
+    rgb(0xff2d97)
+}
 use crate::recently_opened;
 use crate::theme::ThemeKind;
 use crate::walkthroughs::{self, Icon, LinkedText, Media, Node, StartupEditor, ThemePaths, Walkthrough, Walkthroughs};
@@ -278,6 +287,7 @@ impl Workbench {
             true => self.welcome_details(window, cx),
             false => self.welcome_categories(window, cx),
         };
+        let glow = crate::theme::color_mix(brand(), 0.18, gpui::transparent_black().into());
         let mut page = div()
             .id("welcome-page")
             .flex_1()
@@ -289,6 +299,8 @@ impl Workbench {
             .bg(self.color("welcomePage.background"))
             .text_color(self.color("foreground"))
             .child(measure)
+            // CFactory IDE patch 16: the brand glow atop the page, a linear stand-in for the CSS radial gradient.
+            .child(div().absolute().top_0().left_0().right_0().h(relative(0.5)).bg(linear_gradient(180., linear_color_stop(glow, 0.), linear_color_stop(gpui::transparent_black(), 1.))))
             .child(slide)
             .on_key_down(cx.listener(|workbench, event: &KeyDownEvent, window, cx| workbench.welcome_key_down(event, window, cx)));
         if let Some(focus) = &self.welcome.focus {
@@ -761,7 +773,9 @@ impl Workbench {
             .justify_end()
             .overflow_hidden()
             .child(div().pt(px(5.)).text_size(px(35.1)).line_height(px(42.)).whitespace_nowrap().child(crate::product::name_long()))
-            .child(div().mt(px(10.92)).mb(px(18.2)).text_size(px(18.2)).line_height(px(25.48)).text_color(self.color("descriptionForeground")).child(crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/browser/gettingStarted#gettingStarted.editingEvolved"), "Editing evolved").into_owned()));
+            // CFactory IDE patch 06: the Get Started subtitle reframes the product as specification-driven.
+            // CFactory IDE patch 16: the subtitle takes the brand accent.
+            .child(div().mt(px(10.92)).mb(px(18.2)).text_size(px(18.2)).line_height(px(25.48)).text_color(brand()).child(crate::nls::localize_key(Some("vs/workbench/contrib/welcomeGettingStarted/browser/gettingStarted#gettingStarted.editingEvolved"), "Specification-driven development").into_owned()));
         let footer = div().flex().justify_center().child(self.welcome_show_on_startup(cx));
         // media/gettingStarted.css `.gettingStartedCategoriesContainer`: columns 1fr 6fr 1fr 6fr 1fr, at most 1200px.
         // `height-constrained` hides the header; its `grid-template-areas` has rows of unequal length, which the browser
@@ -795,12 +809,12 @@ impl Workbench {
     }
 
     fn welcome_link(&self, id: SharedString) -> Stateful<Div> {
-        let active = self.color("textLink.activeForeground");
-        div().id(id).cursor_pointer().text_color(self.color("textLink.foreground")).hover(move |link| link.text_color(active))
+        // CFactory IDE patch 16: the welcome page scopes link colors to the brand accent.
+        div().id(id).cursor_pointer().text_color(brand()).hover(move |link| link.text_color(brand_hover()))
     }
 
     fn welcome_start_list(&self, context: &crate::contextkey::KeyContext, cx: &mut Context<Self>) -> Div {
-        let icon_color = self.color("textLink.foreground");
+        let icon_color = brand();
         let mut items = Vec::new();
         for entry in walkthroughs::START_ENTRIES.iter().filter(|entry| walkthroughs::when_holds(entry.when, context)) {
             let command = entry.command;
@@ -939,7 +953,12 @@ impl Workbench {
         let id = walkthrough.id.clone();
         let hide_id = walkthrough.id.clone();
         let group = SharedString::from(format!("welcome-walkthrough-{}", walkthrough.id));
-        let hover = self.color("welcomePage.tileHoverBackground");
+        // CFactory IDE patch 16: the brand-tinted card, its hover a stronger tint over the editor background.
+        let editor_background = self.color("editor.background");
+        let border = crate::theme::color_mix(brand(), 0.16, self.color("widget.border"));
+        let background = crate::theme::color_mix(brand(), 0.05, self.color("welcomePage.tileBackground"));
+        let hover_border = crate::theme::color_mix(brand(), 0.40, gpui::transparent_black().into());
+        let hover = crate::theme::color_mix(brand(), 0.10, editor_background);
         let toolbar_hover = self.color("toolbar.hoverBackground");
         let badge_background = self.color("activityBarBadge.background");
         let badge_foreground = self.color("activityBarBadge.foreground");
@@ -984,7 +1003,8 @@ impl Workbench {
             .mt(px(4.))
             .h(px(4.))
             .bg(self.color("welcomePage.progress.background"))
-            .child(div().h_full().w(relative(done as f32 / total.max(1) as f32)).bg(self.color("welcomePage.progress.foreground")));
+            // CFactory IDE patch 16: the progress fill takes the brand accent.
+            .child(div().h_full().w(relative(done as f32 / total.max(1) as f32)).bg(brand()));
         let tile = div()
             .id(group.clone())
             .group(group)
@@ -997,13 +1017,14 @@ impl Workbench {
             // `.getting-started-category { line-height: normal }` inside the 24px list.
             .line_height(px(16.))
             .my(px(8.))
-            .rounded(px(6.))
+            // CFactory IDE patch 16: the 14px card radius and brand-tinted border and background.
+            .rounded(px(14.))
             .border_1()
-            .border_color(self.color("contrastBorder"))
-            .bg(self.color("welcomePage.tileBackground"))
-            .hover(move |tile| tile.bg(hover))
+            .border_color(border)
+            .bg(background)
+            .hover(move |tile| tile.bg(hover).border_color(hover_border))
             .map(|tile| if done == 0 { tile.pt(px(4.)).pr(px(4.)).pb(px(4.)).pl(px(6.)) } else { tile.px(px(6.)).py(px(4.)) })
-            .when(featured, |tile| tile.child(div().absolute().top_0().left_0().size(px(20.)).flex().items_center().justify_center().rounded_tl(px(6.)).rounded_br(px(6.)).bg(badge_background).child(self.icon("star-full", 20., 12., badge_foreground))))
+            .when(featured, |tile| tile.child(div().absolute().top_0().left_0().size(px(20.)).flex().items_center().justify_center().rounded_tl(px(14.)).rounded_br(px(6.)).bg(badge_background).child(self.icon("star-full", 20., 12., badge_foreground))))
             .child(main)
             .when(featured, |tile| tile.child(div().ml(px(28.)).mb(px(8.)).child(walkthrough.description.clone())))
             .when(done > 0, |tile| tile.child(div().absolute().bottom_0().left_0().w_full().child(progress)))
@@ -1015,7 +1036,8 @@ impl Workbench {
     /// `iconWidgetFor`: a codicon in the link color, or the extension's image; hidden on a featured tile.
     fn walkthrough_icon(&self, icon: &Icon, featured: bool) -> Div {
         let widget = match icon {
-            Icon::Codicon(name) => self.icon(name, 28., 20., self.color("textLink.foreground")).w(px(28.)).justify_start(),
+            // CFactory IDE patch 16: the welcome page's icons take the brand accent.
+            Icon::Codicon(name) => self.icon(name, 28., 20., brand()).w(px(28.)).justify_start(),
             Icon::Image(path) => div().w(px(28.)).flex_none().child(img(path.clone()).size(px(20.))),
         };
         widget.when(featured, |widget| widget.invisible())
@@ -1081,7 +1103,7 @@ impl Workbench {
             .pb(px(2.))
             .flex()
             .items_center()
-            .child(self.icon("chevron-left", 16., 16., self.color("textLink.foreground")).ml(px(-4.)))
+            .child(self.icon("chevron-left", 16., 16., brand()).ml(px(-4.)))
             .when(height > 600., |back| back.child(back_label))
             .on_click(cx.listener(|workbench, _: &ClickEvent, window, cx| {
                 workbench.keep_welcome_page(window, cx);
@@ -1124,7 +1146,8 @@ impl Workbench {
     /// `buildStepList` and the Mark Done / Next Section row.
     fn walkthrough_steps(&self, walkthrough: &Walkthrough, context: &crate::contextkey::KeyContext, cx: &mut Context<Self>) -> Div {
         let title_color = self.foreground_or("walkthrough.stepTitle.foreground");
-        let link = self.color("textLink.foreground");
+        // CFactory IDE patch 16: the welcome page scopes link colors to the brand accent.
+        let link = brand();
         let mut list = div().id("welcome-steps").role(Role::List).aria_label(walkthrough.title.clone()).flex().flex_col();
         for step in walkthrough.steps.iter().filter(|step| walkthroughs::when_holds(step.when.as_deref(), context)) {
             let expanded = self.welcome.step.as_deref() == Some(step.id.as_str());
@@ -1219,8 +1242,8 @@ impl Workbench {
                 continue;
             };
             let href_owned = href.to_owned();
-            let hover = self.color("button.hoverBackground");
-            let foreground = self.color("button.foreground");
+            // CFactory IDE patch 16: the welcome page's buttons take the brand accent, white on it.
+            let foreground = rgb(0xffffff);
             container = container.child(
                 div().when(index + 1 < count, |button| button.mb(px(6.))).child(
                     div()
@@ -1233,11 +1256,11 @@ impl Workbench {
                         .px(px(12.))
                         .py(px(6.))
                         .rounded(px(2.))
-                        .bg(self.color("button.background"))
+                        .bg(brand())
                         .text_color(foreground)
                         .border_1()
-                        .border_color(self.color("button.border"))
-                        .hover(move |button| button.bg(hover))
+                        .border_color(brand())
+                        .hover(move |button| button.bg(brand_hover()).border_color(brand_hover()))
                         .line_height(px(18.))
                         .whitespace_nowrap()
                         // gettingStarted.ts gives the step's Button `supportIcons`.

@@ -667,7 +667,9 @@ fn the_activity_bar_items_take_the_keyboard_focus_with_their_hover(cx: &mut Test
     cx.simulate_keystrokes("end home");
     assert_eq!(focused(cx).as_deref(), Some("activity:workbench.view.explorer"));
     cx.simulate_keystrokes("down tab");
-    assert_eq!(focused(cx).as_deref(), Some("global-activity:manage"), "Tab reaches the global bar");
+    let after_tab = focused(cx);
+    // CFactory IDE patch 05 removed the global-activity bar: Tab leaves the activity bar for the next tab stop.
+    assert!(after_tab.as_deref().is_none_or(|item| !item.starts_with("activity:")), "Tab leaves the activity bar: {after_tab:?}");
     cx.simulate_keystrokes("shift-tab");
     assert_eq!(focused(cx).as_deref(), Some("activity:workbench.view.search"), "Shift+Tab gives the bar its last item back");
     cx.simulate_keystrokes("home");
