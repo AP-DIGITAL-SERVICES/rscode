@@ -293,10 +293,12 @@ impl Associations {
 
 /// getIconClasses.ts `fileIconDirectoryRegex`: the last segment and the one before it, if any.
 fn name_and_parent(path: &str) -> (&str, Option<&str>) {
-    match path.rsplit_once('/') {
-        Some((dir, name)) => (name, dir.rsplit('/').next().filter(|parent| !parent.is_empty())),
-        None => (path, None),
-    }
+    let mut parts = path.rsplit(|c| c == '/' || c == '\\');
+
+    let name = parts.next().unwrap_or(path);
+    let parent = parts.next().filter(|p| !p.is_empty());
+
+    (name, parent)
 }
 
 /// The key's own entry and its `parent/key` entry (handleParentFolder), the latter one class more specific.
