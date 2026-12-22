@@ -18,6 +18,7 @@ use gpui::{
 
 pub(super) mod diff_editor_view;
 pub(super) mod diff_gutter;
+pub(super) mod diff_sash;
 pub(super) mod drag_and_drop;
 pub(super) mod font_info;
 pub(super) mod injected_text_view;

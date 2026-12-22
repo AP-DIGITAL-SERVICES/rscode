@@ -9,6 +9,7 @@ use diff::{LineRange, LinesDiff};
 use gpui::{Context, Div, PathBuilder, Rgba, ScrollEvent, StyledText, Window, canvas, div, fill, point, prelude::*, px, size};
 use serde_json::{Value, json};
 
+use super::diff_sash::{DiffSplit, SashEdge};
 use super::unchanged_regions_view::{PLACEHOLDER_HEIGHT, zero_based};
 use super::{EditorMetrics, LineNumbers, Workbench};
 use crate::workbench::comment_thread_floating::FloatingHost;
@@ -600,17 +601,18 @@ impl Workbench {
         let measure = canvas(move |bounds, _, _| part_width.set(f32::from(bounds.size.width)), |_, _, _, _| {}).absolute().inset_0();
         let mut body = div().flex_1().min_h_0().relative().flex().child(measure);
         let original = input.original_editor.as_ref().or_else(|| self.editors.model(&input.original.scheme, &input.original.path));
+        let gutter_width = self.diff_gutter_width(input);
+        let split = self.diff_split(input);
         if !input.inline_now
             && let Some(original) = input.original_editor.as_ref()
         {
-            let gutter_width = self.diff_gutter_width(input);
-            let pane_width = self.diff_original_pane_width(input);
-            body = body.child(div().w(px(pane_width)).flex_none().relative().flex().flex_col().children(self.code_editor_area(original, window, cx)));
+            // diffEditorWidget.ts: the gutter is taken from the original editor.
+            body = body.child(div().w(px(split.left - gutter_width)).flex_none().relative().flex().flex_col().children(self.code_editor_area(original, window, cx)));
             if gutter_width > 0. {
                 body = body.child(self.diff_gutter(input, modified, cx));
             }
         } else {
-            if self.diff_gutter_width(input) > 0. {
+            if gutter_width > 0. {
                 body = body.child(self.diff_gutter(input, modified, cx));
             }
             if let Some(original) = original
@@ -637,14 +639,20 @@ impl Workbench {
             .children(self.code_editor_area(modified, window, cx))
             .when(!input.inline_now, |pane| pane.when_some(shadow, |pane, shadow| pane.child(div().absolute().top_0().bottom_0().left(px(-6.)).w(px(6.)).child(side_shadow(shadow)))));
         // testResultsOutput.ts `diffEditorOptions`: `renderOverviewRuler: false`.
-        body.child(modified_pane).when(!input.embedded, |body| body.child(self.diff_overview(input, modified, cx).w(px(DIFF_OVERVIEW_WIDTH)).flex_none().h_full()))
+        body.child(modified_pane)
+            .when(!input.embedded, |body| body.child(self.diff_overview(input, modified, cx).w(px(DIFF_OVERVIEW_WIDTH)).flex_none().h_full()))
+            .when(!input.inline_now, |body| {
+                let gutter_sash = (gutter_width > 0.).then(|| self.diff_sash(SashEdge::Gutter, split.left - gutter_width, split.clone(), cx));
+                let drag = self.diff_sash_drag(split.width, cx);
+                body.child(self.diff_sash(SashEdge::Split, split.left, split, cx)).children(gutter_sash).children(drag)
+            })
     }
 
-    /// Side by side, the original pane's width: left of the sash, which splits the width left of the overview ruler
-    /// (diffEditorWidget.ts), less the gutter taken from the original editor.
-    fn diff_original_pane_width(&self, input: &DiffInput) -> f32 {
+    /// Side by side, where the sash splits the width left of the overview ruler (diffEditorWidget.ts `_sashLayout`).
+    fn diff_split(&self, input: &DiffInput) -> DiffSplit {
         let width = self.editors.diff_part_width.get() - if input.embedded { 0. } else { DIFF_OVERVIEW_WIDTH };
-        crate::diff_editor::sash_left(None, width) - self.diff_gutter_width(input)
+        let ratio = self.editors.diff_split_ratio.clone();
+        DiffSplit { left: crate::diff_editor::sash_left(ratio.get(), width), width, ratio }
     }
 
     /// The diff side editor without the focus, for its floating comment widgets: the original side by side
