@@ -80,6 +80,7 @@ pub(super) const CODE_ACTIONS_TRIGGER_ON_FOCUS_CHANGE: EditorOption<bool> = Edit
 pub(super) const COLUMN_SELECTION: EditorOption<bool> = EditorOption { key: "editor.columnSelection", validate: |value| boolean(value, false) };
 pub(super) const CONTEXTMENU: EditorOption<bool> = EditorOption { key: "editor.contextmenu", validate: |value| boolean(value, true) };
 pub(super) const CURSOR_BLINKING: EditorOption<&str> = EditorOption { key: "editor.cursorBlinking", validate: |value| string_set(value, "blink", &["blink", "smooth", "phase", "expand", "solid"]) };
+pub(super) const CURSOR_SMOOTH_CARET_ANIMATION: EditorOption<&str> = EditorOption { key: "editor.cursorSmoothCaretAnimation", validate: |value| string_set(value, "off", &["off", "explicit", "on"]) };
 pub(super) const CURSOR_STYLE: EditorOption<&str> = EditorOption { key: "editor.cursorStyle", validate: |value| string_set(value, "line", CURSOR_STYLES) };
 pub(super) const DEFINITION_LINK_OPENS_IN_PEEK: EditorOption<bool> = EditorOption { key: "editor.definitionLinkOpensInPeek", validate: |value| boolean(value, false) };
 pub(super) const DOUBLE_CLICK_SELECTS_BLOCK: EditorOption<bool> = EditorOption { key: "editor.doubleClickSelectsBlock", validate: |value| boolean(value, true) };
