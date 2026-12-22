@@ -138,6 +138,44 @@ fn a_gallery_install_brings_its_dependencies_and_pack_first(cx: &mut TestAppCont
     assert_eq!(sent_jobs(&fixture.messages), ["a.dep", "a.leaf", "a.member", "a.root"]);
 }
 
+/// Starts `workbench` with version 1.0.0 of the gallery extension `a.yaml` installed; the gallery has 2.0.0.
+fn start_with_an_outdated_extension(fixture: &Fixture, workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext) {
+    let description = json!({ "name": "yaml", "publisher": "a", "version": "1.0.0", "uuid": "uuid-a.yaml" });
+    let installed = exthost::scan::ScannedExtension { id: "a.yaml".into(), location: fixture.dir.clone(), description: description.into() };
+    let user = UserExtensions::new(fixture.dir.join("extensions"), &crate::VERSION);
+    workbench.update(cx, |workbench, cx| {
+        workbench.extensions = vec![installed.clone()];
+        workbench.set_installed_extensions(vec![installed], user, Vec::new(), cx);
+    });
+    cx.run_until_parked();
+}
+
+/// extensionsWorkbenchService.ts `eventuallyCheckForUpdates(true)` then `autoUpdateExtensions`: an outdated extension
+/// updates after startup with no command from the user.
+#[gpui::test]
+fn an_outdated_extension_updates_by_itself_at_startup(cx: &mut TestAppContext) {
+    let (fixture, workbench, cx) = workbench_on_gallery("auto-update-startup", &[("a.yaml", &[], &[])], cx);
+    start_with_an_outdated_extension(&fixture, &workbench, cx);
+    assert_eq!(sent_jobs(&fixture.messages), ["a.yaml"]);
+}
+
+/// extensionsWorkbenchService.ts `UpdatesCheckInterval`: a window left open checks again after 12 hours, and reads
+/// `extensions.autoCheckUpdates` at that time.
+#[gpui::test]
+fn an_outdated_extension_updates_by_itself_at_the_next_interval(cx: &mut TestAppContext) {
+    let (fixture, workbench, cx) = workbench_on_gallery("auto-update-interval", &[("a.yaml", &[], &[])], cx);
+    let auto_check = |on: bool, cx: &mut VisualTestContext| {
+        workbench.update(cx, |workbench, _| workbench.settings.lock().unwrap().update_value("extensions.autoCheckUpdates", Some(&json!(on)), config::service::Target::User, None, &[]).unwrap());
+    };
+    auto_check(false, cx);
+    start_with_an_outdated_extension(&fixture, &workbench, cx);
+    assert_eq!(sent_jobs(&fixture.messages), Vec::<String>::new(), "the startup check is off");
+    auto_check(true, cx);
+    cx.executor().advance_clock(Duration::from_secs(12 * 60 * 60));
+    cx.run_until_parked();
+    assert_eq!(sent_jobs(&fixture.messages), ["a.yaml"]);
+}
+
 /// extensionsActions.ts `InstallAnotherVersionAction`: a pre-release install picks from every compatible version, the
 /// installed one marked current, and the picked version installs.
 #[gpui::test]
