@@ -343,7 +343,8 @@ impl Workbench {
         self.content_hover.reschedule = None;
         self.content_hover.last_move = None;
         let mouse = mouse.map(f32::from);
-        let on_widget = self.content_hover.widget_bounds.get().is_some_and(|bounds| self.content_hover.shown.is_some() && bounds.contains(&mouse));
+        // The measuring canvas fills the padding box; the widget also receives events on its 1px border.
+        let on_widget = self.content_hover.widget_bounds.get().is_some_and(|bounds| self.content_hover.shown.is_some() && bounds.dilate(1.).contains(&mouse));
         if on_widget || self.content_hover.resize.is_some() || self.content_hover_focused(window) {
             return;
         }
