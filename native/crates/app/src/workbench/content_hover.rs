@@ -1074,7 +1074,7 @@ pub(super) fn markdown_link_targets(contents: &[Value]) -> Vec<String> {
     let mut targets = Vec::new();
     for content in contents.iter().filter(|content| !crate::markdown::is_empty(content)) {
         let mut blocks = crate::markdown::parse(&crate::markdown::MarkdownString::from_value(content));
-        targets.extend(super::hover::link_spans(&mut blocks).into_iter().filter_map(|spans| spans[0].link.clone()));
+        targets.extend(super::hover::link_spans(&mut blocks).into_iter().filter_map(|spans| spans[0].link.as_deref().map(str::to_owned)));
     }
     targets
 }
