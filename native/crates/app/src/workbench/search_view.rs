@@ -865,11 +865,10 @@ impl Workbench {
 
     /// The home folder as `~` (labelService `tildify`).
     pub(super) fn tildify(&self, path: &Path) -> String {
-        let text = path.to_string_lossy().into_owned();
-        match std::env::var("HOME") {
-            Ok(home) if !home.is_empty() && text.starts_with(&home) => format!("~{}", &text[home.len()..]),
-            _ => text,
+        if !cfg!(windows) && let Some(tail) = std::env::var_os("HOME").filter(|home| !home.is_empty()).and_then(|home| path.strip_prefix(home).ok()) {
+            return if tail.as_os_str().is_empty() { "~".into() } else { format!("~{}{tail}", std::path::MAIN_SEPARATOR, tail = tail.display()) };
         }
+        path.to_string_lossy().into_owned()
     }
 
     pub(super) fn collapse_results(&self) -> String {
