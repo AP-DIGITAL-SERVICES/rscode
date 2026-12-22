@@ -619,7 +619,7 @@ impl Workbench {
         let sticky = self.tree_sticky_rows(ListId::Search, &depths);
         let sticky_rows = rows.clone();
         let horizontal = self.horizontal_scrolling(ListId::Search);
-        let widest = self.widest_search_row(&rows);
+        let widest = horizontal.then(|| self.widest_search_row(&rows));
         let list = uniform_list(
             "search-results-list",
             count,
@@ -629,7 +629,7 @@ impl Workbench {
             }),
         )
         .track_scroll(&self.search.scroll)
-        .when(horizontal, |list| list.with_horizontal_sizing_behavior(gpui::ListHorizontalSizingBehavior::Unconstrained).with_width_from_item(Some(widest)))
+        .when_some(widest, |list, widest| list.with_horizontal_sizing_behavior(gpui::ListHorizontalSizingBehavior::Unconstrained).with_width_from_item(Some(widest)))
         .size_full();
         let sticky_elements = sticky.iter().map(|row| self.search_row(&sticky_rows[row.index], row.index, tree_focused, true, cx)).collect();
         let sticky_container = self.tree_sticky_container(ListId::Search, &sticky, sticky_elements, cx);
