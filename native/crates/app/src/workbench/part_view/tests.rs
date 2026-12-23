@@ -249,6 +249,8 @@ fn a_cursor_glides_after_the_moves_its_smooth_caret_animation_names(cx: &mut Tes
     let file = dir.join("a.txt");
     std::fs::write(&file, "text\nmore\n").unwrap();
     workbench.update_in(cx, |workbench, window, cx| workbench.open_file(file, true, window, cx));
+    // "auto" follows the OS, and a machine that reduces motion (GitHub's macOS runners) would glide nothing.
+    workbench.update(cx, |workbench, _| workbench.update_setting("workbench.reduceMotion", serde_json::json!("off")));
     workbench.update(cx, |workbench, _| workbench.update_setting("editor.cursorSmoothCaretAnimation", serde_json::json!("explicit")));
     cx.run_until_parked();
     draw(cx);

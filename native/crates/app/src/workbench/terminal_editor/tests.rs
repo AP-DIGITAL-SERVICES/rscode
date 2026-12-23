@@ -1479,8 +1479,8 @@ fn set_collection(workbench: &gpui::Entity<Workbench>, value: &str, cx: &mut gpu
 /// environmentVariableService.ts `@throttle(1000) _persistCollectionsEventually`: the first change is written at once,
 /// the changes within the next second once at its end, and a change still waiting at quit is written then.
 #[gpui::test]
-fn environment_collections_are_written_at_most_once_a_second(cx: &mut TestAppContext) {
-    let (workbench, cx) = collections_window(cx);
+fn environment_collections_are_written_at_most_once_a_second(app_cx: &mut TestAppContext) {
+    let (workbench, cx) = collections_window(app_cx);
     let storage = workbench.read_with(cx, |workbench, _| workbench.workspace_storage.clone());
     // The collections written since the last call, `None` when none was: each call clears the key, so a second write
     // of the same value is seen too (`Storage::set` skips a value already stored).
@@ -1513,7 +1513,8 @@ fn environment_collections_are_written_at_most_once_a_second(cx: &mut TestAppCon
     cx.executor().advance_clock(std::time::Duration::from_millis(300));
     set_collection(&workbench, "fifth", cx);
     assert_eq!(written(), None, "within a second of the last write");
-    cx.quit();
+    // Quit through the owning context. Its cleanup drops the visual context returned by collections_window.
+    app_cx.quit();
     assert!(has(written(), "fifth"), "the waiting change is written at quit");
 }
 
