@@ -1697,18 +1697,15 @@ impl Workbench {
             editor_action_items = self.editor_title_primary_actions(Some(actions_bar), foreground, &context, window, cx);
             editor_action_items.push(div().w(px(1.)).h(px(16.)).my(px(3.)).mx(px(4.)).bg(disabled).into_any_element());
         }
-        let side_bar_toggle = if self.side_bar_visible() { "layout-sidebar-left" } else { "layout-sidebar-left-off" };
-        let mut layout_actions = vec![
-            ("layout", "Customize Layout...", "workbench.action.customizeLayout"),
-            (side_bar_toggle, "Toggle Primary Side Bar", "workbench.action.toggleSidebarVisibility"),
-            (if self.is_part_visible(layout::Part::Panel) { "layout-panel" } else { "layout-panel-off" }, "Toggle Panel", "workbench.action.togglePanel"),
-            (if self.is_part_visible(layout::Part::AuxiliaryBar) { "layout-sidebar-right" } else { "layout-sidebar-right-off" }, "Toggle Secondary Side Bar", "workbench.action.toggleAuxiliaryBar"),
-        ];
+        // One allocation sized for every entry: the optional always-on-top action, Customize Layout and the three toggles.
+        let mut layout_actions = Vec::with_capacity(5);
         // windowActions.ts `DisableWindowAlwaysOnTopAction` (1.150.0, #349285): the main window shows it, order -1, only
         // while it is on top.
         if host::is_always_on_top(window) {
-            layout_actions.insert(0, ("pinned", "Turn Off Always on Top", "workbench.action.disableWindowAlwaysOnTop"));
+            layout_actions.push(("pinned", "Turn Off Always on Top", "workbench.action.disableWindowAlwaysOnTop"));
         }
+        layout_actions.push(("layout", "Customize Layout...", "workbench.action.customizeLayout"));
+        layout_actions.extend(self.layout_toggles());
         // titlebarPart.ts `createActionToolBar`: the editor, layout and global actions are one toolbar, one tab stop.
         let mut actions = Vec::new();
         let global_context = (!compact).then(|| context.get_or_init(|| self.key_context(window)));
@@ -2575,6 +2572,30 @@ impl Workbench {
         let message = self.chord_status().or_else(|| self.status_message.as_ref().map(|(message, _)| message.clone()))?;
         let (margin, padding) = self.status_item_spacing();
         Some(div().h_full().ml(px(margin)).px(px(padding)).flex().items_center().child(message))
+    }
+
+    /// The title bar's side bar and panel toggles (icon, title, command) in `MenuId.LayoutControlMenu` order: layoutActions.ts
+    /// `ToggleSidebarVisibilityAction`, panelActions.ts `TogglePanelAction` and auxiliaryBarActions.ts
+    /// `ToggleAuxiliaryBarAction`. With `workbench.sideBar.location` right, the primary side bar's toggle is last (order 2)
+    /// with the panel-right icons and the secondary side bar's first (order 0) with the auxiliarybar-left icons.
+    fn layout_toggles(&self) -> [(&'static str, &'static str, &'static str); 3] {
+        let right = self.arrangement().side_bar == layout::Position::Right;
+        let primary = match (right, self.side_bar_visible()) {
+            (false, true) => "layout-sidebar-left",
+            (false, false) => "layout-sidebar-left-off",
+            (true, true) => "layout-sidebar-right",
+            (true, false) => "layout-sidebar-right-off",
+        };
+        let secondary = match (right, self.is_part_visible(layout::Part::AuxiliaryBar)) {
+            (false, true) => "layout-sidebar-right",
+            (false, false) => "layout-sidebar-right-off",
+            (true, true) => "layout-sidebar-left",
+            (true, false) => "layout-sidebar-left-off",
+        };
+        let primary = (primary, "Toggle Primary Side Bar", "workbench.action.toggleSidebarVisibility");
+        let panel = (if self.is_part_visible(layout::Part::Panel) { "layout-panel" } else { "layout-panel-off" }, "Toggle Panel", "workbench.action.togglePanel");
+        let secondary = (secondary, "Toggle Secondary Side Bar", "workbench.action.toggleAuxiliaryBar");
+        if right { [secondary, panel, primary] } else { [primary, panel, secondary] }
     }
 
     /// A codicon centered in a square box, or the product icon theme's glyph for it. Drawn as SVG: Wu's text system

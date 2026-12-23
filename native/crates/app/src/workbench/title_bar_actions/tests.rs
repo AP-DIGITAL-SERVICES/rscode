@@ -536,3 +536,55 @@ fn the_windows_toggle_menu_bar_keeps_folded_help_open_after_redraw(cx: &mut Test
     check_help(cx);
     std::fs::remove_dir_all(user.parent().unwrap()).unwrap();
 }
+
+/// layoutActions.ts `ToggleSidebarVisibilityAction` and auxiliaryBarActions.ts `ToggleAuxiliaryBarAction` in
+/// `MenuId.LayoutControlMenu`: with the primary side bar on the right its toggle is the rightmost layout control (order 2,
+/// the panel-right icons) and the secondary side bar's the leftmost (order 0, the auxiliarybar-left icons) (rscode#1193).
+#[gpui::test]
+fn with_the_side_bar_on_the_right_the_rightmost_layout_toggle_toggles_it(cx: &mut TestAppContext) {
+    const PRIMARY: &str = "workbench.action.toggleSidebarVisibility";
+    const PANEL: &str = "workbench.action.togglePanel";
+    const SECONDARY: &str = "workbench.action.toggleAuxiliaryBar";
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = load_theme(&[themes], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("code-gpui-title-bar-side-bar-right-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("User")).unwrap();
+    let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), None)));
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
+    frameless_on_linux(cx);
+    cx.run_until_parked();
+    let run = |command: &str, cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(command, Vec::new(), window, cx)));
+        cx.run_until_parked();
+    };
+    let visible = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| (workbench.side_bar_visible(), workbench.is_part_visible(crate::workbench::layout::Part::AuxiliaryBar)));
+    let bounds = |command: &'static str, cx: &mut VisualTestContext| cx.debug_bounds(command).unwrap_or_else(|| panic!("the {command} layout control"));
+
+    run("workbench.action.toggleSidebarPosition", cx);
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.setting("workbench.sideBar.location")), json!("right"));
+    let (primary, secondary) = visible(cx);
+    if primary {
+        run(PRIMARY, cx);
+    }
+    if secondary {
+        run(SECONDARY, cx);
+    }
+    assert_eq!(visible(cx), (false, false));
+
+    let toggles = workbench.read_with(cx, |workbench, _| workbench.layout_toggles().map(|(icon, _, command)| (icon, command)));
+    assert_eq!((toggles[0], toggles[2]), (("layout-sidebar-left-off", SECONDARY), ("layout-sidebar-right-off", PRIMARY)));
+    let (secondary, panel, primary) = (bounds(SECONDARY, cx), bounds(PANEL, cx), bounds(PRIMARY, cx));
+    assert!(secondary.origin.x < panel.origin.x && panel.origin.x < primary.origin.x, "secondary {secondary:?}, panel {panel:?}, primary {primary:?}");
+
+    // The issue's steps: the rightmost toggle opens the primary side bar, the leftmost the secondary one.
+    cx.simulate_click(primary.center(), Modifiers::default());
+    assert_eq!(visible(cx), (true, false));
+    let leftmost = bounds(SECONDARY, cx);
+    cx.simulate_click(leftmost.center(), Modifiers::default());
+    assert_eq!(visible(cx), (true, true));
+    let toggles = workbench.read_with(cx, |workbench, _| workbench.layout_toggles().map(|(icon, _, _)| icon));
+    assert_eq!((toggles[0], toggles[2]), ("layout-sidebar-left", "layout-sidebar-right"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
