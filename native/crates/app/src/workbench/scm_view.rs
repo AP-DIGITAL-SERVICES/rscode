@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use super::Workbench;
 use super::hover::{HoverContent, HoverOptions};
-use super::input_box_view::{InputId, InputLook, InputView, WordWrap};
+use super::input_box_view::{InputId, InputLook, InputView, WordWrap, input_preview_wheel};
 use super::scm_tree::TreeRow;
 use super::view_panes::{PaneContainer, SCM_CHANGES_VIEW, ViewPane};
 use crate::commands::Outcome;
@@ -163,6 +163,8 @@ pub struct ScmView {
     pub list_focus: FocusHandle,
     /// The input box models of the source controls (`inputBoxDocumentUri`), by provider handle.
     input_models: HashMap<u64, (String, std::path::PathBuf)>,
+    /// The scroll tops of the inputs drawn as previews, by provider handle.
+    preview_scroll_tops: std::cell::RefCell<HashMap<u64, Rc<std::cell::Cell<f32>>>>,
     /// Collapsed groups, by provider and group handle.
     collapsed: HashSet<(u64, u64)>,
     /// The selected row: provider, group, resource handle (`None` for the group row).
@@ -210,6 +212,7 @@ impl ScmView {
             input_focus: cx.focus_handle().tab_stop(true),
             list_focus: cx.focus_handle().tab_stop(true),
             input_models: HashMap::new(),
+            preview_scroll_tops: Default::default(),
             collapsed: HashSet::new(),
             selected: None,
             shown_input: None,
@@ -324,6 +327,7 @@ impl Workbench {
         if method == "$unregisterSourceControl"
             && let Some(handle) = handle
         {
+            self.scm.preview_scroll_tops.borrow_mut().remove(&handle);
             self.remove_scm_repository_view(handle, cx);
         }
         self.load_scm_input();
@@ -474,6 +478,7 @@ impl Workbench {
         self.scm.focused = None;
         self.scm.active = None;
         self.scm.shown_input = None;
+        self.scm.preview_scroll_tops.borrow_mut().clear();
         self.scm.selected = None;
         self.scm.collapsed.clear();
         self.scm.collapsed_folders.clear();
@@ -1331,7 +1336,7 @@ impl Workbench {
         let look = InputLook { password: false, placeholder: Some(placeholder), focused };
         let input = match editing {
             true => self.input_text(InputId::ScmInput, look, cx).into_any_element(),
-            // shortcut: another repository's input is a preview until clicked; it clips overflow without scrolling.
+            // Another repository's input is a preview until clicked; it scrolls by itself as its editor does.
             false => {
                 let line_height = px(frame.input_line_height);
                 let line = |text: String| div().h(line_height).flex().items_center().whitespace_nowrap().child(text);
@@ -1339,7 +1344,18 @@ impl Workbench {
                     true => vec![line(look.placeholder.unwrap_or_default()).text_color(self.color("input.placeholderForeground"))],
                     false => self.input_rows(InputId::ScmInput, frame.input_word_wrap, &provider.input.value, window).into_iter().map(|text| line(text.to_string())).collect(),
                 };
-                div().size_full().overflow_hidden().pt(px(2.)).flex().flex_col().children(lines).into_any_element()
+                let max_scroll_top = (lines.len() as f32 * frame.input_line_height + 4. - content_height).max(0.);
+                let scroll_top = self.scm.preview_scroll_tops.borrow_mut().entry(provider.handle).or_default().clone();
+                scroll_top.set(scroll_top.get().min(max_scroll_top));
+                let handle = provider.handle;
+                let rows = div().debug_selector(move || format!("scm-input-preview-{handle}")).absolute().top(px(2. - scroll_top.get())).left_0().flex().flex_col().children(lines);
+                div()
+                    .relative()
+                    .size_full()
+                    .overflow_hidden()
+                    .child(rows)
+                    .when(max_scroll_top > 0., |preview| preview.child(input_preview_wheel(scroll_top, max_scroll_top)))
+                    .into_any_element()
             }
         };
         // modernUI roundedCorners.css: 4px when the SCM view sits in the panel.
