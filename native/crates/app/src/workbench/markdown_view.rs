@@ -375,7 +375,7 @@ impl Workbench {
     }
 
     /// `openerService.open` of a rendered link: `command:` runs the command with the JSON arguments of its query,
-    /// `file:` opens the file, anything else goes to the system.
+    /// `file:` opens the file at the position of its fragment, anything else goes to the system.
     pub(super) fn open_markdown_link(&mut self, target: &str, window: &mut gpui::Window, cx: &mut Context<Self>) {
         self.open_markdown_link_with(target, false, window, cx);
     }
@@ -402,10 +402,20 @@ impl Workbench {
             drop(self.open_link(Target::Text(target.to_owned()), options, window, cx));
             return;
         }
+        // `Uri::parse` gives a target without a scheme (`#heading`) the `file` one.
         if target.starts_with("file:")
-            && let Some(path) = crate::editor_history::file_path(target)
+            && let Ok(uri) = config::uri::Uri::parse(target)
         {
-            self.open_file(path, true, window, cx);
+            let (selection, uri) = super::opener::extract_selection(uri);
+            let path = std::path::PathBuf::from(uri.fs_path());
+            self.open_file(path.clone(), true, window, cx);
+            // The open file can have another casing. A search or custom editor has no lines to select.
+            let shown = self.editors.active().map(|editor| editor.document()).filter(|document| document.is_on_disk("file", &path)).map(|document| document.path.clone());
+            if let (Some(selection), Some(shown)) = (selection, shown) {
+                let number = |key: &str| selection[key].as_u64().unwrap_or(1) as usize;
+                let range = crate::anything_quick_access::TextRange { start_line_number: number("startLineNumber"), start_column: number("startColumn"), end_line_number: number("endLineNumber"), end_column: number("endColumn") };
+                self.select_range(&shown, range, cx);
+            }
             return;
         }
         cx.open_url(target);
