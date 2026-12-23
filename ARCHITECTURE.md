@@ -22,7 +22,7 @@ One app process owns every window. `app/src/main.rs::main` is the entry point of
 
 Each window has its own child processes:
 
-- The extension host: one Bun process per window (Node with `--node`). A thread named `exthost-session` owns the connection (`app/src/extension_host_start.rs::run_extension_host`). See "Extension host bridge".
+- The extension host: one Bun process per window (Node with `--node`, the Rust host `rscode-exthost` with `--ext-host-runtime rust`). A thread named `exthost-session` owns the connection (`app/src/extension_host_start.rs::run_extension_host`). See "Extension host bridge".
 - Terminals: one shell per terminal behind a pty (`app/src/terminal/pty.rs::Pty`, ConPTY in `app/src/terminal/pty/conpty.rs`). Three threads per terminal read output, write input and wait for exit.
 - Search: one ripgrep process per search (`search/src/ripgrep.rs::run`).
 - Webviews: a native web view inside the app window. The OS web engine runs its own content processes.
@@ -35,12 +35,19 @@ Extensions start more processes (git, language servers). Those are children of t
 
 ### Crates
 
-`native/` is one Cargo workspace (`native/Cargo.toml`) with the crates of `native/crates`. The dependencies point one way: `app` uses all, `exthost` uses `config`, `files`, `search` and `storage`, `search` uses `files`, `files` uses `config`.
+`native/` is one Cargo workspace (`native/Cargo.toml`) with the crates of `native/crates`. The dependencies point one way: `app` uses all, `exthost` uses `config`, `files`, `search` and `storage`, `search` uses `files`, `files` uses `config`, `exthost_rt` uses `exthost`, `exthost_qjs` and `exthost_napi`, and `exthost_native`, `exthost_wasm` and `rscode_sdk` use `vscode_wit`.
 
 | Crate | Owns | Upstream |
 |---|---|---|
 | `app` | The binary: the workbench, the editor, the terminal, the webviews, the platform glue. | `src/vs/workbench`, `src/vs/editor`, `src/vs/code`, parts of `src/vs/platform` |
 | `exthost` | The parent side of the extension host: process start, framing, RPC, the session, the MainThread calls that need no window, extension scan, install and the extension stores, HTTP requests. | `src/vs/workbench/services/extensions`, `src/vs/workbench/api/browser`, `src/vs/platform/extensionManagement` |
+| `exthost_rt` | The Rust extension-host process (`rscode-exthost`): the RPC session against the parent, activation through the `GuestRuntime` seam, cancellation, process supervision. | `src/vs/workbench/api/node/extensionHostProcess.ts` |
+| `exthost_qjs` | The QuickJS guest runtime: the llrt engine with the rquickjs fallback, the module loader, the Node builtins, the `vscode` facade the guest activates against. | the guest half of `src/vs/workbench/api/node` and `src/vs/workbench/api/common/extHost*.ts` |
+| `exthost_napi` | The N-API v1 shim: the `napi_*` symbol surface over engine value handles, the `SUPPORTED`/`DEFERRED` table, `.node` addon loading, async work and threadsafe functions. | none, it takes the place of Node's N-API |
+| `exthost_native` | The native guest runtime: a trust-gated `cdylib` loader over the C-ABI vtable generated from `vscode.wit`. | none |
+| `exthost_wasm` | The WASM guest runtime: a wasmtime component-model embedder with the manifest-driven capability gate over `vscode.wit` imports. | none |
+| `vscode_wit` | The versioned WIT contract between the extension host and Rust-native extensions. | none |
+| `rscode_sdk` | The SDK for Rust-native extensions: WIT bindings and the `vscode` API client, building to `wasm32-wasip2` and native from one source. | none |
 | `config` | Settings: the registry, the layers and their merge, JSON with comments, JSON edits, variables, workspaces, URIs. | `src/vs/platform/configuration`, `src/vs/base/common/json.ts`, `src/vs/base/common/uri.ts` |
 | `files` | The file service over providers, the disk, text encodings, globs, the file watcher, file operations with undo. | `src/vs/platform/files`, `src/vs/base/common/glob.ts` |
 | `search` | File and text search over ripgrep, and the query builder. | `src/vs/workbench/services/search` |
@@ -122,6 +129,8 @@ GPUI gives entities (state the app context owns), a `render` function per view t
 ## Extension host bridge
 
 The host is upstream's extension host code, bundled by `port/tools/build/build-exthost` into `out-exthost/` from the checkout with `port/patches` applied. The port does not edit upstream: a needed change is a patch file there.
+
+An alternative host is the Rust `rscode-exthost` binary (the `exthost_rt` crate), selected by `--ext-host-runtime rust`, `RSCODE_EXTHOST_RUNTIME=rust` or the `rscode.extensionHost.runtime` setting (flag > environment > setting, default Bun — `exthost/src/lib.rs::Runtime`). It speaks the same wire protocol to the parent and runs extensions on a QuickJS engine (`exthost_qjs`, on llrt) behind a `vscode` facade and a Node-compatible builtin tier; `docs/extension-host.md` has the detail, `port/results/exthost/` the compatibility evidence.
 
 - Connection. `exthost/src/lib.rs::ExtensionHost` starts the process and listens on a Unix socket (a named pipe on Windows, `exthost/src/pipe.rs`). Frames are upstream's `PersistentProtocol` (`exthost/src/frame.rs`). Messages are upstream's `rpcProtocol.ts` (`exthost/src/rpc.rs`). Proxy ids come from `exthost/src/proxy_ids.rs`, which `port/tools/generate/gen-proxy-ids.ts` generates from the upstream protocol file.
 - Session. `exthost/src/session.rs::Session` runs on the `exthost-session` thread. It answers the MainThread calls that need no window by itself: files, configuration, storage, secrets, workspace search.

@@ -1,0 +1,18 @@
+#!/usr/bin/env perl
+# GNU timeout(1) core shim for port tools on machines without coreutils: `timeout <seconds> <cmd...>`
+# sends SIGTERM at the deadline (SIGKILL 2 s later) and exits 124 when it had to; otherwise the
+# command's own exit status, or 128+signal when the command died of one itself.
+use strict;
+use warnings;
+my $secs = shift @ARGV or die "usage: timeout <seconds> <cmd...>\n";
+die "usage: timeout <seconds> <cmd...>\n" unless @ARGV;
+my $timed_out = 0;
+my $pid = fork // die "fork: $!";
+if ($pid == 0) { exec @ARGV or die "exec: $!" }
+local $SIG{ALRM} = sub { $timed_out = 1; kill 'TERM', $pid; sleep 2; kill 'KILL', $pid; };
+alarm $secs;
+waitpid $pid, 0;
+alarm 0;
+my $status = $?;
+exit 124 if $timed_out;
+exit($status & 127 ? 128 + ($status & 127) : $status >> 8);

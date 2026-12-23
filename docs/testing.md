@@ -73,7 +73,7 @@ A test with `#[ignore = "test.skip upstream"]` mirrors a test that upstream skip
 - `port/tools/ui/pixel-check` captures the reference window and the port's window in the same state and diffs them with the `pixeldiff` crate. Differences that stay are listed with their cause in `port/results`.
 - `port/tools/ui/ui-pair` drives both apps through one step file and saves both screenshots, for states a still frame cannot reach: a drag, an inline editor, a dialog.
 - `port/tools/reference/ref-dom`, `port/tools/reference/ref-hover` and `port/tools/reference/ref-contextmenu` read boxes and computed styles from the reference. Use them to get a size before you write it.
-- `port/tools/extensions/api-tests` writes its result to `port/results/extensions/api-tests.md`.
+- `port/tools/extensions/api-tests` writes its result to `port/results/extensions/api-tests.md`; `port/tools/extensions/api-tests --ext-host-runtime rust` runs the same suites against the Rust host and writes `port/results/extensions/api-tests-rust.md`.
 
 ## Before a report or a commit
 

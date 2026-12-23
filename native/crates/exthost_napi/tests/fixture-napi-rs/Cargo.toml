@@ -1,0 +1,21 @@
+# A real napi-rs 3.x addon built at test time by tests/fixture_napi_rs.rs (rust-exthost task 26,
+# SC-010). It must stay a true napi-rs artifact: the `napi`/`napi-derive` dependencies, the
+# `cdylib` crate type and the default `dyn-symbols` loading are what exercise the production
+# dlopen path — a hand-written FFI stand-in would not.
+
+[package]
+name = "napi_rs_fixture"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Detached from the enclosing native workspace: the fixture builds with its own lockfile in its
+# own target directory so the outer test build never locks against it.
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+napi = { version = "=3.17.0", features = ["napi4", "async"] }
+napi-derive = "=3.8.0"

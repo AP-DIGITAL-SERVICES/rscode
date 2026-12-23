@@ -29,7 +29,7 @@ fn main() -> anyhow::Result<()> {
     while let Some(flag) = args.next() {
         let mut value = || args.next().ok_or_else(|| anyhow::anyhow!("{flag} needs a value"));
         match flag.as_str() {
-            "--runtime" => runtime = if value()? == "node" { Runtime::Node } else { Runtime::Bun },
+            "--runtime" => runtime = Runtime::from_name(&value()?).ok_or_else(|| anyhow::anyhow!("--runtime expects bun, node or rust"))?,
             "--entry" => entry = value()?.into(),
             "--extensions" => extensions_dir = value()?.into(),
             "--workspace" => workspace = Some(Workspace::open(value()?.into())),
@@ -44,7 +44,8 @@ fn main() -> anyhow::Result<()> {
 
     let extensions = scan_builtin_extensions(&extensions_dir)?;
     let paths = SessionPaths { app_root: extensions_dir.parent().unwrap(), user_data: &user_data, workspace: workspace.as_ref() };
-    let init = init_data(&paths, &extensions, "1.147.0");
+    // The app's own version: the Rust host's session gate (HOST_VERSION) refuses a mismatch with exit 81.
+    let init = init_data(&paths, &extensions, "1.151.0");
 
     let started = Instant::now();
     let inbox = Inbox::default();
