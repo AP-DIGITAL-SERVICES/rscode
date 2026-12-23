@@ -40,6 +40,7 @@ Extensions start more processes (git, language servers). Those are children of t
 | Crate | Owns | Upstream |
 |---|---|---|
 | `app` | The binary: the workbench, the editor, the terminal, the webviews, the platform glue. | `src/vs/workbench`, `src/vs/editor`, `src/vs/code`, parts of `src/vs/platform` |
+| `app_cef` | The CEF browser view for the integrated browser tabs on macOS: CEF initialization, the message pump and a `BrowserView` placed as a child `NSView` of a GPUI window. Other platforms keep the webview stack. | `src/vs/workbench/contrib/webview/browser` (the browser surface only) |
 | `exthost` | The parent side of the extension host: process start, framing, RPC, the session, the MainThread calls that need no window, extension scan, install and the extension stores, HTTP requests. | `src/vs/workbench/services/extensions`, `src/vs/workbench/api/browser`, `src/vs/platform/extensionManagement` |
 | `exthost_rt` | The Rust extension-host process (`rscode-exthost`): the RPC session against the parent, activation through the `GuestRuntime` seam, cancellation, process supervision. | `src/vs/workbench/api/node/extensionHostProcess.ts` |
 | `exthost_qjs` | The QuickJS guest runtime: the llrt engine with the rquickjs fallback, the module loader, the Node builtins, the `vscode` facade the guest activates against. | the guest half of `src/vs/workbench/api/node` and `src/vs/workbench/api/common/extHost*.ts` |

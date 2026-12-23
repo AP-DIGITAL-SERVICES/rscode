@@ -182,26 +182,55 @@
     // ExtensionContext: the object passed to an extension's activate(context)
     // ---------------------------------------------------------------------------------------------
 
+    // The context's storage/log URIs, as upstream's `ExtensionContext` builds them:
+    // `globalStorageUri = Uri.joinPath(globalStorageHome, id)`,
+    // `storageUri = Uri.joinPath(workspaceStorageHome, workspaceId, id)` (undefined without a
+    // workspace), `logUri = Uri.joinPath(logsLocation, id)`. The anchor reads
+    // `context.globalStorageUri.fsPath` for its server's working directory; `undefined` made the
+    // spawn throw `cannot read property 'fsPath' of undefined`.
+    function storageUris(id) {
+        const Uri = globalThis.__rscodeUri;
+        if (!Uri) return { globalStorageUri: undefined, storageUri: undefined, logUri: undefined };
+        const session = globalThis.__rscodeState && globalThis.__rscodeState.session;
+        const environment = (session && session.environment) || {};
+        const lower = String(id).toLowerCase();
+        const join = (base, ...segments) => (base ? Uri.joinPath(Uri.from(base), ...segments) : undefined);
+        const workspace = globalThis.__rscodeState && globalThis.__rscodeState.workspace;
+        return {
+            globalStorageUri: join(environment.globalStorageHome, lower),
+            storageUri: workspace && workspace.id ? join(environment.workspaceStorageHome, String(workspace.id), lower) : undefined,
+            logUri: join(environment.logsLocation, lower),
+        };
+    }
+
     // Disposable stack for this activation. Deactivation iterates in reverse and nulls the list.
     function makeContext(id, dir, packageJSON) {
         const subscriptions = [];
+        // A real `vscode.Uri` (facade `__rscodeUri`) when the facade is loaded — the extension reads
+        // `context.extensionUri.fsPath`; the plain-object fallback keeps a context-shaped value if the
+        // facade is not up yet, as the port's own Uri mirror would.
+        const extensionUri = globalThis.__rscodeUri
+            ? globalThis.__rscodeUri.file(dir)
+            : { scheme: 'file', authority: '', path: dir, query: '', fragment: '' };
         return {
             subscriptions: subscriptions,
             extension: {
                 id: id,
-                extensionUri: { scheme: 'file', authority: '', path: dir, query: '', fragment: '' },
+                extensionUri: extensionUri,
                 extensionPath: dir,
                 packageJSON: packageJSON || {},
                 isActive: true,
             },
-            extensionUri: { scheme: 'file', authority: '', path: dir, query: '', fragment: '' },
+            extensionUri: extensionUri,
+            // Upstream's deprecated-but-present `ExtensionContext.extensionPath`
+            // (`extHostExtensionService.ts` `get extensionPath() { return extensionDescription.extensionLocation.fsPath; }`):
+            // the anchor reads `context.extensionPath` to join its bundled `bin/cfactory` CLI.
+            extensionPath: dir,
             asAbsolutePath: function (relativePath) {
                 if (!relativePath) return dir;
                 return (dir.replace(/\/$/, '') + '/' + String(relativePath).replace(/^\//, '')).replace(/\\/g, '/');
             },
-            storageUri: undefined,
-            globalStorageUri: undefined,
-            logUri: undefined,
+            ...storageUris(id),
             workspaceState: {
                 get: function () { return undefined; },
                 update: function () { return Promise.resolve(); },

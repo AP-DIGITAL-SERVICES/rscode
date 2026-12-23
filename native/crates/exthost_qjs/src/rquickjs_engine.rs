@@ -178,17 +178,34 @@ impl RquickjsEngine {
         &mut self,
         id: &str,
         main: &Path,
+        _location: &Path,
         enabled_api_proposals: &[String],
     ) -> anyhow::Result<()> {
         let path = main
             .canonicalize()
             .with_context(|| format!("extension entry {} does not exist", main.display()))?;
         let source = format!(
-            "globalThis.__rscodeCurrentExtension = {{ id: {}, enabledApiProposals: {} }}; globalThis.__guest_activate({}, {})",
+            "globalThis.__rscodeCurrentExtension = {{ id: {}, enabledApiProposals: {} }}; try {{ globalThis.__guest_activate({}, {}) }} finally {{ globalThis.__rscodeLastExtension = globalThis.__rscodeCurrentExtension; globalThis.__rscodeCurrentExtension = undefined; }}",
             serde_json::to_string(id)?,
             serde_json::to_string(enabled_api_proposals)?,
             serde_json::to_string(id)?,
             serde_json::to_string(&path.to_string_lossy().as_ref())?
+        );
+        self.eval(&source)
+    }
+
+    /// Stamps the runner's fallback slot to the extension under development: upstream's per-extension API
+    /// factories mean the test runner's `vscode` calls carry the test extension's own allowlist, while this
+    /// shared-context facade's current-activation slot is cleared after each activation.
+    pub fn stamp_current_extension_for_tests(
+        &mut self,
+        id: &str,
+        enabled_api_proposals: &[String],
+    ) -> anyhow::Result<()> {
+        let source = format!(
+            "globalThis.__rscodeTestExtension = {{ id: {}, enabledApiProposals: {} }};",
+            serde_json::to_string(id)?,
+            serde_json::to_string(enabled_api_proposals)?,
         );
         self.eval(&source)
     }
@@ -410,7 +427,7 @@ mod tests {
         )
         .unwrap();
         engine
-            .activate_module("acme.require", &dir.join("entry.js"), &[])
+            .activate_module("acme.require", &dir.join("entry.js"), &dir.join("entry.js").parent().unwrap(), &[])
             .unwrap();
         engine
             .eval("if (globalThis.__loads !== 1) throw new Error('the dep loaded twice');")
@@ -431,7 +448,7 @@ mod tests {
         )
         .unwrap();
         engine
-            .activate_module("acme.vscode", &dir.join("entry.js"), &[])
+            .activate_module("acme.vscode", &dir.join("entry.js"), &dir.join("entry.js").parent().unwrap(), &[])
             .unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
     }

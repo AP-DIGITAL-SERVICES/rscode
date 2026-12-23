@@ -281,7 +281,7 @@ exports.activate = function () {};
         .unwrap();
 
         engine
-            .activate_module("acme.spawner", &dir.join("entry.js"), &[])
+            .activate_module("acme.spawner", &dir.join("entry.js"), &dir.join("entry.js").parent().unwrap(), &[])
             .unwrap();
 
         // The child is registered synchronously at spawn, attributed to the activating extension.

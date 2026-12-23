@@ -8,9 +8,9 @@ How a build becomes the app a user downloads, and how an installed app replaces 
 |---|---|
 | `port/tools/package/app-files.ts` | The app folder, the same on every OS: `buildProduct`, `copyAppFiles`, `rebuildNativeModule`, `displayVersion`, `writeFeedEntries`. |
 | `port/tools/package/shipped-files.ts` | Which built-in extensions and packages ship. `port/tools/privacy/telemetry-source-check` reads the same list, so the check covers what ships. |
-| `port/tools/macos/package-app` | macOS: the bundle around the app folder, Info.plist, the icon, signing, notarization, the update zip, the feed entries. |
-| `port/tools/linux/package-linux` | Linux: the archive folder, the `.tar.gz`, the AppImage and its `.zsync` (`port/tools/linux/appimage`), the `.deb` (`port/tools/linux/deb`), the `.rpm` (`port/tools/linux/rpm`), the feed entries. |
-| `app/src/update.rs` | The update service: states, schedule, the feed check, the download. |
+| `port/tools/macos/package-app` | macOS: the bundle around the app folder, Info.plist, the icon, signing, notarization, the update zip, the update manifest. |
+| `port/tools/linux/package-linux` | Linux: the archive folder, the `.tar.gz`, the AppImage and its `.zsync` (`port/tools/linux/appimage`), the `.deb` (`port/tools/linux/deb`), the `.rpm` (`port/tools/linux/rpm`), the update manifest. |
+| `app/src/update.rs` | The update service: states, schedule, the manifest check, the download. |
 | `app/src/update/install.rs` | What Squirrel.Mac does upstream: the writable check, verification, the helper that swaps the bundle. |
 | `app/src/update/unattended_restart.rs` | The scheduler that restarts to apply an update while the screen is locked (`unattendedRestartScheduler.ts`). |
 | `app/src/workbench/update.rs`, `app/src/workbench/update_title_bar.rs`, `app/src/workbench/release_notes.rs` | The commands, menu items, title bar entry and release notes over the service. |
@@ -50,7 +50,7 @@ All of it is in `port/tools/macos/package-app`, in this order. The order is the 
 2. Sign `bun` with the entitlements `allow-jit`, `allow-unsigned-executable-memory` and `disable-library-validation`: JavaScriptCore needs the first two, and bun loads native modules signed by others.
 3. Sign the bundle, with the same entitlements.
 4. With `NOTARIZE=1`: zip, `notarytool submit --wait`, `stapler staple`.
-5. `codesign --verify --deep --strict`. Only when it passes: make the update zip and write the feed entries. The zip is made with `ditto --norsrc --noextattr`: without them it holds `._` files, other unzippers write them into the bundle, and the seal breaks ("RSCode is damaged"). The script fails when the zip holds one.
+5. `codesign --verify --deep --strict`. Only when it passes: make the update zip and write the update manifest. The zip is made with `ditto --norsrc --noextattr`: without them it holds `._` files, other unzippers write them into the bundle, and the seal breaks ("CFly Factory is damaged"). The script fails when the zip holds one.
 6. `spctl -a`, as the exit code. Where Gatekeeper assessments are disabled it accepts any bundle, so the script reports "not assessed" and exits 3 instead of a pass.
 
 What it needs, by name. No private key and no password is in the repository; `port/notes.md`, "Signing", names the identity and its Team ID:
@@ -95,8 +95,8 @@ The service is `Disabled` unless the app runs from a package and its `product.js
 
 What must pass before the installed app is replaced, in order:
 
-1. The bundle and its parent folder are writable and the app is not translocated (`app/src/update/install.rs::check_writable`), before the feed is read.
-2. The feed entry is newer than the running build and has a SHA-256 hash, and its URL is https, or http on a loopback host (`app/src/update.rs::parse_feed`).
+1. The bundle and its parent folder are writable and the app is not translocated (`app/src/update/install.rs::check_writable`), before the manifest is read.
+2. The manifest's build is newer than the running build and its artifact has a SHA-256 hash, and its URL is https, or http on a loopback host (`app/src/update.rs::parse_feed`).
 3. The downloaded zip has that hash, and holds exactly one `.app` (`app/src/update/install.rs::verify_download`).
 4. The bundle's signature is valid and satisfies the installed bundle's designated requirement, with the same identifier and Team ID (`verify_signature`).
 5. After the app quit, the helper checks 4 again on the staged bundle, then swaps (`app/src/update/install.rs::apply_update`).
@@ -111,7 +111,7 @@ The helper is the app's own executable: `app/src/main.rs` hands `app/src/update/
 
 **Trap:** the staging folder is removed at startup and when a check or a download fails. A `Ready` update that was not installed on quit is downloaded again.
 
-**Trap:** the feed's platform is `exthost/src/stores/mod.rs::CURRENT_TARGET_PLATFORM`, fixed at compile time: an x64 build under Rosetta stays on the x64 feed. Linux and Windows have no apply path. A found update waits in `AvailableForDownload`, and Download opens `downloadUrl` (the latest release's page) in the browser, else the archive's link (`updateService.linux.ts`). `spawn_helper` on Windows only fails. No feed names the AppImage, the `.deb` or the `.rpm`.
+**Trap:** the manifest's platform is `exthost/src/stores/mod.rs::CURRENT_TARGET_PLATFORM`, fixed at compile time: an x64 build under Rosetta stays on the x64 artifact. Linux and Windows have no apply path. A found update waits in `AvailableForDownload`, and Download opens `downloadUrl` (the latest release's page) in the browser, else the archive's link (`updateService.linux.ts`). `spawn_helper` on Windows only fails. No manifest names the AppImage, the `.deb` or the `.rpm`.
 
 ## Flatpak and Snap previews
 
@@ -129,8 +129,8 @@ For store distribution, register the Snap name and obtain classic approval befor
 A release is made by hand; `port/notes.md` has the steps ("Update feed", "Publishing a release"). What must be true:
 
 - `release` in `port/product.json` is bumped, and `port/tools/build/build-exthost` ran after that.
-- One run of `port/tools/macos/package-app` per arch, with `IDENTITY` and `NOTARIZE=1`, on a machine with a GUI session. `PRERELEASE=1` makes an Insiders build; `TAG` must be the tag the files are uploaded to, because the feed entry's URL names it.
-- A stable release writes both feed entries, a pre-release only the pre-release one (`port/tools/package/app-files.ts::writeFeedEntries`). Both channels read fixed URLs, so an entry uploaded to the wrong release is an update nobody sees.
+- One run of `port/tools/macos/package-app` per arch, with `IDENTITY` and `NOTARIZE=1`, on a machine with a GUI session. `PRERELEASE=1` makes an Insiders build.
+- `port/tools/package/app-files.ts::writeFeedEntries` writes the Factory update manifest next to the archive, under the channel the build's quality selects (`stable` or `dev`), one `update-manifest.json` with every platform's artifact. A stable release writes the `stable` channel, an Insiders one the `dev` channel; the app reads `{updateUrl}/{channel}/update-manifest.json` (`app/src/update.rs::feed_url`). Both channels read fixed URLs, so a manifest uploaded to the wrong channel is an update nobody sees.
 - The release notes carry the `port/tools/perf/bench` table of this build against VS Code and Zed (AGENTS.md, "Benchmarks by release"); the README links to the latest release's notes for them.
 - `.github/workflows/linux.yml` builds the Linux packages (`.tar.gz`, AppImage, `.AppImage.zsync`, `.deb`, `.rpm`, `.flatpak`, `.snap`) as artifacts. The `appimage-x64` and `appimage-arm64` jobs use Ubuntu 22.04 and `LINUX_FORMAT=appimage` for the bundled build. The `linux-x64` and `linux-arm64` jobs keep Ubuntu 24.04 for the other formats. Local builds without `LINUX_FORMAT` still use system libraries. Upload each AppImage and its matching `.zsync` to the same GitHub release without renaming either file. Publishing a release starts `.github/workflows/update-flake.yml` and `.github/workflows/update-issue-release-options.yml`, which commit to the default branch.
 

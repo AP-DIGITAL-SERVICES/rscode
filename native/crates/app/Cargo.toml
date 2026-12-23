@@ -50,6 +50,7 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 url = "2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+app_cef = { path = "../app_cef" }
 block2 = "0.6"
 core-foundation = "0.10"
 objc2 = { version = "0.6", features = ["exception"] }

@@ -59,6 +59,11 @@ impl Entry {
             id: self.id.lower.clone(),
             name: self.id.value.clone(),
             main: self.main.clone(),
+            location: PathBuf::from(
+                self.description["extensionLocation"]["path"]
+                    .as_str()
+                    .unwrap_or_default(),
+            ),
             enabled_api_proposals: self.description["enabledApiProposals"]
                 .as_array()
                 .into_iter()

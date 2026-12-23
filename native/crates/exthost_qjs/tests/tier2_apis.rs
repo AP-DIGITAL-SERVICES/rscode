@@ -25,7 +25,7 @@ fn fixture_proposals(test: &str, source: &str, proposals: &[&str]) -> (std::path
     let mut engine = Engine::new("0.0.0-test");
     let proposals: Vec<String> = proposals.iter().map(|proposal| proposal.to_string()).collect();
     engine
-        .activate_module("acme.tier2", &dir.join("entry.js"), &proposals)
+        .activate_module("acme.tier2", &dir.join("entry.js"), &dir.join("entry.js").parent().unwrap(), &proposals)
         .unwrap();
     (dir, engine)
 }
@@ -691,7 +691,7 @@ fn browser_api_requires_the_browser_proposal() {
     )
     .unwrap();
     let mut engine = Engine::new("0.0.0-test");
-    let error = engine.activate_module("acme.tier2", &dir.join("entry.js"), &[]).unwrap_err();
+    let error = engine.activate_module("acme.tier2", &dir.join("entry.js"), &dir.join("entry.js").parent().unwrap(), &[]).unwrap_err();
     let message = format!("{error:#}");
     assert!(
         message.contains("Extension 'acme.tier2' CANNOT use API proposal: browser."),

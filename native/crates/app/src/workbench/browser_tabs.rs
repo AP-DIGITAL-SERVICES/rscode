@@ -6,6 +6,10 @@ use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
 
+#[cfg(target_os = "macos")]
+use futures::StreamExt as _;
+#[cfg(target_os = "macos")]
+use futures::channel::mpsc::{UnboundedSender, unbounded};
 use gpui::{Bounds, Context, Div, Pixels, Window, canvas, div, prelude::*};
 use serde_json::{Value, json};
 
@@ -14,6 +18,9 @@ use super::browser_uri;
 use crate::commands::Outcome;
 use crate::editor::{OpenEditor, TextDocument};
 use crate::webview::{self, Webview};
+
+#[cfg(target_os = "macos")]
+use app_cef::BrowserView as CefBrowserView;
 
 /// browserEditorInput.ts `BrowserViewEditorId`.
 pub(super) const BROWSER_EDITOR_ID: &str = "workbench.editor.browser";
@@ -27,6 +34,12 @@ pub struct BrowserTabs {
     pub(super) tabs: Vec<BrowserTab>,
     /// The active browser tab's id last reported (`_syncActiveBrowserTab` fires only on a change).
     pub(super) last_active: Option<String>,
+    /// The channel CEF display handlers post on, read on the window's executor like the webview bridge's.
+    #[cfg(target_os = "macos")]
+    cef_events: Option<UnboundedSender<(String, app_cef::BrowserEvent)>>,
+    /// The CDP sessions' broker (`$startCDPSession`/`$sendCDPMessage`); lazily made on the first session.
+    #[cfg(target_os = "macos")]
+    cdp: Option<app_cef::CdpBroker>,
 }
 
 pub(super) struct BrowserTab {
@@ -39,13 +52,85 @@ pub(super) struct BrowserTab {
     /// The page's favicon URL (`did-navigate`); the facade falls back to the globe ThemeIcon without one.
     pub(super) favicon: Option<String>,
     /// Created when the editor first shows; released when it hides.
-    pub(super) webview: Option<Webview>,
+    pub(super) surface: Option<BrowserSurface>,
     /// Where the webview was placed last, in window coordinates.
     bounds: Rc<Cell<Bounds<Pixels>>>,
     /// Hidden under a menu, quick input or the modal part: the body stops placing (and so showing) the webview.
     covered: bool,
     /// `sync_browser_tabs` sent `$onDidOpenBrowserTab` for the tab.
     announced: bool,
+}
+
+pub(super) enum BrowserSurface {
+    Webview(Webview),
+    #[cfg(target_os = "macos")]
+    Cef(CefBrowserView),
+}
+
+impl BrowserSurface {
+    fn hide(&self) {
+        match self {
+            BrowserSurface::Webview(webview) => webview.hide(),
+            #[cfg(target_os = "macos")]
+            BrowserSurface::Cef(browser) => browser.hide(),
+        }
+    }
+
+    fn focus(&mut self) {
+        match self {
+            BrowserSurface::Webview(webview) => webview.focus(),
+            #[cfg(target_os = "macos")]
+            BrowserSurface::Cef(browser) => browser.focus(),
+        }
+    }
+
+    fn focus_handle(&self, cx: &gpui::App) -> Option<gpui::FocusHandle> {
+        match self {
+            BrowserSurface::Webview(webview) => webview.focus_handle(cx),
+            #[cfg(target_os = "macos")]
+            BrowserSurface::Cef(_) => None,
+        }
+    }
+
+    fn element(&self) -> Option<gpui::NativeView> {
+        match self {
+            BrowserSurface::Webview(webview) => webview.element(),
+            #[cfg(target_os = "macos")]
+            BrowserSurface::Cef(_) => None,
+        }
+    }
+
+    fn reattach(&mut self, window: &mut Window, cx: &mut gpui::App) {
+        match self {
+            BrowserSurface::Webview(webview) => webview.reattach(window, cx),
+            #[cfg(target_os = "macos")]
+            BrowserSurface::Cef(_) => {}
+        }
+    }
+
+    fn place_token(&self) -> BrowserPlace {
+        match self {
+            BrowserSurface::Webview(webview) => BrowserPlace::Webview(webview.view()),
+            #[cfg(target_os = "macos")]
+            BrowserSurface::Cef(browser) => BrowserPlace::Cef(browser.clone()),
+        }
+    }
+}
+
+enum BrowserPlace {
+    Webview(webview::View),
+    #[cfg(target_os = "macos")]
+    Cef(CefBrowserView),
+}
+
+impl BrowserPlace {
+    fn place(&self, window: &mut Window, bounds: Bounds<Pixels>, cx: &mut gpui::App) {
+        match self {
+            BrowserPlace::Webview(view) => webview::place(view, window, bounds, cx),
+            #[cfg(target_os = "macos")]
+            BrowserPlace::Cef(browser) => browser.place(window, bounds),
+        }
+    }
 }
 
 impl Workbench {
@@ -65,19 +150,52 @@ impl Workbench {
             }
             "$startCDPSession" => {
                 let (session_id, browser_id) = (arg(0).as_str().unwrap_or_default().to_owned(), arg(1).as_str().unwrap_or_default().to_owned());
-                if !self.browser_tabs.tabs.iter().any(|tab| tab.id == browser_id) {
+                let Some(tab) = self.browser_tabs.tabs.iter().find(|tab| tab.id == browser_id) else {
                     return Outcome::Ready(Err(crate::commands::error_value(&format!("Unknown browser id: {browser_id}"))));
+                };
+                let browser_url = tab.url.clone();
+                // CEF's remote-debugging port gives a real CDP transport (mainThreadBrowsers.ts
+                // `$startCDPSession`); the webview fallback keeps accepting and closing on send.
+                #[cfg(target_os = "macos")]
+                if app_cef::supported() {
+                    // The page target must exist before the session's first `Target.getTargets`:
+                    // the frame hook may not have run since the tab opened.
+                    self.update_browser_tabs(window, cx);
+                    self.drain_cdp_events(window, cx);
+                    let broker = self.browser_tabs.cdp.get_or_insert_with(|| app_cef::CdpBroker::new(exthost::product_name()));
+                    return match broker.start_session(&session_id, &browser_url, &browser_id) {
+                        Ok(()) => Outcome::done(),
+                        Err(error) => Outcome::Ready(Err(crate::commands::error_value(&error.to_string()))),
+                    };
                 }
-                // The port's webview stack (WKWebView/WebKitGTK/WebView2) has no public CDP; the session is
-                // accepted so the extension's `startCDPSession` resolves, and closes unused once a message is
-                // sent (port/notes.md "Integrated browser reopened for cfly.cfactory").
                 let _ = session_id;
                 Outcome::done()
             }
-            "$closeCDPSession" => Outcome::done(),
-            "$sendCDPMessage" => {
-                // No CDP transport to forward to: the session closes, as the target's destruction would.
+            "$closeCDPSession" => {
                 let session_id = arg(0).as_str().unwrap_or_default().to_owned();
+                #[cfg(target_os = "macos")]
+                if let Some(broker) = &mut self.browser_tabs.cdp {
+                    broker.close(&session_id);
+                }
+                // Upstream fires `$onCDPSessionClosed` from the disposal hook: every close reports
+                // back so extHostBrowsers' `onDidClose` fires (`extHostBrowsers.ts` `_acceptClosed`).
+                self.host.send("ExtHostBrowsers", "$onCDPSessionClosed", vec![json!(session_id)]);
+                Outcome::done()
+            }
+            "$sendCDPMessage" => {
+                let session_id = arg(0).as_str().unwrap_or_default().to_owned();
+                #[cfg(target_os = "macos")]
+                if let Some(broker) = &mut self.browser_tabs.cdp {
+                    match broker.send(&session_id, arg(1)) {
+                        Ok(()) => return Outcome::done(),
+                        Err(_) => {
+                            self.host.send("ExtHostBrowsers", "$onCDPSessionClosed", vec![json!(session_id)]);
+                            return Outcome::done();
+                        }
+                    }
+                }
+                // No CDP transport on the webview fallback: the session closes, as the target's
+                // destruction would.
                 self.host.send("ExtHostBrowsers", "$onCDPSessionClosed", vec![json!(session_id)]);
                 Outcome::done()
             }
@@ -97,7 +215,7 @@ impl Workbench {
             url: url.as_str().unwrap_or_default().to_owned(),
             title: String::new(),
             favicon: None,
-            webview: None,
+            surface: None,
             bounds: Rc::default(),
             covered: false,
             announced: false,
@@ -118,6 +236,9 @@ impl Workbench {
         let preserve_focus = options["preserveFocus"] == true || options["inactive"] == true;
         self.open_in_group(target, preserve_focus, |workbench| workbench.editors.open(document, false));
         self.editors_changed(cx);
+        // Upstream's `_openBrowserTab` materializes the browser view with the editor; the frame
+        // hook's `update_browser_tabs` may not run before `startCDPSession` needs the page target.
+        self.update_browser_tabs(window, cx);
         if !preserve_focus {
             self.focus_browser_tab(&id, window, cx);
         }
@@ -147,12 +268,12 @@ impl Workbench {
     /// `focus_webview_panel` for a browser tab.
     fn focus_browser_tab(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.update_webview_panels(window, cx);
-        match self.browser_tab_mut(id).and_then(|tab| tab.webview.as_ref()).and_then(|webview| webview.focus_handle(cx)) {
+        match self.browser_tab_mut(id).and_then(|tab| tab.surface.as_ref()).and_then(|surface| surface.focus_handle(cx)) {
             Some(focus) => window.focus(&focus, cx),
             None => window.blur(cx),
         }
-        if let Some(webview) = self.browser_tab_mut(id).and_then(|tab| tab.webview.as_mut()) {
-            webview.focus();
+        if let Some(surface) = self.browser_tab_mut(id).and_then(|tab| tab.surface.as_mut()) {
+            surface.focus();
         }
     }
 
@@ -170,14 +291,13 @@ impl Workbench {
     pub(super) fn browser_editor_body(&mut self, shown: &(String, PathBuf, u32), window: &mut Window, cx: &mut Context<Self>) -> Div {
         let claim = self.browser_tabs.tabs.iter_mut().find(|tab| tab.covers(shown));
         if let Some(tab) = claim
-            && let Some(webview) = &mut tab.webview
+            && let Some(surface) = &mut tab.surface
         {
-            webview.reattach(window, cx);
+            surface.reattach(window, cx);
         }
         let tab = self.browser_tabs.tabs.iter().find(|tab| tab.covers(shown));
-        let webview = tab.filter(|tab| !tab.covered).and_then(|tab| tab.webview.as_ref());
-        let element = webview.and_then(Webview::element);
-        let view = webview.filter(|_| element.is_none()).map(Webview::view);
+        let place = tab.filter(|tab| !tab.covered).and_then(|tab| tab.surface.as_ref().map(BrowserSurface::place_token));
+        let element = tab.filter(|tab| !tab.covered).and_then(|tab| tab.surface.as_ref().and_then(BrowserSurface::element));
         let placed = tab.map(|tab| tab.bounds.clone());
         let shown_element = element.clone();
         let background = self.color("editor.background");
@@ -188,8 +308,8 @@ impl Workbench {
             .child(
                 canvas(
                     move |bounds, window, cx| {
-                        if let Some(view) = &view {
-                            webview::place(view, window, bounds, cx);
+                        if let Some(place) = &place {
+                            place.place(window, bounds, cx);
                         }
                         if let Some(shown) = &shown_element {
                             shown.set_background(background, cx);
@@ -222,31 +342,127 @@ impl Workbench {
         let mut created = Vec::new();
         for tab in &mut self.browser_tabs.tabs {
             let shown = visible_editors.iter().any(|visible| tab.covers(visible));
-            if shown && tab.webview.is_none() {
+            if shown && tab.surface.is_none() {
                 created.push(tab.id.clone());
             }
             tab.covered = covered;
-            match (&tab.webview, shown) {
-                (Some(webview), true) if tab.covered => webview.hide(),
-                (Some(_), false) => tab.webview = None,
+            match (&tab.surface, shown) {
+                (Some(surface), true) if tab.covered => surface.hide(),
+                (Some(_), false) => tab.surface = None,
                 _ => {}
             }
         }
         for id in created {
-            self.create_browser_webview(&id, window, cx);
+            self.create_browser_surface(&id, window, cx);
         }
     }
 
-    /// The tab's webview loads its URL itself, with the webview bridge's message channel for the navigation
-    /// events; no host page frames it (port/notes.md "Integrated browser reopened for cfly.cfactory").
-    fn create_browser_webview(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let events = self.webview_events(window, cx);
-        let pre = self.app_root.join("src/vs/workbench/contrib/webview/browser/pre");
+    /// Drain the CDP broker's events on the window's executor, forwarding each to the extension host
+    /// (mainThreadBrowsers.ts' `onCDPMessage` → `$onCDPSessionMessage`). A `TabGone` closes the tab's
+    /// editor, as upstream's group disposal closes the view (CDP `Target.closeTarget` of the golden
+    /// scenario empties `vscode.browserTabs` through the editor close).
+    #[cfg(target_os = "macos")]
+    fn drain_cdp_events(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.browser_tabs.cdp.is_none() {
+            let broker = self.browser_tabs.cdp.insert(app_cef::CdpBroker::new(exthost::product_name()));
+            let receiver = broker.take_receiver();
+            cx.spawn_in(window, async move |workbench, cx| {
+                loop {
+                    // `std::sync::mpsc` without async: poll on a timer like the pump polls CEF.
+                    let event = {
+                        match receiver.try_recv() {
+                            Ok(event) => Some(event),
+                            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+                            Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
+                        }
+                    };
+                    match event {
+                        Some(app_cef::CdpEvent::Message(session_id, message)) => {
+                            let _ = workbench.update_in(cx, |workbench, _window, cx| {
+                                let _ = cx;
+                                workbench.host.send("ExtHostBrowsers", "$onCDPSessionMessage", vec![json!(session_id), message]);
+                            });
+                        }
+                        Some(app_cef::CdpEvent::TabGone(view_id)) => {
+                            let _ = workbench.update_in(cx, |workbench, _window, cx| {
+                                let Some((group, index)) = workbench.browser_editor_group(&view_id) else { return };
+                                workbench.with_group(group, |workbench| workbench.editors.close(index));
+                                workbench.close_group_if_empty(group);
+                                workbench.editors_changed(cx);
+                            });
+                        }
+                        None => cx.background_executor().timer(std::time::Duration::from_millis(5)).await,
+                    }
+                }
+            })
+            .detach();
+        }
+    }
+
+    /// The channel the CEF browsers' display handlers post on, read on the window's executor like the
+    /// webview bridge's channel (`webview_events`).
+    #[cfg(target_os = "macos")]
+    fn cef_events(&mut self, window: &mut Window, cx: &mut Context<Self>) -> UnboundedSender<(String, app_cef::BrowserEvent)> {
+        if let Some(events) = &self.browser_tabs.cef_events {
+            return events.clone();
+        }
+        let (sender, mut receiver) = unbounded::<(String, app_cef::BrowserEvent)>();
+        cx.spawn_in(window, async move |workbench, cx| {
+            while let Some((id, event)) = receiver.next().await {
+                let handled = workbench.update_in(cx, |workbench, window, cx| {
+                    let data = json!({
+                        "url": event.url,
+                        "title": event.title,
+                        "favicon": event.favicon,
+                    });
+                    workbench.handle_browser_event(&id, "did-navigate", &data, window, cx);
+                });
+                if handled.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        self.browser_tabs.cef_events = Some(sender.clone());
+        sender
+    }
+
+    /// The tab's native browser loads its URL itself. On macOS with CEF bundled, that is a CEF child
+    /// view; otherwise the port's existing webview stack loads the page through the webview bridge.
+    fn create_browser_surface(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.browser_tab_mut(id) else { return };
         let url = tab.url.clone();
-        let webview = Webview::new_element(window, cx, &tab.id, "", BROWSER_EDITOR_ID, pre, Vec::new(), events);
+        let tab_id = tab.id.clone();
+        #[cfg(target_os = "macos")]
+        if app_cef::supported() {
+            let events = self.cef_events(window, cx);
+            let bounds = self.default_browser_bounds(window, cx);
+            let browser_id = tab_id.clone();
+            let on_event = move |event: app_cef::BrowserEvent| {
+                let _ = events.unbounded_send((browser_id.clone(), event));
+            };
+            let Some(browser) = CefBrowserView::new(window, cx, &url, bounds, on_event) else { return };
+            let Some(tab) = self.browser_tab_mut(id) else { return };
+            tab.surface = Some(BrowserSurface::Cef(browser));
+            return;
+        }
+        let events = self.webview_events(window, cx);
+        let pre = self.app_root.join("src/vs/workbench/contrib/webview/browser/pre");
+        let webview = Webview::new_element(window, cx, &tab_id, "", BROWSER_EDITOR_ID, pre, Vec::new(), events);
         webview.navigate(&url);
-        tab.webview = Some(webview);
+        let Some(tab) = self.browser_tab_mut(id) else { return };
+        tab.surface = Some(BrowserSurface::Webview(webview));
+    }
+
+    /// A default bounds for the initial CEF browser creation; `browser_editor_body` places the view
+    /// on the first paint. Non-zero: a 0x0 CEF browser never spawns a renderer, so its page target
+    /// never registers with the DevTools agent host.
+    fn default_browser_bounds(&self, window: &Window, cx: &gpui::App) -> Bounds<Pixels> {
+        let _ = (window, cx);
+        Bounds {
+            origin: gpui::point(gpui::px(0.), gpui::px(0.)),
+            size: gpui::size(gpui::px(800.), gpui::px(600.)),
+        }
     }
 
     /// `handle_webview_event`'s arm of a browser tab: the page's navigations and state go to the tab's DTO;
@@ -282,7 +498,7 @@ impl Workbench {
                 self.open_webview_link(&uri, &Value::Null, window, cx);
             }
             "did-focus" => {
-                if let Some(webview) = self.browser_tab_mut(id).and_then(|tab| tab.webview.as_ref()) {
+                if let Some(BrowserSurface::Webview(webview)) = self.browser_tab_mut(id).and_then(|tab| tab.surface.as_ref()) {
                     webview.take_keyboard();
                 }
                 window.blur(cx);
@@ -387,7 +603,7 @@ mod tests {
             url: url.to_owned(),
             title: title.to_owned(),
             favicon: favicon.map(str::to_owned),
-            webview: None,
+            surface: None,
             bounds: Rc::default(),
             covered: false,
             announced: false,

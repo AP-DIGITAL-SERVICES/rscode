@@ -26,6 +26,11 @@ pub struct ExtensionDescription {
     pub name: String,
     /// The resolved entry file (`main` of package.json with Node's file-resolution completions applied).
     pub main: Option<PathBuf>,
+    /// The extension root folder (`extensionDescription.extensionLocation.fsPath` upstream): the folder that
+    /// holds `package.json`. The activation context's `extensionPath`/`extensionUri` and the
+    /// `extension.packageJSON` manifest both come from here, not from the entry file's own directory (the
+    /// entry may sit in `dist/`, as the anchor's `./dist/extension.js` does).
+    pub location: PathBuf,
     /// The proposals this extension may use without a gating error (the parent's `enabledApiProposals`,
     /// computed by `exthost::proposed_api` from the manifest + environment). The guest's `vscode` facade
     /// mirrors upstream's `checkProposedApiEnabled` against it (task 18).
@@ -101,6 +106,13 @@ pub trait GuestRuntime: Send {
     /// exit code) or parks on facade→parent calls (`TestsRun::Pending` — the session then pumps the
     /// wire and calls `resume_extension_tests`). Guests with no JavaScript engine report the runner
     /// unloadable, as upstream's missing-runner throw does.
+    /// Stamps the facade's current-extension slot to the extension under development before the test runner
+    /// loads: upstream's per-extension API factories carry the test extension's own proposed-API allowlist,
+    /// while the shared-context facade otherwise keeps the last eager-activated built-in's. Guests with no
+    /// JavaScript engine have no slot; the default is a no-op.
+    fn stamp_current_extension_for_tests(&mut self, _id: &str, _enabled_api_proposals: &[String]) -> anyhow::Result<()> {
+        Ok(())
+    }
     fn start_extension_tests(&mut self, tests_path: &str) -> anyhow::Result<TestsRun> {
         anyhow::bail!("Path {tests_path} does not point to a valid extension test runner.")
     }
@@ -197,7 +209,7 @@ impl GuestRuntime for QjsEngine {
             anyhow::anyhow!("extension {} has no main entry to activate", extension.id)
         })?;
         self.engine
-            .activate_module(&extension.id, main, &extension.enabled_api_proposals)
+            .activate_module(&extension.id, main, &extension.location, &extension.enabled_api_proposals)
     }
 
     fn deactivate(&mut self, id: &str) -> anyhow::Result<()> {
@@ -238,6 +250,10 @@ impl GuestRuntime for QjsEngine {
         args_json: &str,
     ) -> anyhow::Result<Option<String>> {
         self.engine.host_call(proxy, method, args_json)
+    }
+
+    fn stamp_current_extension_for_tests(&mut self, id: &str, enabled_api_proposals: &[String]) -> anyhow::Result<()> {
+        self.engine.stamp_current_extension_for_tests(id, enabled_api_proposals)
     }
 
     fn start_extension_tests(&mut self, tests_path: &str) -> anyhow::Result<TestsRun> {
@@ -455,6 +471,7 @@ mod tests {
             id: "acme.good".into(),
             name: "good".into(),
             main: Some(good.clone()),
+            location: dir.clone(),
             enabled_api_proposals: Vec::new(),
         };
         engine.activate(&good_extension, "api").unwrap();
@@ -471,6 +488,7 @@ mod tests {
             id: "acme.bad".into(),
             name: "bad".into(),
             main: Some(bad),
+            location: dir.clone(),
             enabled_api_proposals: Vec::new(),
         };
         let error = engine.activate(&bad_extension, "api").unwrap_err();
@@ -557,7 +575,8 @@ mod tests {
         let extension = ExtensionDescription {
             id: "acme.napi".into(),
             name: "napi".into(),
-            main: Some(entry),
+            main: Some(entry.clone()),
+            location: entry.parent().unwrap().to_path_buf(),
             enabled_api_proposals: Vec::new(),
         };
 
@@ -596,6 +615,7 @@ mod tests {
             id: "acme.missing".into(),
             name: "missing".into(),
             main: Some(std::path::PathBuf::from("/nonexistent/spike/entry.js")),
+            location: std::path::PathBuf::from("/nonexistent/spike"),
             enabled_api_proposals: Vec::new(),
         };
         assert!(engine.activate(&extension, "api").is_err());

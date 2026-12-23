@@ -8,7 +8,10 @@ const checkProposedApi = globalThis.__rscodeCheckProposedApi;
 const uriKeyOf = globalThis.__rscodeUriKey;
 
 function currentExtension() {
-    return globalThis.__rscodeCurrentExtension || { id: 'unknown', enabledApiProposals: [] };
+    // Upstream binds each extension its own API factory; this shared facade approximates it: the active
+    // activation's slot first, then the test runner's development extension, then the last activation's
+    // (a listener firing after its `activate` returned still belongs to that extension).
+    return globalThis.__rscodeCurrentExtension || globalThis.__rscodeTestExtension || globalThis.__rscodeLastExtension || { id: 'unknown', enabledApiProposals: [] };
 }
 
 function notImplemented(name) {
@@ -110,7 +113,14 @@ export class Uri {
     }
 
     get fsPath() {
-        return this.path.replace(/\//g, '\\');
+        // Upstream `uriToFsPath(uri, false)`: on Windows the path is drive-normalized (`/c:/foo` → `c:\foo`)
+        // and separators become `\`; on POSIX the path is returned unchanged. The port's `process.platform`
+        // is the Rust OS constant, so both Windows spellings are accepted.
+        const platform = typeof process !== 'undefined' ? process.platform : undefined;
+        if (platform !== 'win32' && platform !== 'windows') return this.path;
+        let p = this.path;
+        if (/^\/[a-zA-Z]:/.test(p)) p = p.slice(1);
+        return p.replace(/\//g, '\\');
     }
 
     with(change) {
@@ -144,6 +154,11 @@ export class Uri {
         };
     }
 }
+
+// The activation context (vscode_runtime.js `makeContext`) is built before the facade may be evaluated, so
+// it resolves `Uri` lazily through this global: a real Uri carries `fsPath`/`with`/`joinPath`, which the
+// anchor extension reads (`context.extensionUri.fsPath`) to locate its bundled CLI.
+globalThis.__rscodeUri = Uri;
 
 export class Position {
     constructor(line, character) {
@@ -2125,9 +2140,28 @@ onFeed('ExtHostFileSystem', '$watch', () => undefined);
 onFeed('ExtHostFileSystem', '$unwatch', () => undefined);
 onFeed('ExtHostFileSystem', '$onActivate', () => undefined);
 
+// The folders of `$acceptWorkspaceFoldersData` when that feed has run, else of the workspace data that
+// `$initializeWorkspace` and the session init already carry (`ExtHostWorkspace.$initializeWorkspace` in
+// vscode_runtime.js): upstream's ExtHostWorkspace has the folders from init, and the browser tests read
+// `workspace.rootPath` before any folders feed crosses.
+function facadeWorkspaceFolders() {
+    if (state.workspaceFolders) return state.workspaceFolders;
+    const data = state.workspace;
+    const folders = data && data.folders;
+    return (folders || []).map(f => ({ uri: Uri.from(f.uri), name: f.name, index: f.index }));
+}
+
 export const workspace = {
+    // extHost.api.impl.ts `rootPath`: the deprecated alias of the first folder's path (extHostWorkspace
+    // `getPath`), undefined for an empty workspace.
+    get rootPath() {
+        const first = facadeWorkspaceFolders()[0];
+        return first && first.uri ? first.uri.fsPath : undefined;
+    },
+
     get workspaceFolders() {
-        return state.workspaceFolders || [];
+        const folders = facadeWorkspaceFolders();
+        return folders.length ? folders : undefined;
     },
 
     get name() {

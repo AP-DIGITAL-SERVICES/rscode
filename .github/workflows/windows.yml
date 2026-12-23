@@ -107,12 +107,11 @@ jobs:
           if ($LASTEXITCODE) { throw 'the lower release setup failed' }
           Remove-Item Env:OUT, Env:RELEASE, Env:UPDATE_URL
           $feed = "$env:RUNNER_TEMP\update-feed"
-          New-Item -ItemType Directory -Force "$feed\latest\download", "$feed\download\pre-release" | Out-Null
+          New-Item -ItemType Directory -Force "$feed\stable" | Out-Null
           Copy-Item (Get-Item native/target/RSCodeUserSetup-$arch-*.exe).FullName "$feed\setup.exe"
-          $entry = Get-Content "native/target/win32-$arch-user-prerelease.json" | ConvertFrom-Json
-          $entry.url = 'http://127.0.0.1:47321/setup.exe'
-          $entry | ConvertTo-Json | Set-Content "$feed\latest\download\win32-$arch-user.json"
-          $entry | ConvertTo-Json | Set-Content "$feed\download\pre-release\win32-$arch-user-prerelease.json"
+          $manifest = Get-Content "native/target/stable/update-manifest.json" | ConvertFrom-Json
+          $manifest.platforms."win32-$arch-user".url = 'http://127.0.0.1:47321/setup.exe'
+          $manifest | ConvertTo-Json -Depth 10 | Set-Content "$feed\stable\update-manifest.json"
           $server = Start-Process bun -ArgumentList 'port/tools/release/update-feed', $feed, '47321' -PassThru -NoNewWindow
           $lower = Get-Item "$env:RUNNER_TEMP\update-base\RSCodeUserSetup-$arch-*.exe"
           $setup = Start-Process $lower.FullName -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/MERGETASKS=!runcode' -PassThru

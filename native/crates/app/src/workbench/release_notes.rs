@@ -130,24 +130,35 @@ fn release_notes_url() -> &'static str {
     crate::product::get("releaseNotesUrl").as_str().unwrap_or_default()
 }
 
-/// The GitHub API's release `v<version>` of a releases URL: `https://github.com/<owner>/<repo>/releases` becomes
-/// `https://api.github.com/repos/<owner>/<repo>/releases/tags/v<version>`; another host keeps its path.
-fn release_api_url(releases_url: &str, version: &str) -> String {
-    format!("{}/tags/v{version}", releases_url.trim_end_matches('/').replacen("https://github.com/", "https://api.github.com/repos/", 1))
+/// The URL a version's notes are fetched from. A GitHub releases base (`.../releases`) becomes the API's release
+/// `v<version>` (`https://github.com/<owner>/<repo>/releases` → `https://api.github.com/repos/<owner>/<repo>/releases/tags/v<version>`);
+/// any other base is the Factory's notes host, whose per-version markdown is `{base}/{version}.md` (the Factory's
+/// `ide-publish-manifest.sh` reads the same `docs.factory.cfly.ai/release-notes/<version>.md`).
+fn release_notes_fetch_url(releases_url: &str, version: &str) -> String {
+    let base = releases_url.trim_end_matches('/');
+    if base.ends_with("/releases") {
+        return format!("{}/tags/v{version}", base.replacen("https://github.com/", "https://api.github.com/repos/", 1));
+    }
+    format!("{base}/{version}.md")
 }
 
 /// `loadReleaseNotes`: the release's body, which must start with `# ` as upstream's notes do, else under the
 /// release's name as that heading.
 fn fetch_release_notes(releases_url: &str, version: &str) -> anyhow::Result<String> {
-    let (status, body) = crate::update::fetch_feed(&release_api_url(releases_url, version))?;
+    let (status, body) = crate::update::fetch_feed(&release_notes_fetch_url(releases_url, version))?;
     ensure!(status == 200, "Failed to fetch release notes");
-    let release: Value = serde_json::from_slice(&body)?;
-    let notes = release["body"].as_str().unwrap_or_default();
+    // A GitHub releases base answers the API's release JSON; the Factory notes host serves the markdown directly.
+    let (notes, name) = if releases_url.trim_end_matches('/').ends_with("/releases") {
+        let release: Value = serde_json::from_slice(&body)?;
+        let name = release["name"].as_str().filter(|name| !name.is_empty()).map_or_else(|| format!("v{version}"), str::to_owned);
+        (release["body"].as_str().unwrap_or_default().to_owned(), name)
+    } else {
+        (String::from_utf8(body)?, format!("v{version}"))
+    };
     ensure!(!notes.trim().is_empty(), "Invalid release notes");
     if notes.strip_prefix('#').is_some_and(|rest| rest.starts_with(char::is_whitespace)) {
-        return Ok(notes.to_owned());
+        return Ok(notes);
     }
-    let name = release["name"].as_str().filter(|name| !name.is_empty()).map_or_else(|| format!("v{version}"), str::to_owned);
     Ok(format!("# {name}\n\n{notes}"))
 }
 
@@ -224,9 +235,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_github_releases_url_reads_the_releases_api() {
-        assert_eq!(release_api_url("https://github.com/rokartur/rscode/releases", "1.148.0"), "https://api.github.com/repos/rokartur/rscode/releases/tags/v1.148.0");
-        assert_eq!(release_api_url("http://127.0.0.1:8080/o/r/releases/", "1.148.0-insider"), "http://127.0.0.1:8080/o/r/releases/tags/v1.148.0-insider");
+    fn a_github_releases_url_reads_the_releases_api_and_another_base_is_the_notes_host() {
+        assert_eq!(release_notes_fetch_url("https://github.com/rokartur/rscode/releases", "1.148.0"), "https://api.github.com/repos/rokartur/rscode/releases/tags/v1.148.0");
+        assert_eq!(release_notes_fetch_url("http://127.0.0.1:8080/o/r/releases/", "1.148.0-insider"), "http://127.0.0.1:8080/o/r/releases/tags/v1.148.0-insider");
+        // The Factory notes host: plain per-version markdown, no API path.
+        assert_eq!(release_notes_fetch_url("https://docs.factory.cfly.ai/release-notes", "1.151.0.4"), "https://docs.factory.cfly.ai/release-notes/1.151.0.4.md");
     }
 
     #[test]

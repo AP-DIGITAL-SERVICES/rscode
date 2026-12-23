@@ -130,6 +130,33 @@ impl Activator {
         self.activate_by_event(registry, mine, "*", guest)
     }
 
+    /// `$startExtensionHost`'s startup-finished leg (`_activateAllStartupFinished`): every extension whose
+    /// activation events list `onStartupFinished`, in registry order, run once the eager (`*`) leg has
+    /// finished (upstream races the eager leg against a 10 s timeout, then always sweeps). The extension host
+    /// itself owns this event — the renderer never sends `$activateByEvent('onStartupFinished')` — so an
+    /// anchor extension declaring `onStartupFinished` (`cfly.cfactory`) activates only through this sweep.
+    /// Unlike `activate_by_event` the sweep does not record `onStartupFinished` as fired: upstream's
+    /// `_activateOneStartupFinished` calls `_activateById` directly, so a later explicit `$activateByEvent`
+    /// for it would still resolve (its operation is already `Activated`).
+    pub fn activate_startup_finished(
+        &mut self,
+        registry: &Registry,
+        mine: &HashSet<String>,
+        guest: &mut dyn GuestRuntime,
+    ) -> Vec<Report> {
+        let ids: Vec<String> = registry
+            .on_activation_event("onStartupFinished")
+            .filter(|entry| mine.contains(&entry.id.lower))
+            .map(|entry| entry.id.lower.clone())
+            .collect();
+        self.activate_all(
+            registry,
+            &ids,
+            &Reason::Event("onStartupFinished".to_owned()),
+            guest,
+        )
+    }
+
     /// The reverse-of-activation-order deactivation of `terminate` (design §5.2): each activated extension's
     /// `deactivate` runs once; a failure logs and never stops the rest. The null guest deactivates nothing.
     pub fn deactivate_all(&mut self, guest: &mut dyn GuestRuntime) -> Vec<Report> {
@@ -298,6 +325,71 @@ mod tests {
         activator.activate_by_event(&registry(), &mine(), "onLanguage:rust", &mut guest);
         activator.activate_eager(&registry(), &mine(), &mut guest);
         assert_eq!(guest.activated(), ["acme.one", "acme.three", "acme.two"]);
+    }
+
+    /// A registry with one `*` extension and two `onStartupFinished` extensions (one also on `*`), the shape
+    /// the packaged app shows: `cfly.cfactory` declares `onStartupFinished` and is never sent by the renderer.
+    fn startup_registry() -> Registry {
+        let descriptions: Vec<Value> = ["star", "anchor", "both"]
+            .into_iter()
+            .map(|name| {
+                json!({
+                    "identifier": { "value": format!("acme.{name}"), "_lower": format!("acme.{name}") },
+                    "extensionLocation": { "$mid": 1, "scheme": "file", "path": format!("/ext/{name}") },
+                    "main": "./out/main.js",
+                    "isBuiltin": false, "isUserBuiltin": false, "isUnderDevelopment": false,
+                })
+            })
+            .collect();
+        Registry::from_init(&json!({
+            "extensions": {
+                "allExtensions": descriptions,
+                "activationEvents": {
+                    "acme.star": ["*"],
+                    "acme.anchor": ["onStartupFinished", "onView:cfactory.SidebarProvider"],
+                    "acme.both": ["*", "onStartupFinished"],
+                },
+                "myExtensions": [],
+            },
+        }))
+    }
+
+    fn startup_mine() -> HashSet<String> {
+        ["acme.star", "acme.anchor", "acme.both"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// FR-005 / the packaged anchor smoke: the host owns `onStartupFinished`, so `$startExtensionHost` must
+    /// sweep those extensions after the eager (`*`) leg. Without the sweep `acme.anchor` never activates and
+    /// `cfly.cfactory` (activationEvents `["onStartupFinished", "onView:…"]`) stays dark in the real app.
+    #[test]
+    fn startup_finished_sweep_activates_the_anchor() {
+        let mut activator = Activator::default();
+        let mut guest = FakeGuest::default();
+        let registry = startup_registry();
+        let mine = startup_mine();
+
+        let mut reports = activator.activate_eager(&registry, &mine, &mut guest);
+        reports.extend(activator.activate_startup_finished(&registry, &mine, &mut guest));
+
+        // Registry order is by id (anchor, both, star): the `*` leg runs acme.both then acme.star; the sweep
+        // then picks up acme.anchor (not on `*`) and re-reaches acme.both without re-running it.
+        assert_eq!(
+            guest.activated(),
+            ["acme.both", "acme.star", "acme.anchor"],
+            "the onStartupFinished anchor activates after the eager leg"
+        );
+        assert!(activator.is_activated("acme.anchor"));
+        assert_eq!(
+            reports,
+            vec![
+                Report::WillActivate("acme.both".into()),
+                Report::WillActivate("acme.star".into()),
+                Report::WillActivate("acme.anchor".into()),
+            ]
+        );
     }
 
     /// FR-005 / SC-003: one extension's throw is recorded `Failed` and reported, the next extension on the

@@ -12,13 +12,13 @@
 #  2. Parity: the same extension folder activates on the Rust host and on the Bun host
 #     through `exthost-probe` with no install step between the two runs — the probe
 #     loads `extensions/` in place, so switching runtimes is exactly the rollback step.
-#  3. Packaging: a packaged RSCode.app (pass --app) contains both `Contents/MacOS/bun`
+#  3. Packaging: a packaged CFly Factory.app (pass --app) contains both `Contents/MacOS/bun`
 #     and `Contents/MacOS/rscode-exthost`; without --app the script checks the local
 #     release targets the packager copies (port/tools/macos/package-app fails the build
 #     when the Rust host binary is missing).
 #
 # Usage:
-#   port/tools/perf/rollback-drill [--extensions DIR] [--app PATH/TO/RSCode.app]
+#   port/tools/perf/rollback-drill [--extensions DIR] [--app PATH/TO/CFly Factory.app]
 #
 # Output is a flat checklist on stdout, intended to be pasted into
 # port/results/exthost/rollback-drill.md. Exit 1 on the first failed row.
@@ -26,7 +26,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
 
-extensions="${HOME}/.rscode/extensions"
+extensions="${HOME}/.cfly-factory/extensions"
 app=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -116,10 +116,10 @@ fi
 ## 3. Packaged app ships both runtimes -------------------------------------------
 if [[ -n "$app" ]]; then
     macos="$app/Contents/MacOS"
-    [[ -f "$macos/rscode" ]] || fail "packaged app" "$macos/rscode missing"
+    [[ -f "$macos/cfly-factory" ]] || fail "packaged app" "$macos/cfly-factory missing"
     [[ -f "$macos/bun" ]] || fail "packaged app" "$macos/bun missing"
     [[ -f "$macos/rscode-exthost" ]] || fail "packaged app" "$macos/rscode-exthost missing (FR-024: rollback would need a reinstall)"
-    row "packaged app: rscode + bun + rscode-exthost" "PASS ($macos)"
+    row "packaged app: cfly-factory + bun + rscode-exthost" "PASS ($macos)"
 else
     missing=""
     for bin in rscode rscode-exthost; do

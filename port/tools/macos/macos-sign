@@ -34,6 +34,6 @@ unset APPLE_ID APPLE_TEAM_ID APPLE_APP_SPECIFIC_PASSWORD
 umask 022
 for arch in arm64 x64; do
   out="$PWD/release/$arch"
-  ditto -x -k "inputs/unsigned-darwin-$arch/RSCode.app.zip" "$out"
-  ARCH="$arch" OUT="$out/RSCode.app" RSCODE_SIGNING_KEYCHAIN="$keychain" IDENTITY="$identity" NOTARIZE=1 port/tools/macos/package-app
+  ditto -x -k "inputs/unsigned-darwin-$arch/CFly Factory.app.zip" "$out"
+  ARCH="$arch" OUT="$out/CFly Factory.app" RSCODE_SIGNING_KEYCHAIN="$keychain" IDENTITY="$identity" NOTARIZE=1 port/tools/macos/package-app
 done

@@ -98,6 +98,16 @@
             sync.statSync(resolved);
             return resolved;
         },
+        // Node `fs.existsSync`: a boolean probe that never throws (any stat failure is `false`). The
+        // anchor's ServerManager gates its CLI spawn on `fs.existsSync(cliPath)`.
+        existsSync: function existsSync(path) {
+            try {
+                sync.statSync(path);
+                return true;
+            } catch (_ignored) {
+                return false;
+            }
+        },
         readFile: callbackify(native.readFile),
         writeFile: callbackify(native.writeFile),
         access: callbackify(native.access),

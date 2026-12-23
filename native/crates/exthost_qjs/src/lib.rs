@@ -182,7 +182,7 @@ mod tests {
             "const vscode = require('vscode'); globalThis.__deactivated = 0; exports.activate = function (context) { if (!Array.isArray(context.subscriptions)) { throw new Error('context stub has no subscriptions'); } if (vscode.version !== '0.0.0-test') { throw new Error('vscode stub broke'); } }; exports.deactivate = function () { globalThis.__deactivated += 1; };",
         )
         .unwrap();
-        engine.activate_module("acme.cjs", &entry, &[]).unwrap();
+        engine.activate_module("acme.cjs", &entry, &entry.parent().unwrap(), &[]).unwrap();
         engine.deactivate_module("acme.cjs").unwrap();
         engine
             .eval("if (globalThis.__deactivated !== 1) throw new Error('deactivate never ran');")
@@ -201,6 +201,7 @@ mod tests {
                 .activate_module(
                     "acme.missing",
                     std::path::Path::new("/nonexistent/embed/entry.js"),
+                    std::path::Path::new("/nonexistent/embed"),
                     &[]
                 )
                 .is_err()
@@ -235,7 +236,7 @@ exports.activate = function () {
 };"#,
         )
         .unwrap();
-        engine.activate_module("acme.fs", &entry, &[]).unwrap();
+        engine.activate_module("acme.fs", &entry, &entry.parent().unwrap(), &[]).unwrap();
 
         // Registration forwarded `$registerFileSystemProvider` with the handle, scheme and capabilities
         // (FileReadWrite | PathCaseSensitive = 2 | 1<<10).
@@ -321,7 +322,7 @@ exports.activate = function () {
             "import vscode from 'vscode'; import { meaning } from 'esm-only-dep'; export function activate(context) { if (!Array.isArray(context.subscriptions)) { throw new Error('context stub has no subscriptions'); } if (vscode.version !== '0.0.0-test') { throw new Error('vscode stub broke on import'); } if (meaning !== 42) { throw new Error('esm-only dep did not resolve'); } globalThis.__esm_activated = (globalThis.__esm_activated || 0) + 1; } export function deactivate() { globalThis.__esm_deactivated = (globalThis.__esm_deactivated || 0) + 1; }",
         )
         .unwrap();
-        engine.activate_module("acme.esm", &entry, &[]).unwrap();
+        engine.activate_module("acme.esm", &entry, &entry.parent().unwrap(), &[]).unwrap();
         engine
             .eval("if (globalThis.__esm_activated !== 1) throw new Error('activate never ran');")
             .unwrap();
@@ -353,7 +354,7 @@ exports.activate = function () {
             "import { version } from 'vscode'; export function activate() { if (version !== '0.0.0-test') { throw new Error('named import broke'); } globalThis.__esmjs_activated = true; }",
         )
         .unwrap();
-        engine.activate_module("acme.esmjs", &entry, &[]).unwrap();
+        engine.activate_module("acme.esmjs", &entry, &entry.parent().unwrap(), &[]).unwrap();
         engine
             .eval(
                 "if (globalThis.__esmjs_activated !== true) throw new Error('activate never ran');",
@@ -379,7 +380,7 @@ exports.activate = function () {
             "export function activate() { globalThis.__delta_activated = (globalThis.__delta_activated || 0) + 1; }",
         )
         .unwrap();
-        engine.activate_module("acme.delta", &entry, &[]).unwrap();
+        engine.activate_module("acme.delta", &entry, &entry.parent().unwrap(), &[]).unwrap();
         engine
             .eval("if (globalThis.__delta_activated !== 1) throw new Error('post-startup activate never ran');")
             .unwrap();
@@ -404,7 +405,7 @@ exports.activate = function () {
         )
         .unwrap();
         engine
-            .activate_module("acme.reinstall", &v1.join("entry.mjs"), &[])
+            .activate_module("acme.reinstall", &v1.join("entry.mjs"), &v1.join("entry.mjs").parent().unwrap(), &[])
             .unwrap();
         // Simulate uninstall + reinstall at the new version: v1's directory disappears, v2 lands.
         std::fs::create_dir_all(&v2).unwrap();
@@ -415,7 +416,7 @@ exports.activate = function () {
         .unwrap();
         std::fs::remove_dir_all(&v1).unwrap();
         engine
-            .activate_module("acme.reinstall", &v2.join("entry.mjs"), &[])
+            .activate_module("acme.reinstall", &v2.join("entry.mjs"), &v2.join("entry.mjs").parent().unwrap(), &[])
             .unwrap();
         engine
             .eval("if (globalThis.__reinstall_versions !== 'v1;v2;') throw new Error('reinstall did not run new code: ' + globalThis.__reinstall_versions);")
@@ -452,7 +453,7 @@ exports.activate = function () {
             "exports.activate = function () { const ns = require('esm-only-tool'); const tool = ns.default || ns; if (tool() !== 'esm-result') { throw new Error('require(esm) returned wrong value'); } globalThis.__cjs_esm_result = tool(); };",
         )
         .unwrap();
-        engine.activate_module("acme.cjsesm", &entry, &[]).unwrap();
+        engine.activate_module("acme.cjsesm", &entry, &entry.parent().unwrap(), &[]).unwrap();
         engine
             .eval("if (globalThis.__cjs_esm_result !== 'esm-result') throw new Error('require(esm) did not settle synchronously: ' + globalThis.__cjs_esm_result);")
             .unwrap();

@@ -35,8 +35,10 @@ jobs:
           if [[ '${{ matrix.arch }}' == x64 ]]; then
             rustup target add x86_64-apple-darwin
             cargo build --release -p app --locked --target x86_64-apple-darwin
+            cargo build --release -p app_cef --bin cef-helper --locked --target x86_64-apple-darwin
           else
             cargo build --release -p app --locked
+            cargo build --release -p app_cef --bin cef-helper --locked
           fi
       - name: Stage app without signing credentials
         env:
@@ -50,7 +52,7 @@ jobs:
           name: unsigned-darwin-${{ matrix.arch }}
           retention-days: 1
           compression-level: 0
-          path: native/target/RSCode.app.zip
+          path: native/target/CFly Factory.app.zip
           if-no-files-found: error
 
   sign:
@@ -83,7 +85,7 @@ jobs:
           name: darwin-arm64
           path: |
             release/arm64/*.zip
-            release/arm64/*.json
+            release/arm64/*/update-manifest.json
           compression-level: 0
           if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -91,7 +93,7 @@ jobs:
           name: darwin-x64
           path: |
             release/x64/*.zip
-            release/x64/*.json
+            release/x64/*/update-manifest.json
           compression-level: 0
           if-no-files-found: error
 
@@ -112,7 +114,7 @@ jobs:
       - name: Build and verify disk image from signed update ZIP
         run: |
           command -v uvx >/dev/null || brew install uv
-          port/tools/macos/release-dmg release/RSCode-*-darwin-${{ matrix.arch }}.zip
+          port/tools/macos/release-dmg release/cfly-factory-*-darwin-${{ matrix.arch }}.zip
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: darwin-${{ matrix.arch }}-dmg

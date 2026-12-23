@@ -652,7 +652,10 @@ impl Session {
                 self.phase = Phase::Running;
                 // `_startExtensionHost`: eager (`*`) activation in registry order once the host starts. The
                 // port's autoStart is always false, so the held-star dance upstream does around `autoStart`
-                // never applies here (design §4.2).
+                // never applies here (design §4.2). The startup-finished sweep runs right after, as upstream's
+                // `_handleEagerExtensions` races the eager leg against a 10 s timeout and then always calls
+                // `_activateAllStartupFinished` — the host owns `onStartupFinished`, so `cfly.cfactory` and
+                // every other `onStartupFinished` extension activates only through it.
                 let reports = {
                     let Session {
                         activator,
@@ -661,11 +664,10 @@ impl Session {
                         guest,
                         ..
                     } = self;
-                    activator.activate_eager(
-                        registry.as_ref().expect("registry exists after init"),
-                        mine,
-                        guest.as_mut(),
-                    )
+                    let registry = registry.as_ref().expect("registry exists after init");
+                    let mut reports = activator.activate_eager(registry, mine, guest.as_mut());
+                    reports.extend(activator.activate_startup_finished(registry, mine, guest.as_mut()));
+                    reports
                 };
                 self.emit(reports);
                 self.answer(req, Reply::Empty);
@@ -783,25 +785,38 @@ impl Session {
                          .flatten()
                  });
                  match tests_path {
-                     Some(tests_path) => match self.guest.start_extension_tests(&tests_path) {
-                         Err(error) => {
-                             // Upstream rethrows after logging so the runner's failure is the
-                             // reply error the parent turns into exit code 1 (`console.error`
-                             // lands on the host console either way).
-                             self.console_log("error", &[json!(format!("{error:#}"))], None);
-                             self.answer_err(req, Some(json!({ "$isError": true, "name": "Error", "message": format!("{error:#}") })));
+                     Some(tests_path) => {
+                         // The runner's `vscode` calls are the development extension's (upstream's
+                         // per-extension factory); the shared facade's slot otherwise names the last
+                         // eager-activated built-in, and its allowlist lacks the test extension's
+                         // proposals (`browser`).
+                         let development = self.registry.as_ref().and_then(|registry| registry.entries().iter().find(|entry| entry.is_under_development));
+                         if let Some(development) = development {
+                             let description = development.guest_description();
+                             if let Err(error) = self.guest.stamp_current_extension_for_tests(&description.id, &description.enabled_api_proposals) {
+                                 self.console_log("error", &[json!(format!("{error:#}"))], None);
+                             }
                          }
-                         Ok(first) => match self.drive_tests_run(first, inbound) {
-                             Ok(Some(code)) => self.answer(req, Reply::Json(json!(code))),
-                             // The session is ending (Terminate/parent-death/EOF mid-run): the
-                             // outcome is parked for `step` to surface; no reply crosses.
-                             Ok(None) => {}
+                         match self.guest.start_extension_tests(&tests_path) {
                              Err(error) => {
+                                 // Upstream rethrows after logging so the runner's failure is the
+                                 // reply error the parent turns into exit code 1 (`console.error`
+                                 // lands on the host console either way).
                                  self.console_log("error", &[json!(format!("{error:#}"))], None);
                                  self.answer_err(req, Some(json!({ "$isError": true, "name": "Error", "message": format!("{error:#}") })));
                              }
-                         },
-                     },
+                             Ok(first) => match self.drive_tests_run(first, inbound) {
+                                 Ok(Some(code)) => self.answer(req, Reply::Json(json!(code))),
+                                 // The session is ending (Terminate/parent-death/EOF mid-run): the
+                                 // outcome is parked for `step` to surface; no reply crosses.
+                                 Ok(None) => {}
+                                 Err(error) => {
+                                     self.console_log("error", &[json!(format!("{error:#}"))], None);
+                                     self.answer_err(req, Some(json!({ "$isError": true, "name": "Error", "message": format!("{error:#}") })));
+                                 }
+                             },
+                         }
+                     }
                      None => self.answer_err(req, Some(json!({ "$isError": true, "name": "Error", "message": "Cannot load test runner." }))),
                  }
              }

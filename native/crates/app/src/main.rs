@@ -186,6 +186,8 @@ use workbench::Workbench;
 
 fn main() -> anyhow::Result<()> {
     perf::mark("code/didStartMain");
+    #[cfg(target_os = "macos")]
+    app_cef::initialize();
     let args: Vec<String> = std::env::args().collect();
     let cli_start = cli::is_cli_start(std::env::var_os("ELECTRON_RUN_AS_NODE").is_some(), &args);
     if !cli_start {
@@ -338,6 +340,8 @@ fn main() -> anyhow::Result<()> {
     let no_cli_paths = positional.is_empty() && parsed.strings("folder-uri").is_empty();
     application.run(move |cx: &mut App| {
         perf::mark("code/mainAppReady");
+        #[cfg(target_os = "macos")]
+        cx.spawn(async move |cx| app_cef::pump(cx).await).detach();
         workbench::accessibility::watch_assistive_apps(cx);
         #[cfg(target_os = "linux")]
         {

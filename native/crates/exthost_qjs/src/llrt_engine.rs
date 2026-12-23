@@ -178,26 +178,49 @@ impl LlrtEngine {
         &mut self,
         id: &str,
         main: &Path,
+        location: &Path,
         enabled_api_proposals: &[String],
     ) -> anyhow::Result<()> {
         let path = main
             .canonicalize()
             .with_context(|| format!("extension entry {} does not exist", main.display()))?;
         let path = path.to_string_lossy().replace('\\', "/");
+        // The extension root, `/`-separated and canonical when it exists: the activation context's
+        // `extensionPath`/`extensionUri` and the manifest both come from here, not from the entry's own
+        // directory (the entry may sit in `dist/`). A root that does not resolve keeps its given form.
+        let dir = location
+            .canonicalize()
+            .unwrap_or_else(|_| location.to_path_buf())
+            .to_string_lossy()
+            .replace('\\', "/");
         self.stamp_current_extension(id, enabled_api_proposals)?;
-        // The manifest beside the entry feeds the ExtensionContext's `extension.packageJSON`
-        // (task 22); a missing or unparsable manifest degrades to an empty object, never an
-        // activation failure.
-        let manifest = Path::new(&path)
-            .parent()
-            .and_then(|dir| std::fs::read_to_string(dir.join("package.json")).ok())
+        // The manifest at the root feeds the ExtensionContext's `extension.packageJSON` (task 22); a missing
+        // or unparsable manifest degrades to an empty object, never an activation failure.
+        let manifest = std::fs::read_to_string(location.join("package.json"))
+            .ok()
             .and_then(|source| serde_json::from_str::<serde_json::Value>(&source).ok())
             .unwrap_or(serde_json::Value::Object(serde_json::Map::new()));
         if is_esm_entry(&path) {
-            self.activate_esm(id, &path, &manifest)
+            self.activate_esm(id, &path, &dir, &manifest)
         } else {
-            self.activate_cjs(id, &path, &manifest)
+            self.activate_cjs(id, &path, &dir, &manifest)
         }
+    }
+
+    /// Stamps the runner's fallback slot to the extension under development: upstream's per-extension API
+    /// factories mean the test runner's `vscode` calls carry the test extension's own allowlist, while this
+    /// shared-context facade's current-activation slot is cleared after each activation.
+    pub fn stamp_current_extension_for_tests(
+        &self,
+        id: &str,
+        enabled_api_proposals: &[String],
+    ) -> anyhow::Result<()> {
+        let source = format!(
+            "globalThis.__rscodeTestExtension = {{ id: {}, enabledApiProposals: {} }};",
+            serde_json::to_string(id)?,
+            serde_json::to_string(enabled_api_proposals)?,
+        );
+        self.eval(&source)
     }
 
     /// Sets the `__rscodeCurrentExtension` slot the `vscode` facade reads at call time (lazy per-extension
@@ -226,19 +249,14 @@ impl LlrtEngine {
         &mut self,
         id: &str,
         path: &str,
+        dir: &str,
         manifest: &serde_json::Value,
     ) -> anyhow::Result<()> {
         let source = format!(
-            "(function () {{ globalThis.__guest_modules = globalThis.__guest_modules || Object.create(null); const x = require({path}); if (!x || typeof x.activate !== 'function') {{ throw new Error('extension entry has no activate() export'); }} globalThis.__guest_modules[{id}] = x; x.activate(globalThis.__rscodeMakeContext({id}, {dir}, {manifest})); }})()",
+            "(function () {{ try {{ globalThis.__guest_modules = globalThis.__guest_modules || Object.create(null); const x = require({path}); if (!x || typeof x.activate !== 'function') {{ throw new Error('extension entry has no activate() export'); }} globalThis.__guest_modules[{id}] = x; x.activate(globalThis.__rscodeMakeContext({id}, {dir}, {manifest})); }} finally {{ globalThis.__rscodeLastExtension = globalThis.__rscodeCurrentExtension; globalThis.__rscodeCurrentExtension = undefined; }} }})()",
             path = serde_json::to_string(path)?,
             id = serde_json::to_string(id)?,
-            dir = serde_json::to_string(
-                Path::new(path)
-                    .parent()
-                    .unwrap_or_else(|| Path::new("/"))
-                    .to_string_lossy()
-                    .as_ref()
-            )?,
+            dir = serde_json::to_string(dir)?,
             manifest = serde_json::to_string(manifest)?,
         );
         self.eval(&source)
@@ -255,6 +273,7 @@ impl LlrtEngine {
         &mut self,
         id: &str,
         path: &str,
+        dir: &str,
         manifest: &serde_json::Value,
     ) -> anyhow::Result<()> {
         self.interrupted.clear();
@@ -262,6 +281,7 @@ impl LlrtEngine {
         let smuggled = slot.clone();
         let path_owned = path.to_owned();
         let id_owned = id.to_owned();
+        let dir_owned = dir.to_owned();
         let manifest_owned = manifest.to_string();
         self.tokio.block_on(self.vm.run_with(move |ctx| {
             let result = (|| {
@@ -289,17 +309,11 @@ impl LlrtEngine {
                     ));
                 }
                 let stash = format!(
-                    "(function () {{ globalThis.__guest_modules = globalThis.__guest_modules || Object.create(null); const ns = globalThis.__pending_esm_namespace; delete globalThis.__pending_esm_namespace; globalThis.__guest_modules[{id}] = {{ esm: true, exports: ns }}; ns.activate(globalThis.__rscodeMakeContext({id}, {dir}, {manifest})); }})()",
+                    "(function () {{ try {{ globalThis.__guest_modules = globalThis.__guest_modules || Object.create(null); const ns = globalThis.__pending_esm_namespace; delete globalThis.__pending_esm_namespace; globalThis.__guest_modules[{id}] = {{ esm: true, exports: ns }}; ns.activate(globalThis.__rscodeMakeContext({id}, {dir}, {manifest})); }} finally {{ globalThis.__rscodeLastExtension = globalThis.__rscodeCurrentExtension; globalThis.__rscodeCurrentExtension = undefined; }} }})()",
                     id = serde_json::to_string(id_owned.as_str())
                         .map_err(|e| anyhow::anyhow!("{e}"))?,
-                    dir = serde_json::to_string(
-                        Path::new(path_owned.as_str())
-                            .parent()
-                            .unwrap_or_else(|| Path::new("/"))
-                            .to_string_lossy()
-                            .as_ref(),
-                    )
-                    .map_err(|e| anyhow::anyhow!("{e}"))?,
+                    dir = serde_json::to_string(dir_owned.as_str())
+                        .map_err(|e| anyhow::anyhow!("{e}"))?,
                     manifest = manifest_owned,
                 );
                 ctx.globals().set("__pending_esm_namespace", namespace)?;

@@ -11,9 +11,9 @@
 		"cfly.cfactory",
 		"cfly.cfactory-ide-defaults"
 	],
-	"updateUrl": "https://github.com/rokartur/rscode/releases",
-	"downloadUrl": "https://github.com/rokartur/rscode/releases/latest",
-	"releaseNotesUrl": "https://github.com/rokartur/rscode/releases",
+	"updateUrl": "https://ide-downloads.cfly.ai/ide/rscode",
+	"downloadUrl": "https://factory.cfly.ai/docs/getting-started/installing",
+	"releaseNotesUrl": "https://docs.factory.cfly.ai/release-notes",
 	"release": 4,
 	"extensionEnabledApiProposals": {
 		"cfly.cfactory": [

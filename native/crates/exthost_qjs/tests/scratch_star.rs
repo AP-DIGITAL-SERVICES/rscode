@@ -16,7 +16,7 @@ fn scratch_import_star_gets_namespaces() {
          \x20 globalThis.__ti = typeof vscode.ThemeIcon;\n\
          };").unwrap();
     let mut engine = exthost_qjs::Engine::new("0.0.0-test");
-    engine.activate_module("acme.scratch3", &dir.join("entry.js"), &[]).unwrap();
+    engine.activate_module("acme.scratch3", &dir.join("entry.js"), &dir.join("entry.js").parent().unwrap(), &[]).unwrap();
     engine.eval(
         "if (globalThis.__ws !== 'object') throw new Error('importStar workspace: ' + globalThis.__ws);\n\
          if (globalThis.__l10n !== 'object') throw new Error('importStar l10n: ' + globalThis.__l10n);\n\

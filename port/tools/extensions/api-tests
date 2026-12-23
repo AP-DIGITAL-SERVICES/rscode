@@ -59,8 +59,9 @@ runtime_args=()
 rows=()
 run_suite() { # <suite> <folder or workspace file> <tests folder> <tests in the reference run>
   local log=$OUT/$1.log started=$SECONDS
-  SHELL=/bin/bash VSCODE_GPUI_EXTENSIONS=$REF/extensions timeout "$SUITE_TIMEOUT" native/target/release/rscode "$2" \
-    --user-data-dir "$(mktemp -d)" --skip-welcome --disable-workspace-trust ${runtime_args[@]+"${runtime_args[@]}"} --extensionDevelopmentPath="$tests" --extensionTestsPath="$tests/out/$3" >"$log" 2>&1
+  # APP overrides the binary under test, e.g. the packaged bundle's Contents/MacOS/rscode (CEF needs a bundle).
+  SHELL=/bin/bash VSCODE_GPUI_EXTENSIONS=$REF/extensions timeout "$SUITE_TIMEOUT" "${APP:-native/target/release/rscode}" "$2" \
+    --user-data-dir "$(mktemp -d)" --skip-welcome --disable-workspace-trust --enable-proposed-api=vscode.vscode-api-tests ${runtime_args[@]+"${runtime_args[@]}"} --extensionDevelopmentPath="$tests" --extensionTestsPath="$tests/out/$3" >"$log" 2>&1
   local code=$? seconds=$((SECONDS - started)) text run passing pending failing
   text=$(sed $'s/\x1b\\[[0-9;]*m//g' "$log")
   count() { grep -Eo "^ *[0-9]+ $1" <<<"$text" | grep -Eo '[0-9]+' || echo 0; }
@@ -97,4 +98,17 @@ invocation=port/tools/extensions/api-tests
   echo "| suite | passing | pending | failing | not reached | run |"
   echo "|-------|---------|---------|---------|-------------|-----|"
   printf '%s\n' "${rows[@]}"
+  # SC-002 wants the comparison in one file: the Bun rows of the same build sit beside the Rust ones
+  # (port/results/extensions/api-tests.md is the last Bun run's output).
+  if [[ $runtime == rust ]] && [[ -f port/results/extensions/api-tests.md ]]; then
+    bun_rows=$(grep -E '^\| api-(folder|workspace) ' port/results/extensions/api-tests.md)
+    if [[ -n $bun_rows ]]; then
+      echo
+      echo "Bun host on the same build (\`port/results/extensions/api-tests.md\`), the SC-002 baseline:"
+      echo
+      echo "| suite | passing | pending | failing | not reached | run |"
+      echo "|-------|---------|---------|---------|-------------|-----|"
+      printf '%s\n' "$bun_rows"
+    fi
+  fi
 } >"$results"

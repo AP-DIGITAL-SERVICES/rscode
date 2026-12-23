@@ -245,7 +245,7 @@ mod tests {
         );
 
         engine
-            .activate_module("acme.resolver", &dir.join("entry.js"), &[])
+            .activate_module("acme.resolver", &dir.join("entry.js"), &dir.join("entry.js").parent().unwrap(), &[])
             .unwrap();
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -280,7 +280,7 @@ mod tests {
              };",
         );
         let entry = dir.join("entry.js");
-        engine.activate_module("acme.theme", &entry, &[]).unwrap();
+        engine.activate_module("acme.theme", &entry, &entry.parent().unwrap(), &[]).unwrap();
     }
 
     /// Task 42's cfly.cfactory smoke path subscribes to `env.onDidChangeTelemetryEnabled` at
@@ -307,7 +307,7 @@ mod tests {
              };",
         );
         let entry = dir.join("entry.js");
-        engine.activate_module("acme.telemetry", &entry, &[]).unwrap();
+        engine.activate_module("acme.telemetry", &entry, &entry.parent().unwrap(), &[]).unwrap();
     }
 
     /// Task 42's cfly.cfactory smoke path registers its sidebar through
@@ -341,7 +341,7 @@ mod tests {
              };",
         );
         let entry = dir.join("entry.js");
-        engine.activate_module("acme.views", &entry, &[]).unwrap();
+        engine.activate_module("acme.views", &entry, &entry.parent().unwrap(), &[]).unwrap();
 
         // The main side's resolve call reaches the provider; the answer carries the html the provider
         // assigned (extHostWebviewViews.ts `$resolveWebviewView` resolves with the webview's html, as
@@ -411,7 +411,7 @@ mod tests {
              };",
         );
         let entry = dir.join("entry.js");
-        engine.activate_module("acme.uris", &entry, &[]).unwrap();
+        engine.activate_module("acme.uris", &entry, &entry.parent().unwrap(), &[]).unwrap();
 
         engine
             .feed(
@@ -430,6 +430,57 @@ mod tests {
                  \x20 throw new Error('revived URI mismatch: ' + JSON.stringify(seen));\n\
                  }",
             )
+            .unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The activation context carries a real `vscode.Uri` for `extensionUri` (and `extension.extensionUri`):
+    /// the anchor extension reads `context.extensionUri.fsPath` to locate its bundled CLI (`cfly.cfactory`
+    /// `getCliPath`), and a plain object without `fsPath` makes that `undefined` — the exact failure the
+    /// packaged anchor hit on the Rust host once the startup-finished sweep brought it up. `fsPath` is the
+    /// POSIX path unchanged, as upstream's `uriToFsPath(uri, false)`. The storage/log URIs come from the
+    /// init payload's environment (the anchor's `context.globalStorageUri.fsPath`).
+    #[test]
+    fn activation_context_extension_uri_is_a_real_uri_with_fs_path() {
+        let mut engine = Engine::new("0.0.0-test");
+        // The init payload the session would feed: environment storage homes plus the workspace id, the
+        // inputs `storageUris` joins into the context's `globalStorageUri`/`storageUri`/`logUri`.
+        engine
+            .eval(
+                "globalThis.__rscodeState.session = { environment: {\n\
+                 \x20 globalStorageHome: { scheme: 'file', authority: '', path: '/ud/User/globalStorage' },\n\
+                 \x20 workspaceStorageHome: { scheme: 'file', authority: '', path: '/ud/User/workspaceStorage' },\n\
+                 \x20 logsLocation: { scheme: 'file', authority: '', path: '/ud/logs' },\n\
+                 }, workspace: { id: 'ws1' } };\n\
+                 globalThis.__rscodeState.workspace = { id: 'ws1' };",
+            )
+            .unwrap();
+        let dir = fixture_dir("context-uri");
+        write(
+            &dir,
+            "entry.js",
+            "const vscode = require('vscode');\n\
+             exports.activate = function (context) {\n\
+             \x20 if (!(context.extensionUri instanceof vscode.Uri)) throw new Error('extensionUri is not a vscode.Uri');\n\
+             \x20 if (typeof context.extensionUri.fsPath !== 'string' || !context.extensionUri.fsPath) throw new Error('extensionUri.fsPath is not a non-empty string');\n\
+             \x20 if (typeof context.extensionPath !== 'string' || !context.extensionPath) throw new Error('context.extensionPath is not a non-empty string');\n\
+             \x20 if (context.extensionPath !== context.extensionUri.fsPath) throw new Error('context.extensionPath != extensionUri.fsPath');\n\
+             \x20 if (!(context.extension.extensionUri instanceof vscode.Uri)) throw new Error('extension.extensionUri is not a vscode.Uri');\n\
+             \x20 if (!(context.globalStorageUri instanceof vscode.Uri) || context.globalStorageUri.fsPath !== '/ud/User/globalStorage/acme.ctx') throw new Error('globalStorageUri ' + (context.globalStorageUri && context.globalStorageUri.fsPath));\n\
+             \x20 if (!(context.storageUri instanceof vscode.Uri) || context.storageUri.fsPath !== '/ud/User/workspaceStorage/ws1/acme.ctx') throw new Error('storageUri ' + (context.storageUri && context.storageUri.fsPath));\n\
+             \x20 if (!(context.logUri instanceof vscode.Uri) || context.logUri.fsPath !== '/ud/logs/acme.ctx') throw new Error('logUri ' + (context.logUri && context.logUri.fsPath));\n\
+             \x20 globalThis.__ctxPath = context.extensionUri.fsPath;\n\
+             };",
+        );
+        let entry = dir.join("entry.js");
+        engine.activate_module("acme.ctx", &entry, &dir, &[]).unwrap();
+        let expected = dir.canonicalize().unwrap().to_string_lossy().replace('\\', "/");
+        engine
+            .eval(&format!(
+                "if (globalThis.__ctxPath !== {}) throw new Error('fsPath ' + globalThis.__ctxPath + ' != {}');",
+                serde_json::to_string(&expected).unwrap(),
+                expected,
+            ))
             .unwrap();
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -462,7 +513,7 @@ mod tests {
              };",
         );
         let entry = dir.join("entry.js");
-        engine.activate_module("acme.actions", &entry, &[]).unwrap();
+        engine.activate_module("acme.actions", &entry, &entry.parent().unwrap(), &[]).unwrap();
         // Documents the host has open arrive through the ExtHostDocumentsAndEditors delta feed;
         // the facade answers makeTextDocument only for known documents, so feed the open file.
         engine.feed(
@@ -511,11 +562,11 @@ mod tests {
         let entry = dir.join("entry.js");
 
         engine
-            .activate_module("acme.gated-a", &entry, &["testProposal".to_string()])
+            .activate_module("acme.gated-a", &entry, &entry.parent().unwrap(), &["testProposal".to_string()])
             .unwrap();
 
         let error = engine
-            .activate_module("acme.gated-b", &entry, &[])
+            .activate_module("acme.gated-b", &entry, &entry.parent().unwrap(), &[])
             .unwrap_err();
         let message = format!("{error:#}");
         assert!(
@@ -531,7 +582,7 @@ mod tests {
 
         // A's gate is unaffected by B's rejection: the slot is re-stamped on every activation.
         engine
-            .activate_module("acme.gated-a2", &entry, &["testProposal".to_string()])
+            .activate_module("acme.gated-a2", &entry, &entry.parent().unwrap(), &["testProposal".to_string()])
             .unwrap();
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -566,10 +617,10 @@ mod tests {
         }
 
         engine
-            .activate_module("acme.iso-a", &root.join("exta/entry.js"), &[])
+            .activate_module("acme.iso-a", &root.join("exta/entry.js"), &root.join("exta/entry.js").parent().unwrap(), &[])
             .unwrap();
         engine
-            .activate_module("acme.iso-b", &root.join("extb/entry.js"), &[])
+            .activate_module("acme.iso-b", &root.join("extb/entry.js"), &root.join("extb/entry.js").parent().unwrap(), &[])
             .unwrap();
         engine
             .eval(
@@ -618,7 +669,7 @@ mod tests {
         );
 
         engine
-            .activate_module("acme.cycle", &dir.join("entry.js"), &[])
+            .activate_module("acme.cycle", &dir.join("entry.js"), &dir.join("entry.js").parent().unwrap(), &[])
             .unwrap();
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -640,7 +691,7 @@ mod tests {
         );
         write(&dir, "badpkg/package.json", "{ this is not json");
         let error = Engine::new("0.0.0-test")
-            .activate_module("acme.fuzz-badpkg", &dir.join("entry.js"), &[])
+            .activate_module("acme.fuzz-badpkg", &dir.join("entry.js"), &dir.join("entry.js").parent().unwrap(), &[])
             .unwrap_err();
         assert!(
             !format!("{error:#}").is_empty(),
@@ -656,7 +707,7 @@ mod tests {
         );
         write(&dir, "badindex/index.js", "exports.x = ;");
         let error = Engine::new("0.0.0-test")
-            .activate_module("acme.fuzz-badindex", &dir.join("entry.js"), &[])
+            .activate_module("acme.fuzz-badindex", &dir.join("entry.js"), &dir.join("entry.js").parent().unwrap(), &[])
             .unwrap_err();
         assert!(
             !format!("{error:#}").is_empty(),
@@ -672,7 +723,7 @@ mod tests {
         );
         fs::create_dir_all(dir.join("emptydir")).unwrap();
         let error = Engine::new("0.0.0-test")
-            .activate_module("acme.fuzz-empty", &dir.join("entry.js"), &[])
+            .activate_module("acme.fuzz-empty", &dir.join("entry.js"), &dir.join("entry.js").parent().unwrap(), &[])
             .unwrap_err();
         assert!(
             !format!("{error:#}").is_empty(),

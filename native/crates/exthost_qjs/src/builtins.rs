@@ -1880,7 +1880,7 @@ if (globalThis.__http_srv.method !== 'POST'
             ],
         );
         engine
-            .activate_module("acme.createrequire", &dir.join("entry.mjs"), &[])
+            .activate_module("acme.createrequire", &dir.join("entry.mjs"), &dir.join("entry.mjs").parent().unwrap(), &[])
             .unwrap();
         engine
             .eval("if (globalThis.__create_require_ok !== true) throw new Error('createRequire fixture incomplete');")
@@ -1983,7 +1983,7 @@ if (globalThis.__deferred_import.indexOf("'worker_threads'") === -1) throw new E
             )],
         );
         let error = engine
-            .activate_module("acme.deferred", &dir.join("entry.mjs"), &[])
+            .activate_module("acme.deferred", &dir.join("entry.mjs"), &dir.join("entry.mjs").parent().unwrap(), &[])
             .unwrap_err();
         assert!(
             format!("{error:#}").contains("worker_threads")
@@ -1998,7 +1998,7 @@ if (globalThis.__deferred_import.indexOf("'worker_threads'") === -1) throw new E
             )],
         );
         engine
-            .activate_module("acme.after", &cjs_dir.join("entry.js"), &[])
+            .activate_module("acme.after", &cjs_dir.join("entry.js"), &cjs_dir.join("entry.js").parent().unwrap(), &[])
             .unwrap();
         engine
             .eval("if (globalThis.__after_deferred !== true) throw new Error('engine did not survive a deferred load');")
@@ -2023,7 +2023,7 @@ if (globalThis.__deferred_import.indexOf("'worker_threads'") === -1) throw new E
             ],
         );
         engine
-            .activate_module("acme.dotenv", &dir.join("entry.js"), &[])
+            .activate_module("acme.dotenv", &dir.join("entry.js"), &dir.join("entry.js").parent().unwrap(), &[])
             .unwrap();
         engine
             .eval("if (globalThis.__dotenv_clean !== true) throw new Error('.env hygiene fixture incomplete');")
@@ -2126,7 +2126,7 @@ exports.activate = function () {};
             )],
         );
         engine
-            .activate_module("acme.spawner", &dir.join("entry.js"), &[])
+            .activate_module("acme.spawner", &dir.join("entry.js"), &dir.join("entry.js").parent().unwrap(), &[])
             .unwrap();
 
         // Registered synchronously at spawn, attributed to the activating extension.

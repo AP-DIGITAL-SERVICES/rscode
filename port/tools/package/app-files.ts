@@ -281,24 +281,27 @@ export function displayVersion(product: { version: string; release: number }) {
 	return `${numbers}.${product.release}${quality ? `-${quality}` : ''}`;
 }
 
-// The update archive's feed entries (port/notes.md "Update feed"), written next to `archive`: the archive goes on the
-// release tagged TAG (default v<display version>), the entries on the feeds the GitHub release channels read.
+// The Factory update manifest (port/notes.md "Update feed"), written next to `archive` under its channel: the same
+// `update-manifest.json` the Factory pipeline's `ide-publish-manifest.sh` writes and update.rs `parse_feed` reads.
+// `platforms` accumulates one entry per platform/arch, so packaging the two arches of a release merges into one file.
 export async function writeFeedEntries(archive: string, product: { version: string; release: number; commit: string; date: string; quality: string; updateUrl: string }, platform: string, arch: string) {
 	const dir = dirname(archive);
-	const prerelease = product.quality !== 'stable';
-	const sha256hash = new Bun.CryptoHasher('sha256').update(await Bun.file(archive).arrayBuffer()).digest('hex');
-	const tag = process.env.TAG ?? `v${displayVersion(product)}`;
-	// productVersion stays semver: builds from before `release` parse it as one and ignore the field.
-	const entry = { version: product.commit, productVersion: product.version, release: product.release, timestamp: Date.parse(product.date), url: `${product.updateUrl}/download/${tag}/${basename(archive)}`, sha256hash, prerelease };
-	const latestFeed = `${platform}-${arch}.json`;
-	const preReleaseFeed = `${platform}-${arch}-prerelease.json`;
-	const feeds = prerelease ? [preReleaseFeed] : [latestFeed, preReleaseFeed];
-	// A pre-release leaves no stable entry of an earlier run behind.
-	rmSync(join(dir, latestFeed), { force: true });
-	for (const feed of feeds) {
-		writeFileSync(join(dir, feed), JSON.stringify(entry, null, '\t'));
-	}
-	console.log(`update: ${archive} (${sha256hash}), ${feeds.join(', ')} for ${prerelease ? 'a pre-release' : 'a release'} tagged ${tag}`);
+	// The Factory's channels: a stable build on `stable`, an Insiders one on `dev` (update.rs `feed_url`).
+	const channel = product.quality === 'stable' ? 'stable' : 'dev';
+	const target = `${platform}-${arch}`;
+	const version = displayVersion(product);
+	const sha256 = new Bun.CryptoHasher('sha256').update(await Bun.file(archive).arrayBuffer()).digest('hex');
+	const file = join(dir, channel, 'update-manifest.json');
+	const manifest = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : { platforms: {} };
+	manifest.channel = channel;
+	manifest.version = version;
+	manifest.commit = product.commit;
+	manifest.quality = product.quality;
+	manifest.released = product.date;
+	manifest.platforms = { ...(manifest.platforms ?? {}), [target]: { name: basename(archive), url: `${product.updateUrl}/${channel}/${version}/${target}/${basename(archive)}`, sha256 } };
+	mkdirSync(join(dir, channel), { recursive: true });
+	writeFileSync(file, JSON.stringify(manifest, null, '\t'));
+	console.log(`update: ${archive} (${sha256}), ${file} ${target} for the ${channel} channel`);
 }
 
 // Copies the packages `names` resolved from `source` and their dependencies, transitively, as real folders under

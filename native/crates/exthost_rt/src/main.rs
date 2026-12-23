@@ -72,5 +72,11 @@ fn run() -> anyhow::Result<i32> {
         let pgid = exthost_rt::reaper::host_group();
         exthost_rt::reaper::kill_group(pgid);
     }
+    // Leak the session instead of dropping it: llrt_core's `Vm` declares `runtime` before `ctx`, so its
+    // drop frees the QuickJS runtime while facade emitter closures still live in the context, tripping
+    // `JS_FreeRuntime`'s `list_empty(&rt->gc_obj_list)` assertion (the cycle rquickjs-core's
+    // `constructor_new_prototype_no_leak` documents). `main` calls `std::process::exit` right after, so
+    // the OS reclaims everything; nothing in `Session`'s drop has an observable effect worth keeping.
+    std::mem::forget(session);
     Ok(outcome.exit_code())
 }

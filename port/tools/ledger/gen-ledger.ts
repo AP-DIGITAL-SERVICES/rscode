@@ -11,7 +11,7 @@ const tableHeader = '| id | area | milestone | status | gaps | evidence |\n|----
 const rows: { id: string; area: string }[] = [];
 const add = (id: string, area: string) => rows.push({ id, area });
 
-for (const id of ['seam/framing', 'seam/rpc', 'seam/handshake', 'seam/init-data', 'seam/bun-runtime', 'seam/node-control', 'seam/vscode-module-bun']) {
+for (const id of ['seam/framing', 'seam/rpc', 'seam/handshake', 'seam/init-data', 'seam/bun-runtime', 'seam/node-control', 'seam/vscode-module-bun', 'seam/rust-runtime']) {
 	add(id, 'extension host seam');
 }
 

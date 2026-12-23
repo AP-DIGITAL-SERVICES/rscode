@@ -22,3 +22,15 @@ test('the packaged app asks for the microphone and the camera and is signed for 
 test("the bundled cfactory CLI is signed with bun's entitlements", () => {
 	expect(packageApp).toContain('extensions/cfactory/bin/cfactory');
 });
+
+// WI3: the integrated browser tabs run on CEF. CEF spawns its GPU/renderer/plugin processes from helper apps
+// named after the main bundle's CFBundleName; a missing helper or a helper without the V8 entitlements dies at
+// runtime, so the packaging script is the cheapest place to pin the layout down.
+test('the packaged app embeds the CEF framework and its helper apps', () => {
+	expect(packageApp).toContain('Chromium Embedded Framework.framework');
+	// The helper suffix list CEF looks up, spelled the same in embedCef and the signing step.
+	expect(packageApp.match(/\['', ' \(GPU\)', ' \(Renderer\)', ' \(Plugin\)', ' \(Alerts\)'\]/g)).toHaveLength(2);
+	expect(packageApp.match(/Helper\$\{suffix\}/g)).toHaveLength(2);
+	expect(packageApp).toContain('LSBackgroundOnly');
+	expect(packageApp).toContain('rscode.helper.entitlements');
+});

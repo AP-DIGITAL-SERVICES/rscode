@@ -1,9 +1,9 @@
-//! platform/update (update.ts, abstractUpdateService.ts, updateService.darwin.ts) for the port's macOS app: the feed
-//! at product.json `updateUrl` names the newest build, which is downloaded in the background, verified and installed
-//! by a helper after the app quits. On Linux (updateService.linux.ts) and from the Windows archive a found build
-//! waits in AvailableForDownload and Download opens its link in the browser. A Windows user setup install
-//! (updateService.win32.ts) downloads the setup, and Restart to Update runs it. The feed format is in port/notes.md
-//! ("Update feed").
+//! platform/update (update.ts, abstractUpdateService.ts, updateService.darwin.ts) for the port's macOS app: the
+//! Factory update manifest at product.json `updateUrl` names the newest build, which is downloaded in the background,
+//! verified and installed by a helper after the app quits. On Linux (updateService.linux.ts) and from the Windows
+//! archive a found build waits in AvailableForDownload and Download opens its link in the browser. A Windows user
+//! setup install (updateService.win32.ts) downloads the setup, and Restart to Update runs it. The manifest format is in
+//! port/notes.md ("Update feed").
 
 pub mod install;
 pub mod unattended_restart;
@@ -104,51 +104,72 @@ impl Build {
     }
 }
 
-/// The feed of a release channel (port addition, `update.releaseChannel`) under product.json `updateUrl`, a GitHub
-/// repository's releases URL: `latest` is the newest release not marked pre-release (GitHub's `releases/latest`);
-/// `pre-release` is the asset every release also puts on the release tagged `pre-release`. Each `platform` (VS Code's
-/// target platform the app was built for, `darwin-arm64` or `darwin-x64`) has its own feed.
-pub fn feed_url(update_url: &str, platform: &str, channel: &str) -> String {
+/// The update manifest of a release channel (port addition, `update.releaseChannel`) under product.json `updateUrl`,
+/// the Factory downloads CDN: one `update-manifest.json` per channel carrying every platform's artifact under
+/// `platforms` (the Factory pipeline's `ide-publish-manifest.sh` writes it; port/tools/package/app-files.ts
+/// `writeFeedEntries` writes the same JSON next to the archive). The port's two channels map onto the Factory's:
+/// `latest` (stable) → `stable`, `pre-release` → `dev`.
+pub fn feed_url(update_url: &str, channel: &str) -> String {
     let update_url = update_url.trim_end_matches('/');
-    match channel {
-        "pre-release" => format!("{update_url}/download/pre-release/{platform}-prerelease.json"),
-        _ => format!("{update_url}/latest/download/{platform}.json"),
-    }
+    let channel = if channel == "pre-release" { "dev" } else { "stable" };
+    format!("{update_url}/{channel}/update-manifest.json")
 }
 
-/// The feed's answer for `build`: its update when its (VS Code version, release, timestamp) is higher, in that order; a
-/// lower one is never an update, so a channel switch does not downgrade. An entry without `release` is release 0. 204 is upstream's "no update"; 401, 403 and 404
-/// are a missing or private release.
-pub fn parse_feed(feed_url: &str, status: u16, body: &[u8], build: &Build) -> anyhow::Result<Option<Update>> {
+/// The manifest's answer for `build`: its update when its (VS Code version, release, timestamp) is higher, in that
+/// order; a lower one is never an update, so a channel switch does not downgrade. The manifest's `version` is the
+/// display version (`with_release`), whose fourth number is the release and whose `-quality` suffix is the VS Code
+/// quality; the artifact is `platforms[platform]` (VS Code's target platform name, `darwin-arm64` or `darwin-x64`;
+/// `-user` after it on Windows). 204 is upstream's "no update"; 401, 403 and 404 are a missing or private manifest.
+pub fn parse_feed(feed_url: &str, status: u16, body: &[u8], platform: &str, build: &Build) -> anyhow::Result<Option<Update>> {
     match status {
         200 => {}
         204 | 401 | 403 | 404 => return Ok(None),
         _ => bail!("Server returned {status}"),
     }
-    let feed: Value = serde_json::from_slice(body).context("The update feed is not JSON")?;
+    let feed: Value = serde_json::from_slice(body).context("The update manifest is not JSON")?;
     let text = |key: &str| feed[key].as_str().filter(|value| !value.is_empty());
-    // checkForUpdateNoDownload: an entry without url, version or productVersion is no update.
-    let (Some(version), Some(product_version), Some(url), Some(timestamp)) = (text("version"), text("productVersion"), text("url"), feed["timestamp"].as_i64()) else {
+    // checkForUpdateNoDownload: a manifest without a version, a commit or a release date is no update.
+    let (Some(display), Some(version), Some(released)) = (text("version"), text("commit"), text("released")) else {
         return Ok(None);
     };
-    let sha256hash = text("sha256hash").filter(|hash| hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())).context("The update feed has no SHA-256 hash")?;
+    let timestamp = chrono::DateTime::parse_from_rfc3339(released).context("The update manifest has no release date")?.timestamp_millis();
+    // The manifest carries one artifact per platform under `platforms`; the running platform picks its own.
+    let Some(artifact) = feed["platforms"].get(platform) else {
+        return Ok(None);
+    };
+    let Some(url) = artifact["url"].as_str().filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    let sha256hash = artifact["sha256"].as_str().filter(|hash| hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())).context("The update manifest has no SHA-256 hash")?;
     let url = url::Url::parse(feed_url)?.join(url)?;
     let loopback = matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
     if url.scheme() != "https" && !(url.scheme() == "http" && loopback) {
         bail!("The update URL must use https: {url}");
     }
-    let candidate = semver::Version::parse(product_version).with_context(|| format!("The update's version {product_version} is not a semantic version"))?;
-    let release = match feed.get("release") {
-        None => 0,
-        Some(release) => release.as_u64().with_context(|| format!("The update's release {release} is not a non-negative integer"))?,
-    };
+    let (candidate, release) = split_display_version(display)?;
     if (&candidate, release, timestamp) <= (&build.version, build.release, build.timestamp) {
         return Ok(None);
     }
-    Ok(Some(Update { version: version.into(), product_version: crate::product::with_release(product_version, release), timestamp, url: url.into(), sha256hash: sha256hash.to_ascii_lowercase() }))
+    Ok(Some(Update { version: version.into(), product_version: display.into(), timestamp, url: url.into(), sha256hash: sha256hash.to_ascii_lowercase() }))
 }
 
-/// GETs the feed through curl (redirects followed, as a GitHub `releases/latest/download` URL needs): status and body.
+/// A display version (`1.148.0`, `1.148.0.2`, `1.148.0.2-insider`) as product.json splits it: the VS Code semantic
+/// version (its `-quality` suffix kept) and the release after its patch number (0 when it carries none).
+fn split_display_version(display: &str) -> anyhow::Result<(semver::Version, u64)> {
+    let (numbers, quality) = display.split_once('-').map_or((display, None), |(numbers, quality)| (numbers, Some(quality)));
+    let parts: Vec<&str> = numbers.split('.').collect();
+    let (base, release) = match parts.as_slice() {
+        [major, minor, patch, release] => (format!("{major}.{minor}.{patch}"), release.parse::<u64>().with_context(|| format!("The update's release {release} is not a non-negative integer"))?),
+        _ => (numbers.to_owned(), 0),
+    };
+    let version = match quality {
+        Some(quality) => format!("{base}-{quality}"),
+        None => base,
+    };
+    Ok((semver::Version::parse(&version).with_context(|| format!("The update's version {display} is not a semantic version"))?, release))
+}
+
+/// GETs the manifest through curl (redirects followed, as a CDN URL may need): status and body.
 pub fn fetch_feed(url: &str) -> anyhow::Result<(u16, Vec<u8>)> {
     let mut command = Command::new(CURL);
     command.args(["-sSL", "--max-time", "30", "-w", "\n%{http_code}", url]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -504,12 +525,12 @@ impl UpdateService {
 fn find_update(config: &Config, channel: &str) -> anyhow::Result<Option<Update>> {
     #[cfg(target_os = "macos")]
     install::check_writable(&config.bundle)?;
-    let url = feed_url(&config.update_url, &config.platform, channel);
+    let url = feed_url(&config.update_url, channel);
     let (status, body) = fetch_feed(&url)?;
     if status != 200 {
         eprintln!("[update] {url} answered {status}: no update");
     }
-    parse_feed(&url, status, &body, &config.build)
+    parse_feed(&url, status, &body, &config.platform, &config.build)
 }
 
 /// Downloads the zip into `<ShipIt>/update` with curl, reporting its progress, then verifies it
