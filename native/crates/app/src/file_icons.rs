@@ -138,7 +138,7 @@ impl FileIconTheme {
     /// sitting on the baseline of a line of `font_size` text. `None` when the theme has no glyph for the file.
     pub fn file_icon(&self, path: &Path, language_id: &str, kind: ThemeKind, font_size: f32, line_height: f32, foreground: Rgba) -> Option<Div> {
         path.file_name()?;
-        self.icon(self.definition_id(&path.to_string_lossy().to_lowercase(), language_id, kind)?, font_size, line_height, foreground)
+        self.icon(self.definition_id(&path.to_string_lossy(), language_id, kind)?, font_size, line_height, foreground)
     }
 
     pub fn has_file_icons(&self) -> bool {
@@ -194,7 +194,13 @@ impl FileIconTheme {
 
     /// Specificity as in `definition_id`; `expanded` is `.monaco-tl-twistie.collapsible:not(.collapsed) + .monaco-tl-contents`.
     fn folder_definition_id(&self, folder: FolderIcon, kind: ThemeKind) -> Option<&str> {
-        let path = folder.path.to_string_lossy().to_lowercase();
+        self.folder_definition_id_for(folder, kind, cfg!(windows))
+    }
+
+    /// `windows` selects `Path`'s `\` separator normalization; tests pass it explicitly to cover Windows paths on
+    /// every host.
+    fn folder_definition_id_for(&self, folder: FolderIcon, kind: ThemeKind, windows: bool) -> Option<&str> {
+        let path = crate::languages::resource_path(&folder.path.to_string_lossy(), windows);
         let (name, parent) = name_and_parent(&path);
         let mut candidates: Vec<(usize, &String)> = Vec::new();
         for (section, qualifier) in self.sections(kind) {
@@ -218,10 +224,16 @@ impl FileIconTheme {
     }
 
     /// The highest CSS specificity wins; on a tie the rule written later, so the light and high contrast sections
-    /// (collected after the base one) and within a section file names over extensions over languages. `path` is
-    /// lowercase; a key's parent folder (`dir/name`) adds its `-name-dir-icon` class.
+    /// (collected after the base one) and within a section file names over extensions over languages. A key's
+    /// parent folder (`dir/name`) adds its `-name-dir-icon` class.
     fn definition_id(&self, path: &str, language_id: &str, kind: ThemeKind) -> Option<&str> {
-        let (name, parent) = name_and_parent(path);
+        self.definition_id_for(path, language_id, kind, cfg!(windows))
+    }
+
+    /// `windows` selects `Path`'s `\` separator normalization, as in `folder_definition_id_for`.
+    fn definition_id_for(&self, path: &str, language_id: &str, kind: ThemeKind, windows: bool) -> Option<&str> {
+        let path = crate::languages::resource_path(path, windows);
+        let (name, parent) = name_and_parent(&path);
         let mut candidates: Vec<(usize, &String)> = Vec::new();
         for (section, qualifier) in self.sections(kind) {
             // `.show-file-icons` (+ `.vs` / `.hc-black`) then the classes each selector lists.
@@ -293,12 +305,10 @@ impl Associations {
 
 /// getIconClasses.ts `fileIconDirectoryRegex`: the last segment and the one before it, if any.
 fn name_and_parent(path: &str) -> (&str, Option<&str>) {
-    let mut parts = path.rsplit(|c| c == '/' || c == '\\');
-
-    let name = parts.next().unwrap_or(path);
-    let parent = parts.next().filter(|p| !p.is_empty());
-
-    (name, parent)
+    match path.rsplit_once('/') {
+        Some((dir, name)) => (name, dir.rsplit('/').next().filter(|parent| !parent.is_empty())),
+        None => (path, None),
+    }
 }
 
 /// The key's own entry and its `parent/key` entry (handleParentFolder), the latter one class more specific.
@@ -527,5 +537,54 @@ mod tests {
         let folder = |path, is_root| theme.folder_definition_id(FolderIcon { path: Path::new(path), is_root, expanded: false }, ThemeKind::Dark);
         assert_eq!(folder("/w/packages/src", false), Some("_pkg_src"));
         assert_eq!(folder("/w/src", false), Some("_src"));
+    }
+
+    #[test]
+    fn windows_backslash_paths_match_file_and_folder_icons() {
+        let map = |entries: &[(&str, &str)]| entries.iter().map(|(key, id)| (key.to_string(), id.to_string())).collect();
+        let base = Associations {
+            file: Some("_default".into()),
+            folder: Some("_folder".into()),
+            folder_expanded: Some("_folder_open".into()),
+            file_names: map(&[("package.json", "_json"), ("app/package.json", "_app_json")]),
+            file_extensions: map(&[("ts", "_ts"), ("test/ts", "_test_ts")]),
+            folder_names: map(&[("src", "_src"), ("packages/src", "_pkg_src")]),
+            folder_names_expanded: map(&[("src", "_src_open")]),
+            ..Default::default()
+        };
+        let ids = ["_default", "_folder", "_folder_open", "_json", "_app_json", "_ts", "_test_ts", "_src", "_pkg_src", "_src_open"];
+        let definitions = ids.into_iter().map(|id| (id.to_string(), IconDefinition { outline: None, image: None, mask: None, color: None })).collect();
+        let theme = FileIconTheme {
+            id: String::new(),
+            base,
+            light: Associations::default(),
+            high_contrast: Associations::default(),
+            definitions,
+            font_scale: 1.5,
+            uses_current_color: false,
+            hides_explorer_arrows: false,
+        };
+        let file = |path, language_id| theme.definition_id_for(path, language_id, ThemeKind::Dark, true);
+        assert_eq!(file(r"C:\Users\a\project\package.json", "json"), Some("_json"));
+        assert_eq!(file(r"C:\Users\a\project\app\package.json", "json"), Some("_app_json"));
+        assert_eq!(file(r"C:\Users\a\project\app\nested\package.json", "json"), Some("_json"));
+        assert_eq!(file(r"C:\Users\a\project\test\a.ts", "typescript"), Some("_test_ts"));
+        assert_eq!(file(r"C:\Users\a\project\a.ts", "typescript"), Some("_ts"));
+        assert_eq!(file(r"C:\Users\a\project\notes.unknown", "plaintext"), Some("_default"));
+        let folder = |path, is_root, expanded| {
+            theme.folder_definition_id_for(FolderIcon { path: Path::new(path), is_root, expanded }, ThemeKind::Dark, true)
+        };
+        assert_eq!(folder(r"C:\Users\a\project\packages\src", false, false), Some("_pkg_src"));
+        assert_eq!(folder(r"C:\Users\a\project\src", false, false), Some("_src"));
+        assert_eq!(folder(r"C:\Users\a\project\src", false, true), Some("_src_open"));
+        assert_eq!(folder(r"C:\Users\a\project\src\nested", false, false), Some("_folder"));
+        assert_eq!(folder(r"C:\Users\a\project\workspace", true, false), Some("_folder"));
+        assert_eq!(folder(r"C:\Users\a\project\workspace", true, true), Some("_folder_open"));
+        // On POSIX a backslash is a filename character, not a separator (getIconClasses.ts matches `/` only).
+        assert_eq!(theme.definition_id_for(r"/w/dir/app\package.json", "json", ThemeKind::Dark, false), Some("_default"));
+        assert_eq!(
+            theme.folder_definition_id_for(FolderIcon { path: Path::new(r"/w/a\src"), is_root: false, expanded: false }, ThemeKind::Dark, false),
+            Some("_folder")
+        );
     }
 }
