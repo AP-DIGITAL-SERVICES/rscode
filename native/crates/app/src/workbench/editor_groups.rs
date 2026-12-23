@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 
 use super::Workbench;
 use crate::editor::minimap::MinimapLayoutInfo;
+use super::extension_editor::EXTENSION_EDITOR_SCHEME;
 use super::search_editor_view::SEARCH_EDITOR_SCHEME;
 use super::webview_panels::WEBVIEW_PANEL_SCHEME;
 use crate::commands::Outcome;
@@ -523,7 +524,11 @@ impl Workbench {
 
     /// editorCommands.ts `splitEditor`: a new group beside the active one with a copy of its active editor, focused.
     pub(super) fn split_editor(&mut self, direction: Direction, window: &mut Window, cx: &mut Context<Self>) {
-        let copy = self.editors.active_tab().is_some_and(|tab| copies_into_split(&tab.document().scheme));
+        let copy = self.editors.active_tab().is_some_and(|tab| {
+            let scheme = &tab.document().scheme;
+            // ExtensionsInput is a Singleton for Split Editor, not the explicit copy-to-group command.
+            scheme != EXTENSION_EDITOR_SCHEME && copies_into_split(scheme)
+        });
         let source = self.editors.id;
         let source_tab = self.editors.active_tab().map(|tab| tab.model_id);
         let group = self.editors.add_group(copy);
