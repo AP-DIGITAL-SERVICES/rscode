@@ -395,11 +395,7 @@ impl Offscreen {
                 return;
             }
             cx.stop_propagation();
-            // GDK's smooth deltas count lines down and right; WebKitGTK scrolls 40 pixels per line.
-            let (x, y) = match event.delta {
-                ScrollDelta::Lines(lines) | ScrollDelta::Pages(lines) => (-f64::from(lines.x), -f64::from(lines.y)),
-                ScrollDelta::Pixels(pixels) => (-f64::from(f32::from(pixels.x)) / 40., -f64::from(f32::from(pixels.y)) / 40.),
-            };
+            let (x, y) = gdk_scroll_delta(event.delta);
             view.send_scroll(event.position - origin, x, y, event.modifiers);
         });
     }
@@ -1351,6 +1347,21 @@ fn is_own_connection(table: &str, client: SocketAddrV4, proxy_port: u16, uid: u3
     })
 }
 
+/// gpui_platform_linux's `SCROLL_LINES`: the lines GPUI's X11 and Wayland backends scroll per wheel notch.
+const GPUI_LINES_PER_NOTCH: f64 = 3.;
+
+/// The smooth delta GDK would have given the view for a GPUI wheel event: GDK counts notches down and right, one per
+/// detent (XI2 valuator steps, Wayland `value120 / 120`), where GPUI counts three lines per notch. Sent as GPUI's
+/// lines, a notch reached the page as three units, about 222 pixels of `deltaY` where WebKitGTK gives a page 74 to 81
+/// for its own notch, and Ctrl+wheel zoomed PDF.js about nine times per notch (rscode#1218). A touchpad's pixels go as
+/// before, 40 to a unit.
+fn gdk_scroll_delta(delta: ScrollDelta) -> (f64, f64) {
+    match delta {
+        ScrollDelta::Lines(lines) | ScrollDelta::Pages(lines) => (-f64::from(lines.x) / GPUI_LINES_PER_NOTCH, -f64::from(lines.y) / GPUI_LINES_PER_NOTCH),
+        ScrollDelta::Pixels(pixels) => (-f64::from(f32::from(pixels.x)) / 40., -f64::from(f32::from(pixels.y)) / 40.),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::net::{Ipv4Addr, SocketAddrV4};
@@ -1359,6 +1370,15 @@ mod tests {
     use gtk::gdk;
 
     use super::{GdkPointer, OffscreenState, Pointer, ProxyAuth, authorize_proxy_client, gdk_pointer, is_own_connection, proxy_credentials, read_image, unpremultiply_bgra};
+
+    /// One GPUI wheel notch (three lines) is one GDK notch, which WebKitGTK scrolls about 76 pixels.
+    #[test]
+    fn a_wheel_notch_reaches_the_view_as_one_gdk_notch() {
+        use gpui::{ScrollDelta, point, px};
+        assert_eq!(super::gdk_scroll_delta(ScrollDelta::Lines(point(0., -3.))), (-0., 1.));
+        assert_eq!(super::gdk_scroll_delta(ScrollDelta::Lines(point(3., 1.5))), (-1., -0.5));
+        assert_eq!(super::gdk_scroll_delta(ScrollDelta::Pixels(point(px(0.), px(-80.)))), (-0., 2.));
+    }
 
     #[test]
     fn unpremultiply_matches_the_division_for_every_alpha_and_channel() {
