@@ -245,6 +245,41 @@ fn hide_unchanged_regions_collapses_both_sides(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// rscode#1558: a reload from disk is one edit over all the lines between its first and last change, which collapses the
+/// regions inside it. The diff shows the new text and hides its unchanged lines.
+#[gpui::test]
+fn a_reload_from_disk_keeps_the_unchanged_regions_apart(cx: &mut TestAppContext) {
+    use files::watcher::{Change, ChangeType};
+    let (dir, workbench, _receiver, cx) = workbench_in("diff-unchanged-reload", cx);
+    let text = |changed: &[usize], deleted: usize| {
+        let line = |line: usize| if changed.contains(&line) { format!("line {line} x\n") } else { format!("line {line}\n") };
+        (1..=100).filter(|&number| number != deleted).map(line).collect::<String>()
+    };
+    let (left, file) = (dir.join("a.txt"), dir.join("b.txt"));
+    std::fs::write(&left, text(&[], 0)).unwrap();
+    std::fs::write(&file, text(&[46, 84, 94], 0)).unwrap();
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.update_setting("diffEditor.hideUnchangedRegions.enabled", json!(true));
+        drop(workbench.execute_command("_workbench.diff", vec![file_uri(&left), file_uri(&file)], window, cx));
+    });
+    cx.run_until_parked();
+    let state = |cx: &mut VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| {
+            let diff = workbench.editors.active_diff().unwrap().diff.as_ref().unwrap();
+            let changes: Vec<String> = diff.diff.changes.iter().map(|change| format!("{}->{}", change.original, change.modified)).collect();
+            (changes, workbench.editors.active().unwrap().folding.hidden().to_vec())
+        })
+    };
+    assert_eq!(state(cx), (vec!["[46,47)->[46,47)".into(), "[84,85)->[84,85)".into(), "[94,95)->[94,95)".into()], vec![0..42, 49..80, 87..90, 97..101]));
+
+    std::fs::write(&file, text(&[46, 84, 92, 94], 40)).unwrap();
+    workbench.update(cx, |workbench, cx| workbench.files_changed(vec![Change { path: file.clone(), kind: ChangeType::Updated }], cx));
+    cx.run_until_parked();
+    let changes = ["[40,41)->[40,40)", "[46,47)->[45,46)", "[84,85)->[83,84)", "[92,93)->[91,92)", "[94,95)->[93,94)"].map(String::from).to_vec();
+    assert_eq!(state(cx), (changes, vec![0..36, 48..79, 96..100]));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[gpui::test]
 fn workbench_diff_opens_in_the_given_column(cx: &mut TestAppContext) {
     let (dir, workbench, _receiver, cx) = workbench_in("diff-column", cx);
