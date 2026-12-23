@@ -1043,6 +1043,7 @@ impl Workbench {
     pub(super) fn restore_notebook_view_state(&mut self, tab: u32) {
         let Some(editor) = self.host.notebooks.editor(tab) else { return };
         let Some(model) = self.host.notebooks.model(&editor.notebook) else { return };
+        let view = self.notebook_views.views.entry(tab).or_default();
         let Some(state) = self.notebook_views.view_states.load(&model.uri_string()) else { return };
         let cells: Vec<(u64, Value)> = model.cells.iter().map(|cell| (cell.handle, cell.uri.clone())).collect();
         let focus = state["focus"].as_u64().map(|focus| focus as usize).filter(|focus| *focus < cells.len()).unwrap_or(0);
@@ -1050,7 +1051,6 @@ impl Workbench {
             editor.focus = focus;
             editor.selections = vec![(focus, focus + 1)];
         }
-        let view = self.notebook_views.views.entry(tab).or_default();
         view.scroll_top = state["scrollPosition"]["top"].as_f64().unwrap_or(0.) as f32;
         view.editing = cells.iter().filter(|(handle, _)| state["editingCells"][handle.to_string()] == true).map(|(handle, _)| *handle).collect();
         view.restore_editor_focus = state["editorFocused"] == true;

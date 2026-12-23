@@ -482,11 +482,20 @@ impl Workbench {
         // Keyed by their place: actionbar.ts keeps the focused item's index when the actions change.
         let mut actions: Vec<_> = items.into_iter().enumerate().map(|(key, (order, action))| (order, self.title_action(bar, &key.to_string(), action, cx))).collect();
         actions.extend(self.terminal_editor_title_action(bar, cx).map(|action| (0., action)));
-        let resource = self.editors.pane_editor().map(|editor| editor.document().uri()).into_iter().collect::<Vec<_>>();
+        let pane = self.editors.pane_editor();
+        let resource = pane.map(|editor| editor.document().uri()).into_iter().collect::<Vec<_>>();
         let foreground = self.color("icon.foreground");
+        // preferences.contribution.ts Open Settings (JSON) (order 1), when Settings is in the editor area.
+        if pane.is_some_and(|editor| editor.document().is(super::modal_editor_group::PREFERENCES_EDITOR_SCHEME, Path::new(super::modal_editor_group::SETTINGS_EDITOR_PATH))) {
+            let id = super::preferences::SWITCH_TO_SETTINGS_JSON;
+            let title = crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/preferences.contribution#openSettingsJson"), "Open Settings (JSON)").into_owned();
+            let icon = crate::menus::CommandIcon::Codicon("go-to-file".into());
+            let button = self.command_button_with_icon(id, Some(&icon), title, Vec::new(), foreground, cx).debug_selector(move || id.into());
+            actions.push((1., self.title_action(bar, &actions.len().to_string(), button, cx)));
+        }
         // preferences.contribution.ts Open Settings (UI) (order 1) on a user, workspace or folder settings file outside a
         // diff editor, and editor.contribution.ts Toggle Layout of a side by side editor, left of Split Editor.
-        let settings_ui = self.editors.pane_editor().filter(|_| self.editors.active_diff().is_none()).and_then(|editor| {
+        let settings_ui = pane.filter(|_| self.editors.active_diff().is_none()).and_then(|editor| {
             let document = editor.document();
             match self.is_user_settings_file(&document.path) {
                 true => Some(("workbench.action.openSettings2", Vec::new())),
