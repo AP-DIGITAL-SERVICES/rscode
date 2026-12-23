@@ -86,6 +86,29 @@ fn find_in_files_searches_the_folder_with_the_options(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// searchView.ts `validateQuery` reports the first missing folder in the query after restricting it to open editors.
+#[gpui::test]
+fn missing_open_editor_folder_is_the_search_error(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = search("search-missing-open-folder", cx);
+    let outside = dir.with_extension("outside");
+    std::fs::create_dir(&outside).unwrap();
+    let file = outside.join("only.txt");
+    std::fs::write(&file, "alpha").unwrap();
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_file(file, true, window, cx));
+    cx.run_until_parked();
+    std::fs::remove_dir_all(&outside).unwrap();
+
+    let config = crate::search_editor::SearchConfiguration { query: "alpha".into(), only_open_editors: true, ..Default::default() };
+    let expected = format!("Search path not found: {}", outside.display());
+    workbench.update(cx, |workbench, _| {
+        assert_eq!(workbench.text_query(&config).unwrap_err(), expected);
+        // A window with no workspace used to index an empty folder list on this error path.
+        workbench.folder = None;
+        assert_eq!(workbench.text_query(&config).unwrap_err(), expected);
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// queryBuilder.ts `commonQuery` with `onlyOpenEditors` takes the resources of `editorGroupsService.groups`, every
 /// group's: a file open only in another group is searched.
 #[gpui::test]

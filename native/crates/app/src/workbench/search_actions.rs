@@ -928,11 +928,16 @@ impl Workbench {
         // `./name` names it) is not searched on disk.
         let other_schemes: Vec<&Path> = self.workspace().iter().flat_map(|workspace| &workspace.folders).filter(|folder| folder.local_path().is_none()).map(|folder| folder.fs_path()).collect();
         query.folder_queries.retain(|folder_query| !other_schemes.contains(&folder_query.folder.as_path()));
-        let searched = query.folder_queries.len();
-        query.folder_queries.retain(|folder_query| folder_query.folder.exists());
-        if searched > 0 && query.folder_queries.is_empty() {
-            let missing = search_paths::expanded_text_query(&pattern, &workspace, include, exclude, &options, &setting).map(|query| query.folder_queries[0].folder.clone());
-            return Err(crate::nls::localize_args("vs/workbench/contrib/search/browser/searchView#searchPathNotFoundError", "Search path not found: {0}", &[&missing.unwrap_or_default().to_string_lossy()]));
+        let mut first_missing = None;
+        query.folder_queries.retain(|folder_query| {
+            if folder_query.folder.exists() {
+                return true;
+            }
+            first_missing.get_or_insert_with(|| folder_query.folder.clone());
+            false
+        });
+        if query.folder_queries.is_empty() && let Some(missing) = first_missing {
+            return Err(crate::nls::localize_args("vs/workbench/contrib/search/browser/searchView#searchPathNotFoundError", "Search path not found: {0}", &[&missing.to_string_lossy()]));
         }
         Ok(query)
     }
