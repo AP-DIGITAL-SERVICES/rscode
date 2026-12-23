@@ -736,6 +736,10 @@ impl ExtensionHost {
         let mut listener = Listener::bind(&socket_path)?;
 
         let mut command = background_command(runtime.executable());
+        match std::env::current_exe() {
+            Ok(path) => command.env("VSCODE_EXEC_PATH", path),
+            Err(_) => command.env_remove("VSCODE_EXEC_PATH"),
+        };
         command
             .args(runtime.runtime_args())
             .args(options.extra_args)
