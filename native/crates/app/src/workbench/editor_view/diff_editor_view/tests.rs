@@ -53,6 +53,7 @@ fn workbench_diff_opens_a_diff_editor_of_two_files(cx: &mut TestAppContext) {
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.diff", vec![a.clone(), b.clone(), json!("DIFF")], window, cx)));
     cx.run_until_parked();
 
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.visible_editor_ids()), ["workbench.editors.textDiffEditor"]);
     let (names, active, changes) = workbench.read_with(cx, |workbench, _| {
         let names: Vec<String> = workbench.editors.editors.iter().map(|editor| workbench.editor_name(editor)).collect();
         let active = workbench.editors.active().unwrap().document().name();

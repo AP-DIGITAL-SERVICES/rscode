@@ -529,7 +529,11 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
         // Once per platform window, not per workbench: the callback has no entity to end with, and a window that
         // loads another workbench (`load_in_window`) keeps it.
         workbench::title_bar_style::refresh_on_decorations_change(window);
-        cx.new(|cx| build_workbench(prepared, window, cx))
+        cx.new(|cx| {
+            let workbench = build_workbench(prepared, window, cx);
+            workbench.report_startup_timings(None, cx);
+            workbench
+        })
     })?;
     if minimized {
         window.update(cx, |_, window, _| window.minimize_window())?;
@@ -547,7 +551,12 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
 #[cfg(not(test))]
 pub(crate) fn load_in_window(handle: gpui::AnyWindowHandle, request: WindowRequest, activate: bool, cx: &mut App) -> anyhow::Result<()> {
     let (prepared, _) = prepare_window(request, cx)?;
-    workbench::host::replace_workbench(handle, activate, cx, |window, cx| build_workbench(prepared, window, cx))
+    workbench::host::replace_workbench(handle, activate, cx, |window, cx| {
+        let workbench = build_workbench(prepared, window, cx);
+        // A reload leaves the window where it is, another folder brings it to the front (`relaunch_with`).
+        workbench.report_startup_timings(Some(if activate { "ReopenedWindow" } else { "ReloadedWindow" }), cx);
+        workbench
+    })
 }
 
 /// A window's request with what `prepare_window` read for it: everything its workbench starts from but the platform

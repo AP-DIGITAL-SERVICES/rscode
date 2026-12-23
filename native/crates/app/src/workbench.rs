@@ -280,6 +280,7 @@ pub(crate) mod inspect_tokens;
 mod gutter_mouse;
 mod word_wrap;
 mod smooth_scrolling;
+mod startup_timings;
 mod sticky_outline;
 mod save_conflict;
 mod editor_state;
