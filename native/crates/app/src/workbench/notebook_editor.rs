@@ -1492,7 +1492,7 @@ impl Workbench {
         let handle = cell.handle;
         let inactive = !self.editors.active().is_some_and(|active| std::ptr::eq(active, editor));
         let text_height = height - layout::EDITOR_TOP_PADDING - layout::EDITOR_BOTTOM_PADDING;
-        self.first_code_editor_height(editor.model_id, text_height);
+        self.set_code_editor_height(editor.model_id, text_height);
         // The box's 1px border takes layout space here and none upstream (an outline), so the text starts 1px higher and
         // 1px further left.
         div().absolute().left(px(-1.)).right_0().top(px(layout::EDITOR_TOP_PADDING - 1.)).h(px(text_height)).flex().overflow_hidden()

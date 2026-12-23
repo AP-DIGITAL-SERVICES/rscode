@@ -1625,7 +1625,9 @@ impl Workbench {
             .child(
                 canvas(
                     move |bounds, window, cx| {
-                        let (width, height) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+                        // Read when painting: an unfocused cell editor is built before its body sets this frame's height.
+                        let given_height = laid_out.read(cx).code_editor_height(group, model_id);
+                        let (width, height) = (f32::from(bounds.size.width), given_height.unwrap_or(f32::from(bounds.size.height)));
                         let pixel_ratio = window.scale_factor();
                         let minimap = minimap_enabled.then(|| minimap_info(width, height, metrics.content_left(), metrics.char_width, metrics.line_height, view_line_count, pixel_ratio, vertical_scrollbar_width, scroll_beyond_last_line, minimap_settings.layout));
                         // The margin and content right of a left minimap: pointer positions count from there.
