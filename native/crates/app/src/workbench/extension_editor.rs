@@ -393,9 +393,11 @@ impl Workbench {
         if !extension.is_builtin() && !(self.auto_update_on() && !extension.enablement.is_enabled()) {
             let checked = self.is_auto_update_enabled_for(extension);
             let id = extension.identifier().id;
+            let checkbox = div().id("extension-auto-update");
+            #[cfg(test)]
+            let checkbox = checkbox.debug_selector(|| "extension-auto-update".into());
             actions = actions.child(
-                div()
-                    .id("extension-auto-update")
+                checkbox
                     .cursor_pointer()
                     .mr(px(6.))
                     .flex()
@@ -874,6 +876,7 @@ fn not_available(extension: &Extension) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::extensions_model::ExtensionState;
 
     #[test]
     fn the_marketplace_resource_needs_a_store_page() {
@@ -940,6 +943,38 @@ mod tests {
         assert!(ran.borrow().is_empty(), "an installed extension's readme runs no command");
         click(&workbench, true, cx);
         assert_eq!(*ran.borrow(), ["update.showCurrentReleaseNotes"]);
+    }
+
+    #[gpui::test]
+    fn auto_update_can_be_unchecked_before_installing_a_marketplace_extension(cx: &mut gpui::TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+        cx.simulate_resize(gpui::size(px(900.), px(600.)));
+
+        let gallery = exthost::stores::GalleryExtension { id: "Pub.Ext".into(), name: "ext".into(), display_name: "Extension".into(), publisher: "Pub".into(), ..Default::default() };
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.update_setting("extensions.autoUpdate", json!(true));
+            assert!(workbench.find_extension(&gallery.id).is_none(), "the extension is absent from installed and Marketplace results");
+            let extension = workbench.gallery_extension(&gallery, &[]);
+            assert_eq!(extension.state, ExtensionState::Uninstalled);
+            workbench.open_extension_editor(extension, false, window, cx);
+        });
+        cx.run_until_parked();
+
+        let checkbox = cx.debug_bounds("extension-auto-update").expect("the editor shows Auto Update before installation");
+        let auto_update_enabled = |cx: &mut gpui::VisualTestContext| {
+            workbench.read_with(cx, |workbench, _| workbench.is_auto_update_enabled_for(&workbench.find_extension(&gallery.id).unwrap()))
+        };
+        assert!(auto_update_enabled(cx));
+        cx.simulate_click(checkbox.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+
+        assert!(!auto_update_enabled(cx));
+        workbench.read_with(cx, |workbench, _| {
+            let storage = workbench.profile_storage.lock().unwrap();
+            assert_eq!(storage.get("extensions.autoUpdate"), Some(r#"["-pub.ext"]"#));
+        });
     }
 
     #[gpui::test]

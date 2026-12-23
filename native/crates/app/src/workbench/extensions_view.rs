@@ -814,7 +814,7 @@ impl Workbench {
         }
         self.commands.register("workbench.extensions.action.toggleAutoUpdateForExtension", |workbench, args, _, cx| {
             let id = args.first().and_then(Value::as_str).unwrap_or_default();
-            if let Some(extension) = workbench.local_extensions().into_iter().find(|extension| extension.identifier().id.eq_ignore_ascii_case(id)) {
+            if let Some(extension) = workbench.find_extension(id) {
                 workbench.toggle_auto_update_for(&extension, cx);
             }
             Outcome::done()
