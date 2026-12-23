@@ -73,7 +73,7 @@ Each part counts once, even when several issues describe its gaps.
 - `platform/files` · 1 gap · [#301](https://github.com/rokartur/rscode/issues/301)
 - `platform/window` · 1 gap · [#393](https://github.com/rokartur/rscode/issues/393)
 - `seam/bun-runtime` · 1 gap · [#226](https://github.com/rokartur/rscode/issues/226)
-- `workbench/contrib/markers` · 1 gap · [#451](https://github.com/rokartur/rscode/issues/451)
+- `workbench/contrib/markers` · 1 gap
 - `workbench/contrib/scm` · 1 gap
 - `workbench/contrib/testing` · 1 gap · [#466](https://github.com/rokartur/rscode/issues/466)
 - `workbench/parts/views` · 1 gap · [#452](https://github.com/rokartur/rscode/issues/452)

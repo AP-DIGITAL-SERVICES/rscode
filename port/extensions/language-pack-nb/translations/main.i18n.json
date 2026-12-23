@@ -4985,6 +4985,8 @@
 			"openLogsFolder": "Åpne loggmappen"
 		},
 		"vs/workbench/contrib/markers/browser/markers.contribution": {
+			"copyMarker": "Kopier",
+			"copyMessage": "Kopier melding",
 			"miMarker": "&&Problemer",
 			"noProblems": "Ingen problemer",
 			"problems": "Problemer",

@@ -4987,6 +4987,8 @@
 			"openLogsFolder": "Mở thư mục nhật ký"
 		},
 		"vs/workbench/contrib/markers/browser/markers.contribution": {
+			"copyMarker": "Sao chép",
+			"copyMessage": "Sao chép thông báo",
 			"miMarker": "&&Vấn đề",
 			"noProblems": "Không có vấn đề",
 			"problems": "Vấn đề",
