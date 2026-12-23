@@ -459,7 +459,7 @@ fn replace_with_case_operations(text: &str, found: &TextMatch, replace_string: &
     let mut result = String::new();
     let mut index = 0;
     // `/([\s\S]*?)((?:\\[uUlL])+?|)(\$[0-9]+)([\s\S]*?)/g`: each `$n` with the case operations right before it.
-    while let Some((prefix_end, group_start, group_end)) = next_group_reference(&chars, index) {
+    'references: while let Some((prefix_end, group_start, group_end)) = next_group_reference(&chars, index) {
         let prefix: String = chars[index..prefix_end].iter().collect();
         let case_ops: Vec<char> = chars[prefix_end..group_start].iter().filter(|char| **char != '\\').copied().collect();
         let reference: String = chars[group_start..group_end].iter().collect();
@@ -472,26 +472,34 @@ fn replace_with_case_operations(text: &str, found: &TextMatch, replace_string: &
             continue;
         };
         result.push_str(&prefix);
-        let group: Vec<char> = group.chars().collect();
-        let mut position = 0;
-        while position < case_ops.len() {
-            match case_ops[position] {
+        let mut remaining = group.chars();
+        let mut ops = case_ops.into_iter().peekable();
+        while let Some(op) = ops.next() {
+            match op {
                 'U' => {
-                    result.extend(group.iter().skip(position).flat_map(|char| char.to_uppercase()));
-                    position = group.len();
+                    result.push_str(&remaining.as_str().to_uppercase());
+                    continue 'references;
                 }
                 'L' => {
-                    result.extend(group.iter().skip(position).flat_map(|char| char.to_lowercase()));
-                    position = group.len();
+                    result.push_str(&remaining.as_str().to_lowercase());
+                    continue 'references;
                 }
-                'u' => result.extend(group.get(position).into_iter().flat_map(|char| char.to_uppercase())),
-                _ => result.extend(group.get(position).into_iter().flat_map(|char| char.to_lowercase())),
+                _ => {
+                    let Some(ch) = remaining.next() else { break };
+                    if ch.len_utf16() == 2 {
+                        // replace.ts applies single-unit operations to each surrogate separately.
+                        // Neither can change case. A following U or L still acts on the suffix.
+                        result.push(ch);
+                        let _ = ops.next_if(|&next| matches!(next, 'u' | 'l'));
+                    } else if op == 'u' {
+                        result.extend(ch.to_uppercase());
+                    } else {
+                        result.extend(ch.to_lowercase());
+                    }
+                }
             }
-            position += 1;
         }
-        if position < group.len() {
-            result.extend(&group[position..]);
-        }
+        result.push_str(remaining.as_str());
     }
     result.extend(&chars[index..]);
     js_replace(text, found, &result)
