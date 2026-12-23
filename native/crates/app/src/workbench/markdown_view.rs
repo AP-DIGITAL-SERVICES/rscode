@@ -37,7 +37,7 @@ pub(super) struct MarkdownStyle {
 }
 
 /// The selectable markdown's texts in the window's `TextSelection`.
-pub(super) const MARKDOWN_TEXTS: TextSurface = "markdown";
+pub(super) const MARKDOWN_TEXTS: TextSurface = TextSurface::TestResults;
 impl Workbench {
     /// The blocks stacked with `p, .code, ul` 8px apart (hoverWidget.css `margin: 8px 0`, none at the ends); a code
     /// block without a language takes `model_language` (`editor.getModel().getLanguageId()`).

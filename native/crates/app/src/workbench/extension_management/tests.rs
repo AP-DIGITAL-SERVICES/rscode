@@ -326,6 +326,42 @@ fn failed_install_uses_the_gallery_message_and_preserves_the_id(cx: &mut TestApp
     }
 }
 
+#[gpui::test]
+fn refresh_finds_a_local_changelog_with_the_gallery_offline(cx: &mut TestAppContext) {
+    let (fixture, workbench, cx) = workbench_on_gallery("offline-changelog", &[], cx);
+    let extensions = fixture.dir.join("extensions");
+    let folder = extensions.join("fixture.cache-1.0.0");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("package.json"), r#"{"name":"cache","publisher":"fixture","version":"1.0.0","engines":{"vscode":"^1.90.0"}}"#).unwrap();
+    std::fs::write(extensions.join("extensions.json"), r#"[{"identifier":{"id":"fixture.cache"},"version":"1.0.0","relativeLocation":"fixture.cache-1.0.0"}]"#).unwrap();
+    let (other_group, other_model) = workbench.update_in(cx, |workbench, window, cx| {
+        workbench.stores = exthost::stores::test_support::product_gallery(&exthost::stores::test_support::closed_url(), &crate::VERSION);
+        workbench.extensions_viewlet.user = Some(UserExtensions::new(extensions, &crate::VERSION));
+        workbench.extensions_viewlet.builtins = vec![exthost::scan::scan_extension(&Path::new(env!("VSCODE_SRC")).join("extensions/markdown-language-features"), true).unwrap()];
+        assert!(workbench.rescan_installed_extensions());
+        let neighbor = workbench.find_extension("vscode.markdown-language-features").unwrap();
+        workbench.open_extension_editor(neighbor, false, window, cx);
+        let other = (workbench.editors.id, workbench.editors.pane_editor().unwrap().model_id);
+        drop(workbench.execute_command("workbench.action.newGroupRight", vec![], window, cx));
+        assert_ne!(workbench.editors.id, other.0);
+        let extension = workbench.find_extension("fixture.cache").unwrap();
+        workbench.open_extension_editor(extension, false, window, cx);
+        other
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("extension-changelog-tab").is_none());
+    std::fs::write(folder.join("CHANGELOG.md"), "# New history").unwrap();
+    workbench.update_in(cx, |workbench, window, cx| {
+        drop(workbench.execute_command("workbench.extensions.action.refreshExtension", vec![], window, cx));
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("extension-changelog-tab").is_some());
+    workbench.read_with(cx, |workbench, _| {
+        assert_eq!(workbench.editors.group_active(other_group).map(|(pane, _)| pane.model_id), Some(other_model));
+        assert_eq!(workbench.extension_editors.len(), 2, "refresh keeps the other group's README state");
+    });
+}
+
 /// The Extensions view's installed Zed package names its languages by the window's ids: its "Shell Script" is
 /// VS Code's `shellscript`, not Zed's `shell script`.
 #[gpui::test]
