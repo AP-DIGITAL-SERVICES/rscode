@@ -1202,8 +1202,8 @@ impl Workbench {
 
     /// The resource the breadcrumbs show: a custom editor's is its resource's (`EditorResourceAccessor.getOriginalUri`).
     pub(super) fn breadcrumbs_resource(&self, editor: &OpenEditor, notebook_path: Option<PathBuf>) -> (String, PathBuf) {
-        // customEditorDiffInput.ts: a custom editor diff's resource is its modified side.
-        let custom_diff = self.editors.active_diff().filter(|diff| diff.custom.is_some()).map(|diff| diff.modified.path.clone());
+        // customEditorDiffInput.ts: a custom editor diff's resource is its modified side, its path without a git query.
+        let custom_diff = self.editors.active_diff().filter(|diff| diff.custom.is_some()).map(|diff| crate::editor::split_query(&diff.modified.scheme, &diff.modified.path).0.to_path_buf());
         // shortcut: a notebook's or custom editor diff's resource opens as a file, upgrade when they keep the URI.
         if let Some(path) = notebook_path.or(custom_diff) {
             return ("file".into(), path);

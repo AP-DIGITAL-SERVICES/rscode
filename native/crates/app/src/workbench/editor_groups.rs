@@ -533,7 +533,7 @@ impl Workbench {
         let source_tab = self.editors.active_tab().map(|tab| tab.model_id);
         let group = self.editors.add_group(copy);
         if let (Some(source_tab), Some(copy_tab)) = (source_tab, self.editors.group_tabs(group).0.first().map(|tab| tab.model_id)) {
-            self.copy_custom_text_editor(source_tab, copy_tab);
+            self.copy_custom_text_editor(source_tab, copy_tab, cx);
         }
         self.add_to_grid(source, direction, group);
         self.focus_group(group, window, cx);

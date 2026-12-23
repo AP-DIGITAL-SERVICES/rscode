@@ -270,11 +270,11 @@ impl Workbench {
         (view_type != TEXT_EDITOR_ID).then_some(view_type)
     }
 
-    /// editorResolverService.ts `resolveEditor` of a diff: the custom editor its modified side opens in by the diff
-    /// editor's associations and priorities, None for the text diff editor.
+    /// editorResolverService.ts `resolveEditor` of a diff: the custom editor or media preview its modified side opens
+    /// in by the diff editor's associations and priorities, None for the text diff editor.
     pub(super) fn custom_diff_editor_for(&self, modified: &Side) -> Option<String> {
         let (view_type, _) = self.default_editor(&modified.scheme, &modified.path, true, true);
-        (view_type != TEXT_EDITOR_ID && media_kind(&view_type).is_none() && !self.is_notebook_type(&view_type)).then_some(view_type)
+        (view_type != TEXT_EDITOR_ID && !self.is_notebook_type(&view_type)).then_some(view_type)
     }
 
     /// `getDefaultEditorSelection` `conflictingDefault`: without a user association for the resource, more than one
@@ -1255,8 +1255,8 @@ impl Workbench {
     }
 
     /// customEditorInput.ts `copy`: the copy of a custom text editor's tab that a split makes gets a webview of its own.
-    pub(super) fn copy_custom_text_editor(&mut self, source: u32, copy: u32) {
-        self.copy_custom_editor_diff(source, copy);
+    pub(super) fn copy_custom_text_editor(&mut self, source: u32, copy: u32, cx: &mut Context<Self>) {
+        self.copy_custom_editor_diff(source, copy, cx);
         let Some(panel) = self.webview_panels.panels.iter().find(|panel| panel.editor == Some(source)) else { return };
         let resource = panel.custom.as_ref().expect("a custom text editor's panel").resource.clone();
         let custom = CustomEditor { resource, resolved: false, backup_id: None, navigation: Navigation::None, outline: None, diff: None };
@@ -1265,8 +1265,9 @@ impl Workbench {
     }
 
     /// customEditorDiffInput.ts `copy`: a split custom editor diff gets webviews of its own.
-    fn copy_custom_editor_diff(&mut self, source: u32, copy: u32) {
-        let is_side = |panel: &&WebviewPanel| panel.custom.as_ref().and_then(|custom| custom.diff.as_ref()).is_some_and(|part| part.tab == source);
+    fn copy_custom_editor_diff(&mut self, source: u32, copy: u32, cx: &mut Context<Self>) {
+        self.copy_media_preview_diff(source, copy, cx);
+        let is_side = |panel: &&WebviewPanel| panel.media.is_none() && panel.custom.as_ref().and_then(|custom| custom.diff.as_ref()).is_some_and(|part| part.tab == source);
         let sides: Vec<_> = self
             .webview_panels
             .panels
@@ -1495,6 +1496,8 @@ pub(super) fn resource_matcher(scheme: &str, path: &Path) -> Option<impl Fn(&str
     if matches!(scheme, "extension" | WEBVIEW_PANEL_SCHEME | "vscode-workspace-trust" | "vscode-settings") {
         return None;
     }
+    // `resource.path`, without the query: a git resource's holds a path of its own.
+    let path = crate::editor::split_query(scheme, path).0;
     let full_path = format!("{scheme}:{}", path.display());
     let basename = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
     Some(move |pattern: &str| {
@@ -1717,6 +1720,8 @@ mod tests {
         assert!(matches("*.png"));
         assert!(matches("**/x/*.png"));
         assert!(!matches("*.bin"));
+        let git = resource_matcher("git", Path::new(r#"/w/x/Image.PNG?{"path":"/w/x/Image.PNG","ref":""}"#)).expect("git resources match globs");
+        assert!(git("*.png") && git("**/x/*.png"));
         assert!(resource_matcher(WEBVIEW_PANEL_SCHEME, Path::new("webview-panel/a.png")).is_none());
     }
 
