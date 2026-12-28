@@ -4738,6 +4738,12 @@ export const workspace = {
         return rpc('MainThreadBulkEdits', '$tryApplyWorkspaceEdit', workspaceEditDto(edit), undefined, false, metadata.undoStopBefore, metadata.undoStopAfter).then(r => r);
     },
 
+    // extHostWorkspace.ts `save(uri)`: saves a resource and answers the saved Uri, or undefined when
+    // the parent saved nothing. The parent's MainThreadWorkspace `$save` returns the saved Uri DTO.
+    save(uri) {
+        return rpc('MainThreadWorkspace', '$save', uriComponents(uri)).then(r => r ? Uri.revive(r) : undefined);
+    },
+
     saveAll(includeUntitled) {
         return rpc('MainThreadWorkspace', '$saveAll', includeUntitled).then(() => true);
     },
