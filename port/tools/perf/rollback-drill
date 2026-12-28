@@ -12,10 +12,11 @@
 #  2. Parity: the same extension folder activates on the Rust host and on the Bun host
 #     through `exthost-probe` with no install step between the two runs — the probe
 #     loads `extensions/` in place, so switching runtimes is exactly the rollback step.
-#  3. Packaging: a packaged RSCode.app (pass --app) contains both `Contents/MacOS/bun`
-#     and `Contents/MacOS/rscode-exthost`; without --app the script checks the local
-#     release targets the packager copies (port/tools/macos/package-app fails the build
-#     when the Rust host binary is missing).
+#  3. Packaging: a packaged RSCode.app (pass --app) contains `Contents/MacOS/rscode` and
+#     `Contents/Resources/{bun,rscode-exthost}` (bun and the Rust host ship in Resources, where
+#     `Runtime::executable` looks first; a Mach-O in MacOS would register a second app); without
+#     --app the script checks the local release targets the packager copies
+#     (port/tools/macos/package-app fails the build when the Rust host binary is missing).
 #
 # Usage:
 #   port/tools/perf/rollback-drill [--extensions DIR] [--app PATH/TO/RSCode.app]
@@ -60,11 +61,15 @@ probe() { # runtime -> json on fd 1
 parse() { # json-file -> two lines: "id id ..." (sorted set) and "id:result id:result ..."
     python3 - "$1" <<'EOF'
 import json, sys
+# An activation counts as ok only when the result is the boolean `true` and no activation error was
+# recorded; a serialized `"error: ..."` string (or any other value) is a failure.
+def ok(a):
+    return not a.get("activationError") and a.get("result") is True
 with open(sys.argv[1]) as f:
     data = json.load(f)
 acts = data.get("activations", [])
 print(" ".join(sorted(a["id"] for a in acts)))
-print(" ".join(sorted(f"{a['id']}:{'ok' if a['result'] else 'FAIL'}" for a in acts)))
+print(" ".join(sorted(f"{a['id']}:{'ok' if ok(a) else 'FAIL'}" for a in acts)))
 EOF
 }
 
@@ -85,6 +90,16 @@ fi
 rust_ids="$(parse "$rust_json" | sed -n 1p)"; rust_outcomes="$(parse "$rust_json" | sed -n 2p)"
 bun_ids="$(parse "$bun_json" | sed -n 1p)"; bun_outcomes="$(parse "$bun_json" | sed -n 2p)"
 
+# The two runs must actually have selected different runtimes (otherwise an ignored --runtime flag
+# leaves the parity rows passing on two Bun runs). The probe reports the runtime it selected.
+runtime_of() { python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("runtime",""))' "$1"; }
+rust_runtime="$(runtime_of "$rust_json")"; bun_runtime="$(runtime_of "$bun_json")"
+if [[ -n "$rust_runtime" && -n "$bun_runtime" && "$rust_runtime" != "$bun_runtime" ]]; then
+    row "runtime selection: probes used different runtimes" "PASS ($rust_runtime vs $bun_runtime)"
+else
+    fail "runtime selection" "both probes reported runtime '$rust_runtime' (expected Rust vs Bun)"
+fi
+
 # Rollback parity (FR-024): the SAME extensions activate with no reinstall or migration —
 # switching runtimes touches nothing under extensions/. Extension-set equality is the
 # rollback gate; per-extension outcome differences are the Rust host's named gaps
@@ -104,7 +119,7 @@ else
 import json, sys
 def outcomes(path):
     with open(path) as f:
-        return {a["id"]: bool(a["result"]) for a in json.load(f).get("activations", [])}
+        return {a["id"]: (not a.get("activationError") and a.get("result") is True) for a in json.load(f).get("activations", [])}
 rust, bun = outcomes(sys.argv[1]), outcomes(sys.argv[2])
 for ext in sorted(set(rust) | set(bun)):
     r, b = rust.get(ext), bun.get(ext)
@@ -116,10 +131,11 @@ fi
 ## 3. Packaged app ships both runtimes -------------------------------------------
 if [[ -n "$app" ]]; then
     macos="$app/Contents/MacOS"
+    resources="$app/Contents/Resources"
     [[ -f "$macos/rscode" ]] || fail "packaged app" "$macos/rscode missing"
-    [[ -f "$macos/bun" ]] || fail "packaged app" "$macos/bun missing"
-    [[ -f "$macos/rscode-exthost" ]] || fail "packaged app" "$macos/rscode-exthost missing (FR-024: rollback would need a reinstall)"
-    row "packaged app: rscode + bun + rscode-exthost" "PASS ($macos)"
+    [[ -f "$resources/bun" ]] || fail "packaged app" "$resources/bun missing"
+    [[ -f "$resources/rscode-exthost" ]] || fail "packaged app" "$resources/rscode-exthost missing (FR-024: rollback would need a reinstall)"
+    row "packaged app: rscode + bun + rscode-exthost" "PASS ($macos, $resources)"
 else
     missing=""
     for bin in rscode rscode-exthost; do
