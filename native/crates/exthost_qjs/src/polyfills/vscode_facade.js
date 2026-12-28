@@ -264,12 +264,22 @@ export class Position {
 
 export class Range {
     constructor(startLineOrStart, startCharacterOrEnd, endLine, endCharacter) {
+        let start; let end;
         if (Position.isPosition(startLineOrStart)) {
-            this.start = new Position(startLineOrStart.line, startLineOrStart.character);
-            this.end = new Position(startCharacterOrEnd.line, startCharacterOrEnd.character);
+            start = new Position(startLineOrStart.line, startLineOrStart.character);
+            end = new Position(startCharacterOrEnd.line, startCharacterOrEnd.character);
         } else {
-            this.start = new Position(startLineOrStart, startCharacterOrEnd);
-            this.end = new Position(endLine, endCharacter);
+            start = new Position(startLineOrStart, startCharacterOrEnd);
+            end = new Position(endLine, endCharacter);
+        }
+        // extHostTypes.ts Range: a start after the end is swapped, so `start` is always the earlier
+        // position. `Selection` keeps anchor/active as given so the direction survives.
+        if (end.isBefore(start)) {
+            this.start = end;
+            this.end = start;
+        } else {
+            this.start = start;
+            this.end = end;
         }
     }
 
@@ -2016,7 +2026,13 @@ function makeTextDocument(key) {
             return new Range(start.line, start.character, end.line, end.character);
         },
         getWordRangeAtPosition(position, regex) {
-            const re = regex || /[a-zA-Z0-9_]+/g;
+            let re = regex || /[a-zA-Z0-9_]+/g;
+            // extHostDocumentData.ts `getWordRangeAtPosition`: the scan needs a global regex — without
+            // the flag `re.exec` returns the same match forever, and a regex that can match the empty
+            // string would loop too, so both are handled before the scan.
+            if (!re.global) re = new RegExp(re.source, re.flags + 'g');
+            if (new RegExp(re.source, re.flags.replace(/g/g, '')).test('')) return undefined;
+            re.lastIndex = 0;
             const line = data.lines[position.line] || '';
             let m;
             while ((m = re.exec(line)) !== null) {
@@ -2190,7 +2206,9 @@ function makeTextEditor(id) {
         // extHostTextEditor.ts stores the parent's `EditorGroupColumn` (0-based) and exposes it as an API
         // `ViewColumn` (1-based): `TypeConverters.ViewColumn.to`, so One is 1, never the group index.
         get viewColumn() { return typeof ed.viewColumn === 'number' ? ed.viewColumn + 1 : undefined; },
-        get visibleRanges() { return ed.visibleRanges.map(r => Range.isRange(r) ? r : new Range(0, 0, 0, 0)); },
+        // `VisibleRanges` are the parent's 1-based `IRange`s; each revives through `rangeFromDto`, so
+        // the extension sees the real lines instead of the zero-width range the well-formed check left.
+        get visibleRanges() { return ed.visibleRanges.map(r => rangeFromDto(r)); },
         edit(callback, options) {
             // extHostTextEditor.ts `edit`: the callback fills a `TextEditorEdit` for this editor's document,
             // then `_applyEdit` sends the collected edits to `MainThreadTextEditors.$tryApplyEdits`. Overlapping
@@ -4897,7 +4915,9 @@ export const workspace = {
     },
 
     saveAll(includeUntitled) {
-        return rpc('MainThreadWorkspace', '$saveAll', includeUntitled).then(() => true);
+        // extHostWorkspace.ts `saveAll`: the parent's boolean is the result — a cancelled or failed
+        // save must stay `false` for the caller.
+        return rpc('MainThreadWorkspace', '$saveAll', includeUntitled).then(ok => !!ok);
     },
 
     getWorkspaceFolder(uri) {
@@ -5073,15 +5093,19 @@ function codeActionToDto(action, cacheId, index) {
             code: typeof d.code === 'object' && d.code !== null ? d.code.value : d.code,
         }));
     }
-    if (action.edit && Array.isArray(action.edit.edits)) {
-        dto.edit = { edits: action.edit.edits.map(e => ({ resource: e.resource, edit: e.edit })) };
+    // extHostTypeConverters.CodeAction.from: a facade `WorkspaceEdit` is converted by `workspaceEditDto`
+    // (a plain `{ edits }` object is not a WorkspaceEdit, so it never matched the old shape check and
+    // quick fixes with an `edit` but no command could not change the document).
+    if (action.edit) {
+        const edit = workspaceEditDto(action.edit);
+        if (edit && Array.isArray(edit.edits)) dto.edit = { edits: edit.edits };
     }
     if (action.isPreferred) dto.isPreferred = true;
     if (action.disabled && typeof action.disabled === 'object') dto.disabled = String(action.disabled.reason || '');
     return dto;
 }
 
-registerHostHandler('ExtHostLanguageFeatures', '$provideCodeActions', ([handle, uri, rangeOrSelection, context]) => {
+registerHostHandler('ExtHostLanguageFeatures', '$provideCodeActions', async ([handle, uri, rangeOrSelection, context]) => {
     const provider = codeActionProviders.get(handle);
     const document = makeTextDocument(uriKeyOf(uri));
     if (!provider || !document) return { cacheId: 0, actions: [] };
@@ -5106,7 +5130,9 @@ registerHostHandler('ExtHostLanguageFeatures', '$provideCodeActions', ([handle, 
         trigger: (context && context.trigger) || 1,
         only: context && typeof context.only === 'string' && context.only !== '@@none@@' ? new CodeActionKind(context.only) : undefined,
     };
-    const actions = provider.provideCodeActions(document, range, ctx, staticCancellationToken);
+    // extHostLanguageFeatures.ts `provideCodeActions` awaits the provider, so a provider that returns
+    // a promise (the common case) has its actions reach the parent.
+    const actions = await provider.provideCodeActions(document, range, ctx, staticCancellationToken);
     const list = (actions || []).filter(a => a && typeof a.title === 'string' || (a && typeof a.command === 'string'));
     if (list.length === 0) return { cacheId: 0, actions: [] };
     const cacheId = nextCodeActionCacheId++;

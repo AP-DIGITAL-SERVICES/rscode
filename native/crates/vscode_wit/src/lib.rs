@@ -57,14 +57,24 @@ fn major(version: &str) -> Option<u64> {
     version.split('.').next()?.parse().ok()
 }
 
+/// Parse the `Y` out of a semver-ish `X.Y.Z` string; a string with no minor
+/// component (`X`) reads as `0`.
+fn minor(version: &str) -> Option<u64> {
+    match version.split('.').nth(1) {
+        None => Some(0),
+        Some(minor) => minor.parse().ok(),
+    }
+}
+
 /// Load-time version check (design §8.1, FR-015): the guest artifact is
-/// accepted when both versions parse and their major components match —
-/// minors are additive per `wit/GOVERNANCE.md`, so a guest built against an
-/// older or equal minor of the same major is compatible. Returns the named
-/// host-refusal error [`WitVersionMismatch`] otherwise.
+/// accepted when both versions parse, they share a major, and the guest's
+/// minor is no newer than the host's — minors are additive, so an older or
+/// equal minor of the same major is compatible, while a guest on a **newer**
+/// minor may reference imports this host does not serve and is refused.
+/// Returns the named host-refusal error [`WitVersionMismatch`] otherwise.
 pub fn check_version(expected: &str, found: &str) -> Result<(), WitVersionMismatch> {
-    match (major(expected), major(found)) {
-        (Some(e), Some(f)) if e == f => Ok(()),
+    match (major(expected), minor(expected), major(found), minor(found)) {
+        (Some(e), Some(en), Some(f), Some(fn_)) if e == f && fn_ <= en => Ok(()),
         _ => Err(WitVersionMismatch {
             expected: expected.to_owned(),
             found: found.to_owned(),
@@ -152,12 +162,14 @@ mod tests {
         assert!(check_version("0.1.0", "0.1.0").is_ok());
     }
 
-    /// Minors are additive per governance: a guest on a different minor of
-    /// the host's major is compatible.
+    /// Minors are additive per governance: an older or equal minor of the host's major is
+    /// compatible, but a guest on a **newer** minor may reference imports this host does not
+    /// serve and is refused.
     #[test]
-    fn version_check_accepts_minor_drift_within_major() {
+    fn version_check_bounds_minor_within_major() {
         assert!(check_version("0.2.0", "0.1.0").is_ok());
-        assert!(check_version("0.1.0", "0.2.3").is_ok());
+        assert!(check_version("0.2.0", "0.2.3").is_ok());
+        assert!(check_version("0.1.0", "0.2.3").is_err());
     }
 
     /// Design §8.1 / FR-015: a major bump is refused with the named error

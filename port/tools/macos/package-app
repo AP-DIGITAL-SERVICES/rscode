@@ -63,10 +63,12 @@ async function prepare() {
 	// bundle's executable and gives the extension host a second app registration and a bouncing Dock icon.
 	cpSync(arch === hostArch ? realpathSync(Bun.which('bun')!) : await downloadBun(), join(contents, 'Resources/bun'));
 	// FR-024/SC-006: the Rust extension host ships beside bun in Contents/Resources, where `Runtime::executable`
-	// looks first — rollback is flag/env/setting-only on the installed app, no reinstall.
-	const exthostRt = `native/target/${rustTarget}/release/rscode-exthost`;
+	// looks first — rollback is flag/env/setting-only on the installed app, no reinstall. The host binary sits in
+	// the same target directory as `rscode` (the host's own target for a cross-arch build, the plain release dir else).
+	const releaseDir = arch === hostArch ? 'native/target/release' : `native/target/${rustTarget}/release`;
+	const exthostRt = `${releaseDir}/rscode-exthost`;
 	if (!existsSync(exthostRt)) {
-		throw new Error(`missing ${exthostRt}: build the Rust extension host first (cargo build -p exthost_rt --release --target ${rustTarget})`);
+		throw new Error(`missing ${exthostRt}: build the Rust extension host first (cargo build -p exthost_rt --release${arch === hostArch ? '' : ` --target ${rustTarget}`})`);
 	}
 	cpSync(exthostRt, join(contents, 'Resources/rscode-exthost'));
 	// gulpfile.vscode.ts: the shell command's script, with the app binary for Electron's (cli.rs takes the CLI part).

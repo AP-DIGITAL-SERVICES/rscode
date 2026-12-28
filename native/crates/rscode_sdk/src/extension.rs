@@ -51,7 +51,9 @@ macro_rules! register {
                     let mut extension = <$extension>::default();
                     match $crate::extension::Extension::activate(&mut extension) {
                         Ok(()) => Ok(()),
-                        Err(message) => Err($crate::vscode_wit::generated::rscode::vscode::types::Error::NotImplemented(message)),
+                        // An application error (the extension's own activate failed) is `Other`, not
+                        // `NotImplemented` — the latter means the host does not serve the API.
+                        Err(message) => Err($crate::vscode_wit::generated::rscode::vscode::types::Error::Other(message)),
                     }
                 }
 

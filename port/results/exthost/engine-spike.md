@@ -93,13 +93,16 @@ D7: S2's api-tests/activation counts within ~30% noise of S1's → S2 wins on co
 activation latency exceeds Bun's + NFR-003 margin loses.
 
 - Counts: S1 0/27 probe + 0/0/0 api-tests; S2 0/27 probe + 0/0/0 api-tests. Tie, inside noise.
-- Latency clause: neither engine's measured activation latency exceeds Bun's + 30% (S1 med 1 ms, S2 med 2 ms,
-  Bun med 7 ms — failure-path times, honestly labelled above). Neither build is disqualified.
+- Latency clause: **unevaluated.** Both engines failed all 27 activations, so the measured medians
+  (S1 1 ms, S2 2 ms, Bun 7 ms) are failure-path times, not successful activation latency, and cannot
+  show that neither engine exceeds Bun's + 30% margin. Success-path latency is measured on the real
+  corpus (tasks 44/45, row 7 of `default-flip-evidence.md`); the decision below rests on coverage
+  effort, not latency.
 - Coverage effort: S2 eliminates S1's dominant failure class (the entire Node builtin layer) for 8 MiB of
   binary and +118 ms eager-init handshake, both recorded. S1's remaining path is hand-writing `fs`, `path`,
   `os`, `util`, `crypto`, `Buffer`, `TextDecoder`, ESM, and a `node_modules` resolver.
 
-**Binding: S2, `llrt` (`llrt_core` + `llrt_modules`), wins per D7.** The losing `engine-rquickjs` feature stays
+**Binding: S2, `llrt` (`llrt_core` + `llrt_modules`), wins per D7 on coverage effort** (the latency clause is unevaluated until success-path measurements land; a measured success-path latency over Bun's + 30% margin would reopen the choice). The losing `engine-rquickjs` feature stays
 in the tree, buildable and tested, as the design's fallback. Task 12 refines `GuestRuntime` on top of llrt:
 lazy/amortized `Vm` construction, nested `node_modules` resolution, a real `vscode` API surface, async
 `activate` promise settling (the spike deliberately mirrors S1's fire-and-forget semantics), and the
