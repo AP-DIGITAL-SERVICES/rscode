@@ -145,6 +145,14 @@ impl FileHandle {
                 ArrayBufferView::from_buffer(&ctx, Buffer::alloc(DEFAULT_BUFFER_SIZE))
             })?;
         let offset = options_1.offset.or(options_2.offset).unwrap_or(0);
+        // Validate the offset before deriving the default length: `buffer.len() - offset` underflows
+        // (and panics in a checked build) when `offset > buffer.len()`.
+        if offset > buffer.len() {
+            return Err(Exception::throw_range(
+                &ctx,
+                &format!("offset ({}) <= {}", offset, buffer.len()),
+            ));
+        }
         let length = options_1
             .length
             .or(options_2.length)
@@ -201,7 +209,10 @@ impl FileHandle {
         let dst_buf = buffer
             .as_bytes_mut()
             .or_throw_msg(&ctx, "Buffer is detached")?;
-        dst_buf[offset..].copy_from_slice(&buf);
+        // Copy only the bytes actually read, into the matching destination range. Copying the whole
+        // `buf` would write the zero-filled tail past `bytes_read` over unread destination bytes; a
+        // `dst_buf[offset..]` slice also panics when `offset + length` exceeds the buffer.
+        dst_buf[offset..offset + bytes_read].copy_from_slice(&buf[..bytes_read]);
 
         let result = Object::new(ctx)?;
         result.set("bytesRead", bytes_read)?;
@@ -276,7 +287,13 @@ impl FileHandle {
                         ..Default::default()
                     }
                 } else {
-                    WriteOptions::default()
+                    // A string write's numeric second argument is the *position*, not an offset
+                    // (`filehandle.write(string[, position[, encoding]])`); dropping it would write
+                    // at the current cursor instead of the requested position.
+                    WriteOptions {
+                        position: Some(offset_or_position as u64),
+                        ..Default::default()
+                    }
                 }
             },
             Some(Either::Right(options)) => options,
@@ -304,6 +321,14 @@ impl FileHandle {
         };
 
         let offset = options.offset.unwrap_or(0);
+        // Validate the offset before deriving the default length: `buffer.len() - offset` underflows
+        // (and panics in a checked build) when `offset > buffer.len()`.
+        if offset > buffer.len() {
+            return Err(Exception::throw_range(
+                &ctx,
+                &format!("offset ({}) <= {}", offset, buffer.len()),
+            ));
+        }
         let length = options.length.unwrap_or(buffer.len() - offset);
         let position = options.position.or(position.0.flatten());
         validate_length_offset(&ctx, length, offset, buffer.len())?;
@@ -325,7 +350,7 @@ impl FileHandle {
                 .or_throw_msg(&ctx, "Can't seek file")?;
         }
 
-        file.write_all(&buffer[offset..length])
+        file.write_all(&buffer[offset..offset + length])
             .await
             .or_throw_msg(&ctx, "Failed to write to file")?;
 

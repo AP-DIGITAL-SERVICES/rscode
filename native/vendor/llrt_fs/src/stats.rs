@@ -175,7 +175,10 @@ impl Stats {
         #[cfg(unix)]
         {
             _ = ctx;
-            Ok(self.metadata.atime_nsec() as u64 / 1e6 as u64)
+            // `atime_nsec()` is only the sub-second part; the whole seconds come from `atime()`.
+            // Dividing the nanoseconds alone drops every full second (a stamp 1.5s past the epoch
+            // reported 500, not 1500).
+            Ok(self.metadata.atime() as u64 * 1000 + self.metadata.atime_nsec() as u64 / 1_000_000)
         }
         #[cfg(not(unix))]
         {
@@ -188,7 +191,7 @@ impl Stats {
         #[cfg(unix)]
         {
             _ = ctx;
-            Ok(self.metadata.mtime_nsec() as u64 / 1e6 as u64)
+            Ok(self.metadata.mtime() as u64 * 1000 + self.metadata.mtime_nsec() as u64 / 1_000_000)
         }
         #[cfg(not(unix))]
         {
@@ -201,7 +204,7 @@ impl Stats {
         #[cfg(unix)]
         {
             _ = ctx;
-            Ok(self.metadata.ctime_nsec() as u64 / 1e6 as u64)
+            Ok(self.metadata.ctime() as u64 * 1000 + self.metadata.ctime_nsec() as u64 / 1_000_000)
         }
         #[cfg(not(unix))]
         {
@@ -211,11 +214,8 @@ impl Stats {
 
     #[qjs(get, enumerable)]
     pub fn birthtime_ms(&self, ctx: Ctx<'_>) -> Result<u64> {
-        self.metadata
-            .created()
-            .or_throw(&ctx)
-            .and_then(|c| c.elapsed().or_throw(&ctx))
-            .map(|d| d.as_millis() as u64)
+        // `created()` is the timestamp; `elapsed()` would be the file's *age*, which is not it.
+        self.metadata.created().map(to_msec).or_throw(&ctx)
     }
 
     #[qjs(get, enumerable)]
@@ -233,7 +233,11 @@ impl Stats {
         #[cfg(unix)]
         {
             _ = ctx;
-            Ok(SystemTime::UNIX_EPOCH + Duration::from_nanos(self.metadata.ctime_nsec() as u64))
+            // Whole seconds plus the sub-second nanoseconds; `from_nanos(ctime_nsec())` alone would
+            // place the time within the current second, not at the actual stamp.
+            let seconds = self.metadata.ctime() as u64;
+            let nanos = self.metadata.ctime_nsec() as u32;
+            Ok(SystemTime::UNIX_EPOCH + Duration::new(seconds, nanos))
         }
         #[cfg(not(unix))]
         {
