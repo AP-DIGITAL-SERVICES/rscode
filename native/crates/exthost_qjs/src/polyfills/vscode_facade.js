@@ -654,6 +654,15 @@ export class ThemeIcon {
 ThemeIcon.File = new ThemeIcon('file');
 ThemeIcon.Folder = new ThemeIcon('folder');
 
+// vscode.d.ts `ThemeColor` (extHostTypes.ts): a theme-scoped color id. The built-in git extension
+// builds one in a static field (`gitDecoration.ignoredResourceForeground`), so its absence made
+// vscode.git fail to activate with `not a function`.
+export class ThemeColor {
+    constructor(id) {
+        this.id = id;
+    }
+}
+
 // vscode.d.ts `ColorThemeKind`: the numeric enum `window.activeColorTheme.kind` reports.
 // The facade has no theme RPC feed yet (task 42's port.anchor smoke path is the first consumer
 // — it reads `.kind` at activation to pick a preferred theme), so the host reports its default
@@ -751,6 +760,17 @@ class HierarchyItem {
 
 export class TypeHierarchyItem extends HierarchyItem {}
 export class CallHierarchyItem extends HierarchyItem {}
+
+// vscode.d.ts `TimelineItem` (extHostTypes.ts): the built-in git extension's `GitTimelineItem`
+// extends it, so its absence made vscode.git fail to activate with `parent class must be
+// constructor`. The first argument is a label (string) or a resource URI.
+export class TimelineItem {
+    constructor(arg1, timestamp) {
+        if (isUri(arg1)) this.resourceUri = arg1;
+        else this.label = arg1;
+        this.timestamp = timestamp;
+    }
+}
 
 export const CompletionItemKind = {
     Text: 0, Method: 1, Function: 2, Constructor: 3, Field: 4, Variable: 5,

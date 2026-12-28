@@ -35,3 +35,15 @@ The Rust host's 14 are the named FR-011 gaps (the class-3 builtins and facade su
 | `NotImplemented: languages.registerHoverProvider` (provider kind) | php-language-features |
 
 These are the gaps the ledger's `seam/rust-runtime` row and `port/results/extensions/api-tests-rust.md` carry; Bun stays the default (SC-009). The probe is the SC-001 check: handshake complete, both round trips true, activation across the built-ins with the named gaps above.
+
+## Re-run on the 2026-12-28 build (both hosts, one build)
+
+Build `8614fd6bec1-dirty` (feat/exthost-upstream), 2026-12-28, arm64 macOS 26.5.2, the same reference checkout's built-ins. `exthost-probe --runtime bun|rust`:
+
+| runtime | code extensions | handshake | main→host | host→main | activated | activation errors |
+|---------|-----------------|-----------|-----------|-----------|-----------|-------------------|
+| Bun | 27 | true | true | true | 27 | 0 |
+| Rust (`rscode-exthost`) | 27 | true | true | true | 17 | 10 |
+
+The Rust host gained three built-ins (14 → 10 errors): `vscode.git` and `vscode.markdown-language-features` activate once the facade exports the base classes the bundled code subclasses (`TimelineItem`, `ThemeColor`, and the `CodeLens`/`InlayHint`/`TypeHierarchyItem`/`CallHierarchyItem` the language client uses), which also unblocked `vscode.json-language-features`. The remaining 10 are grouped as before: `@vscode/internal-github` (configuration-editing, github — removed sign-in), `module 'readline'` (css-language-features — FR-011), native addon (`ipynb`), `NotImplemented: languages.registerHoverProvider` / `registerReferenceProvider` (php-language-features, extension-editing — provider kinds), and `not a function` (merge-conflict, mermaid-markdown-features, pdf-preview, typescript-language-features — the telemetry module and the removed chat/pdf surfaces). Bun activates all 27.
+
