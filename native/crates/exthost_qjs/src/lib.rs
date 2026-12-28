@@ -272,8 +272,10 @@ exports.activate = function () {
         };
         assert_eq!((value["type"].as_u64(), value["size"].as_u64()), (Some(1), Some(3)), "stat body: {value}");
 
-        // A missing file rejects with the wire error carrying the FileNotFound code (settled:true with
-        // ok:false here because the provider throws synchronously).
+        // A missing file rejects with the wire error carrying the provider code (settled:true with
+        // ok:false here because the provider throws synchronously). The name is upstream's
+        // `markAsFileSystemProviderError`: `FileSystemProviderErrorCode.FileNotFound` is `EntryNotFound`,
+        // so the wire name is `EntryNotFound (FileSystemError)`, not the API terminator `FileNotFound`.
         let err = engine
             .host_call("ExtHostFileSystem", "$stat", r#"[1, {"$mid":1,"scheme":"memfs","authority":"","path":"/missing","query":""}]"#)
             .unwrap()
@@ -291,7 +293,7 @@ exports.activate = function () {
             assert!(!ok, "a provider error rejects: {payload}");
             serde_json::from_str(&payload).unwrap()
         };
-        assert_eq!(wire["name"].as_str(), Some("FileNotFound"), "wire error: {wire}");
+        assert_eq!(wire["name"].as_str(), Some("EntryNotFound (FileSystemError)"), "wire error: {wire}");
 
         engine.deactivate_module("acme.fs").unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
