@@ -568,14 +568,21 @@ export class Disposable {
 }
 
 export class EventEmitter {
-    constructor() {
+    constructor(options) {
         this._listeners = [];
+        // vs/base/common/event.ts `EmitterOptions`: the first-listener / last-listener hooks the terminal
+        // service uses to toggle the parent's data and command event streams (`$startSendingDataEvents`).
+        this._options = options || {};
         this._event = (listener, thisArgs, disposables) => {
             const wrapped = thisArgs ? listener.bind(thisArgs) : listener;
+            if (this._listeners.length === 0 && typeof this._options.onWillAddFirstListener === 'function') this._options.onWillAddFirstListener();
             this._listeners.push(wrapped);
             const disp = new Disposable(() => {
                 const i = this._listeners.indexOf(wrapped);
-                if (i >= 0) this._listeners.splice(i, 1);
+                if (i >= 0) {
+                    this._listeners.splice(i, 1);
+                    if (this._listeners.length === 0 && typeof this._options.onDidRemoveLastListener === 'function') this._options.onDidRemoveLastListener();
+                }
             });
             if (disposables) disposables.push(disp);
             return disp;
@@ -1013,6 +1020,9 @@ export const StatusBarAlignment = { Left: 0, Right: 1 };
 // extHostTypes.ts `InputBoxValidationSeverity`: the severity of an `InputBoxValidationMessage`.
 export const InputBoxValidationSeverity = { Info: 1, Warning: 2, Error: 3 };
 export const ProgressLocation = { SourceControl: 1, Window: 10, Notification: 15 };
+
+// vscode.d.ts `TerminalExitReason` (extHostTypes.ts): why a terminal's process ended.
+export const TerminalExitReason = { Unknown: 0, Shutdown: 1, Process: 2, User: 3, Extension: 4 };
 export const UIKind = { Desktop: 1, Web: 2 };
 export const ExtensionMode = { Production: 1, Development: 2, Test: 3 };
 export const ExtensionKind = { UI: 1, Workspace: 2 };
@@ -1229,8 +1239,195 @@ onFeed('ExtHostEditors', '$acceptEditorPropertiesChanged', ([id, data]) => {
     });
 });
 
-onFeed('ExtHostTerminalService', '$acceptTerminalClosed', ([id, exitCode]) => {
-    closedTerminal.fire({ name: '', processId: undefined, exitCode });
+// ---------------------------------------------------------------------------------------------
+// Terminal service (MainThreadTerminalService, MainThreadTerminalShellIntegration): upstream
+// extHostTerminalService.ts. `createTerminal` mints a facade id the parent maps to its instance
+// (`extension_launch_config` keeps it as `ext_host_terminal_id`); the parent's feeds carry the
+// instance id, so `terminalEntriesByInstance` reaches the same entry. A terminal the extension did
+// not create (a task, a debug session) gets a passive entry so `window.terminals` and the events
+// still see it.
+// ---------------------------------------------------------------------------------------------
+const terminalEntries = new Map();
+const terminalEntriesByInstance = new Map();
+const onDidOpenTerminal = new EventEmitter();
+const onDidChangeTerminalState = new EventEmitter();
+// extHostTerminalService.ts `_onDidWriteTerminalData`: the parent only streams a terminal's output
+// while a listener exists (`$startSendingDataEvents`/`$stopSendingDataEvents`), which is what makes
+// `onDidWriteTerminalData` and the `echo` test's data arrive at all.
+const onDidWriteTerminalData = new EventEmitter({
+    onWillAddFirstListener: () => rpc('MainThreadTerminalService', '$startSendingDataEvents').catch(() => {}),
+    onDidRemoveLastListener: () => rpc('MainThreadTerminalService', '$stopSendingDataEvents').catch(() => {}),
+});
+const onDidChangeTerminalDimensions = new EventEmitter();
+let activeTerminalEntry;
+let terminalIdGen = 0;
+
+function makeTerminalValue(entry) {
+    return {
+        get name() { return entry.name || ''; },
+        get processId() { return entry.pidPromise; },
+        get creationOptions() { return entry.creationOptions; },
+        get exitStatus() { return entry.exitStatus; },
+        get state() { return entry.state; },
+        get selection() { return entry.selection; },
+        get shellIntegration() { return entry.shellIntegration; },
+        sendText(text, shouldExecute = true) {
+            rpc('MainThreadTerminalService', '$sendText', entry.id, text, shouldExecute !== false).catch(() => {});
+        },
+        show(preserveFocus) {
+            rpc('MainThreadTerminalService', '$show', entry.id, preserveFocus === true).catch(() => {});
+        },
+        hide() { rpc('MainThreadTerminalService', '$hide', entry.id).catch(() => {}); },
+        dispose() { rpc('MainThreadTerminalService', '$dispose', entry.id).catch(() => {}); },
+    };
+}
+
+// extHostTerminalService.ts `ExtHostTerminal.create`: the parent's `ITerminalOptions` wire shape.
+function terminalOptionsDto(options, extensionPty) {
+    const dto = {};
+    const copy = ['name', 'shellPath', 'shellArgs', 'strictEnv', 'hideFromUser'];
+    for (const key of copy) if (options[key] !== undefined) dto[key] = options[key];
+    if (options.cwd !== undefined) dto.cwd = isUri(options.cwd) ? uriComponents(options.cwd) : options.cwd;
+    if (options.env !== undefined) dto.env = options.env;
+    if (options.message !== undefined) dto.initialText = options.message;
+    const icon = options.iconPath;
+    if (icon) dto.icon = typeof icon === 'object' && icon.id ? { id: icon.id } : icon;
+    if (options.color && options.color.id) dto.color = options.color.id;
+    if (options.location !== undefined) dto.location = options.location;
+    if (extensionPty) dto.isExtensionCustomPtyTerminal = true;
+    return dto;
+}
+
+function makeTerminalEntry(id, options) {
+    const entry = {
+        id,
+        name: options.name,
+        creationOptions: Object.freeze(options),
+        state: { isInteractedWith: false, shell: undefined },
+        exitStatus: undefined,
+        selection: undefined,
+        shellIntegration: undefined,
+        pty: typeof options.pty === 'object' && options.pty !== null ? options.pty : undefined,
+        dimensions: undefined,
+        maximumDimensions: undefined,
+    };
+    entry.pidPromise = new Promise(resolve => { entry.resolvePid = resolve; });
+    entry.value = makeTerminalValue(entry);
+    terminalEntries.set(id, entry);
+    return entry;
+}
+
+function createTerminal(nameOrOptions, shellPath, shellArgs) {
+    const options = nameOrOptions && typeof nameOrOptions === 'object' ? nameOrOptions : { name: nameOrOptions, shellPath, shellArgs };
+    const extensionPty = typeof options.pty === 'object' && options.pty !== null;
+    const entry = makeTerminalEntry('ext-terminal-' + (++terminalIdGen), options);
+    rpc('MainThreadTerminalService', '$createTerminal', entry.id, terminalOptionsDto(options, extensionPty)).catch(() => {});
+    return entry.value;
+}
+
+function entryForInstance(instanceId) {
+    return terminalEntriesByInstance.get(instanceId) || terminalEntries.get(instanceId);
+}
+
+onFeed('ExtHostTerminalService', '$acceptTerminalOpened', ([instanceId, extHostId, title, dto]) => {
+    let entry = (typeof extHostId === 'string' && terminalEntries.get(extHostId)) || terminalEntriesByInstance.get(instanceId);
+    if (!entry) {
+        // A terminal no extension created: a passive entry so the events still see it.
+        entry = makeTerminalEntry(typeof extHostId === 'string' ? extHostId : 'ext-terminal-' + (++terminalIdGen), dto || {});
+    }
+    entry.instanceId = instanceId;
+    if (title !== undefined && title !== null) entry.name = title;
+    entry.isOpen = true;
+    terminalEntriesByInstance.set(instanceId, entry);
+    onDidOpenTerminal.fire(entry.value);
+});
+
+onFeed('ExtHostTerminalService', '$acceptTerminalClosed', ([instanceId, exitCode, exitReason]) => {
+    const entry = entryForInstance(instanceId);
+    if (!entry) return;
+    entry.isOpen = false;
+    entry.exitStatus = { code: exitCode === null || exitCode === undefined ? undefined : exitCode, reason: exitReason };
+    terminalEntries.delete(entry.id);
+    terminalEntriesByInstance.delete(entry.instanceId !== undefined ? entry.instanceId : instanceId);
+    closedTerminal.fire(entry.value);
+});
+
+onFeed('ExtHostTerminalService', '$acceptTerminalProcessId', ([instanceId, pid]) => {
+    const entry = entryForInstance(instanceId);
+    if (entry) entry.resolvePid(pid === null || pid === undefined ? undefined : pid);
+});
+
+onFeed('ExtHostTerminalService', '$acceptTerminalTitleChange', ([instanceId, title]) => {
+    const entry = entryForInstance(instanceId);
+    if (entry) entry.name = title;
+});
+
+onFeed('ExtHostTerminalService', '$acceptTerminalDimensions', ([instanceId, columns, rows]) => {
+    const entry = entryForInstance(instanceId);
+    if (!entry) return;
+    entry.dimensions = { columns, rows };
+    onDidChangeTerminalDimensions.fire({ terminal: entry.value, dimensions: entry.dimensions });
+});
+
+onFeed('ExtHostTerminalService', '$acceptTerminalMaximumDimensions', ([instanceId, columns, rows]) => {
+    const entry = entryForInstance(instanceId);
+    if (entry) entry.maximumDimensions = { columns, rows };
+});
+
+onFeed('ExtHostTerminalService', '$acceptTerminalShellType', ([instanceId, shellType]) => {
+    const entry = entryForInstance(instanceId);
+    if (!entry) return;
+    entry.state = { ...entry.state, shell: shellType };
+    onDidChangeTerminalState.fire(entry.value);
+});
+
+onFeed('ExtHostTerminalService', '$acceptTerminalSelection', ([instanceId, selection]) => {
+    const entry = entryForInstance(instanceId);
+    if (entry) entry.selection = selection === null || selection === undefined ? undefined : selection;
+});
+
+onFeed('ExtHostTerminalService', '$acceptTerminalInteraction', ([instanceId]) => {
+    const entry = entryForInstance(instanceId);
+    if (!entry || entry.state.isInteractedWith) return;
+    entry.state = { ...entry.state, isInteractedWith: true };
+    onDidChangeTerminalState.fire(entry.value);
+});
+
+onFeed('ExtHostTerminalService', '$acceptTerminalProcessData', ([instanceId, data]) => {
+    const entry = entryForInstance(instanceId);
+    if (entry) onDidWriteTerminalData.fire({ terminal: entry.value, data });
+});
+
+onFeed('ExtHostTerminalService', '$acceptActiveTerminalChanged', ([instanceId]) => {
+    activeTerminalEntry = instanceId === null || instanceId === undefined ? undefined : entryForInstance(instanceId);
+    activeTerminalChanged.fire(activeTerminalEntry ? activeTerminalEntry.value : undefined);
+});
+
+// An extension pty (`Pseudoterminal`): the parent starts it with the initial dimensions and relays
+// input, resize and shutdown; the pty's writes and close go back as `$sendProcessData`/
+// `$sendProcessExit` (extHostTerminalService.ts `ExtHostPseudoterminal`).
+registerHostHandler('ExtHostTerminalService', '$startExtensionTerminal', ([instanceId, dimensions]) => {
+    const entry = entryForInstance(instanceId);
+    if (!entry || !entry.pty) return undefined;
+    entry.ptyDimensions = dimensions;
+    entry.pty.open({
+        handleInput(data) { rpc('MainThreadTerminalService', '$sendProcessData', instanceId, data).catch(() => {}); },
+        setDimensions(dimensions) { rpc('MainThreadTerminalService', '$sendProcessResize', instanceId, dimensions.columns, dimensions.rows).catch(() => {}); },
+        close() { rpc('MainThreadTerminalService', '$sendProcessExit', instanceId, undefined).catch(() => {}); },
+    });
+    entry.pty.onDidWrite(data => rpc('MainThreadTerminalService', '$sendProcessData', instanceId, data).catch(() => {}));
+    entry.pty.onDidClose(code => rpc('MainThreadTerminalService', '$sendProcessExit', instanceId, code).catch(() => {}));
+    return undefined;
+});
+
+onFeed('ExtHostTerminalService', '$acceptProcessInput', ([instanceId, data]) => {
+    const entry = entryForInstance(instanceId);
+    if (entry && entry.pty && typeof entry.pty.handleInput === 'function') entry.pty.handleInput(data);
+});
+
+onFeed('ExtHostTerminalService', '$acceptProcessResize', ([instanceId, columns, rows]) => {
+    const entry = entryForInstance(instanceId);
+    if (entry && entry.pty && typeof entry.pty.setDimensions === 'function') entry.pty.setDimensions({ columns, rows });
 });
 
 function lineCharToOffset(lines, eol, line, character) {
@@ -3018,23 +3215,15 @@ export const window = {
     },
 
     createTerminal(nameOrOptions, shellPath, shellArgs) {
-        const options = typeof nameOrOptions === 'object' ? nameOrOptions : { name: nameOrOptions, shellPath, shellArgs };
-        return rpc('MainThreadTerminalService', '$createTerminal', options).then(id => ({
-            name: options.name || '',
-            processId: Promise.resolve(undefined),
-            sendText(text, addNewLine) {
-                rpc('MainThreadTerminalService', '$sendText', id, text, addNewLine !== false).catch(() => {});
-            },
-            show() {
-                rpc('MainThreadTerminalService', '$show', id, true).catch(() => {});
-            },
-            hide() {
-                rpc('MainThreadTerminalService', '$hide', id).catch(() => {});
-            },
-            dispose() {
-                rpc('MainThreadTerminalService', '$dispose', id).catch(() => {});
-            },
-        }));
+        return createTerminal(nameOrOptions, shellPath, shellArgs);
+    },
+
+    // extHost.api.impl.ts `get terminals()` / `get activeTerminal()`: the live extensions' terminals.
+    get terminals() {
+        return Array.from(terminalEntries.values()).filter(entry => entry.isOpen !== false).map(entry => entry.value);
+    },
+    get activeTerminal() {
+        return activeTerminalEntry ? activeTerminalEntry.value : undefined;
     },
 
     createTextEditorDecorationType(options) {
@@ -3047,6 +3236,10 @@ export const window = {
     onDidChangeTextEditorViewColumn: textEditorViewColumnChanged.event,
     onDidChangeActiveTerminal: activeTerminalChanged.event,
     onDidCloseTerminal: closedTerminal.event,
+    onDidOpenTerminal: onDidOpenTerminal.event,
+    onDidChangeTerminalState: onDidChangeTerminalState.event,
+    onDidWriteTerminalData: onDidWriteTerminalData.event,
+    onDidChangeTerminalDimensions: onDidChangeTerminalDimensions.event,
 
     // Singleton declared next to ColorThemeKind above; event never fires until a theme feed lands.
     get activeColorTheme() {
@@ -5306,6 +5499,7 @@ export const defaultExport = {
     StatusBarAlignment,
     InputBoxValidationSeverity,
     ProgressLocation,
+    TerminalExitReason,
     UIKind,
     ExtensionMode,
     ExtensionKind,
