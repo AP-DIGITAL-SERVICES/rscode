@@ -359,47 +359,117 @@
     // The `EnvironmentVariableCollection` an `ExtensionContext` exposes: a per-extension diff of the
     // terminal environment, pushed to the parent on every mutation (upstream `_mutate` schedules a
     // `$setEnvironmentVariableCollection`; here each mutation sends the current diff at once).
-    function makeEnvironmentVariableCollection(id) {
-        const values = new Map();
-        let description;
+    function makeEnvironmentVariableCollection(extensionId) {
+        // extHostTerminalService.ts `UnifiedEnvironmentVariableCollection` + `ScopedEnvironmentVariableCollection`.
+        // `map` keys a mutator by `variable` (unscoped) or `variable:::scopeKey`; each mutator is
+        // `{ variable, value, type, options, scope }` with the numeric `EnvironmentVariableMutatorType`.
+        // A mutation serializes the whole map and pushes it through `$setEnvironmentVariableCollection`
+        // as `[key, mutator]` pairs so the next `createTerminal` already sees it.
+        const REPLACE = 1;
+        const APPEND = 2;
+        const PREPEND = 3;
+        const map = new Map();
+        const descriptionMap = new Map();
+        const scoped = new Map();
+        let persistent = true;
+
+        function workspaceKey(workspaceFolder) {
+            return workspaceFolder ? String(workspaceFolder.uri) : undefined;
+        }
+        function scopeKey(scope) {
+            return (scope && scope.workspaceFolder ? workspaceKey(scope.workspaceFolder) : undefined) || '';
+        }
+        function keyOf(variable, scope) {
+            const scopeKeyValue = scopeKey(scope);
+            return scopeKeyValue.length ? variable + ':::' + scopeKeyValue : variable;
+        }
         function send() {
-            const entries = [];
-            for (const [name, entry] of values) entries.push([name, entry.value, entry.type]);
-            globalThis.__rscodeRpc('MainThreadTerminalService', '$setEnvironmentVariableCollection', String(id), {
-                persistent: true,
-                description: description,
-                replace: false,
-                variable: entries,
-            }).catch(function () {});
+            const entries = Array.from(map.entries());
+            globalThis.__rscodeRpc('MainThreadTerminalService', '$setEnvironmentVariableCollection',
+                String(extensionId), persistent, entries.length === 0 ? undefined : entries, Array.from(descriptionMap.entries())).catch(function () {});
         }
-        function mutate(name, value, type) {
-            values.set(String(name), { value: String(value), type: type });
-            send();
+        function convertMutator(mutator) {
+            return { variable: mutator.variable, value: mutator.value, type: mutator.type, options: mutator.options ?? undefined };
         }
-        const collection = {
-            get description() { return description; },
-            set description(value) { description = value; send(); },
-            get persistent() { return true; },
-            set persistent(_value) {},
-            replace(name, value) { mutate(name, value, 'replace'); },
-            append(name, value) { mutate(name, value, 'append'); },
-            prepend(name, value) { mutate(name, value, 'prepend'); },
-            get(name) {
-                const entry = values.get(String(name));
-                return entry ? { variable: String(name), value: entry.value, type: entry.type } : undefined;
-            },
-            forEach(callback, thisArg) {
-                for (const [name, entry] of values) callback.call(thisArg, String(name), { variable: String(name), value: entry.value, type: entry.type }, collection);
-            },
-            delete(name) { values.delete(String(name)); send(); },
-            clear() { values.clear(); send(); },
-            [Symbol.iterator]() {
-                const list = [];
-                for (const [name, entry] of values) list.push([String(name), { variable: String(name), value: entry.value, type: entry.type }]);
-                return list[Symbol.iterator]();
-            },
-        };
-        return collection;
+        function setIfDiffers(variable, value, type, options, scope) {
+            const resolved = options ? { applyAtProcessCreation: options.applyAtProcessCreation ?? false, applyAtShellIntegration: options.applyAtShellIntegration ?? false } : { applyAtProcessCreation: true };
+            if (options && options.applyAtProcessCreation === false && !options.applyAtShellIntegration) {
+                throw new Error('EnvironmentVariableMutatorOptions must apply at either process creation or shell integration');
+            }
+            const key = keyOf(variable, scope);
+            const current = map.get(key);
+            const currentScope = current && current.scope && current.scope.workspaceFolder ? current.scope.workspaceFolder.index : undefined;
+            const newScope = scope && scope.workspaceFolder ? scope.workspaceFolder.index : undefined;
+            if (!current || current.value !== value || current.type !== type
+                || (current.options && current.options.applyAtProcessCreation) !== resolved.applyAtProcessCreation
+                || (current.options && current.options.applyAtShellIntegration) !== resolved.applyAtShellIntegration
+                || currentScope !== newScope) {
+                map.set(key, { variable, value, type, options: resolved, scope: scope });
+                send();
+            }
+        }
+        function variableMap(scope) {
+            const result = [];
+            for (const [, mutator] of map) {
+                if (scopeKey(mutator.scope) === scopeKey(scope)) result.push([mutator.variable, convertMutator(mutator)]);
+            }
+            return result;
+        }
+        function setDescription(description, scope) {
+            const key = scopeKey(scope);
+            let text;
+            if (typeof description === 'string') text = description;
+            else text = description ? String(description.value).split('\n\n')[0] : undefined;
+            const current = descriptionMap.get(key);
+            if (!current || current.description !== text) {
+                descriptionMap.set(key, { description: text, scope: scope });
+                send();
+            }
+        }
+        function makeScoped(scope) {
+            const collection = {
+                get persistent() { return persistent; },
+                set persistent(value) { persistent = value; send(); },
+                getScoped(innerScope) { return getScoped(innerScope); },
+                replace(variable, value, options) { setIfDiffers(variable, String(value), REPLACE, options ?? { applyAtProcessCreation: true }, scope); },
+                append(variable, value, options) { setIfDiffers(variable, String(value), APPEND, options ?? { applyAtProcessCreation: true }, scope); },
+                prepend(variable, value, options) { setIfDiffers(variable, String(value), PREPEND, options ?? { applyAtProcessCreation: true }, scope); },
+                get(variable) {
+                    const mutator = map.get(keyOf(variable, scope));
+                    return mutator ? convertMutator(mutator) : undefined;
+                },
+                forEach(callback, thisArg) {
+                    for (const [variable, mutator] of variableMap(scope)) callback.call(thisArg, variable, mutator, collection);
+                },
+                delete(variable) { map.delete(keyOf(variable, scope)); send(); },
+                clear() {
+                    if (scope && scope.workspaceFolder) {
+                        for (const [key, mutator] of map) {
+                            if (mutator.scope && mutator.scope.workspaceFolder && mutator.scope.workspaceFolder.index === scope.workspaceFolder.index) map.delete(key);
+                        }
+                        descriptionMap.delete(scopeKey(scope));
+                    } else {
+                        map.clear();
+                        descriptionMap.clear();
+                    }
+                    send();
+                },
+                get description() { const value = descriptionMap.get(scopeKey(scope)); return value ? value.description : undefined; },
+                set description(value) { setDescription(value, scope); },
+                [Symbol.iterator]() { return variableMap(scope)[Symbol.iterator](); },
+            };
+            return collection;
+        }
+        function getScoped(scope) {
+            const key = scopeKey(scope);
+            let collection = scoped.get(key);
+            if (!collection) {
+                collection = makeScoped(scope);
+                scoped.set(key, collection);
+            }
+            return collection;
+        }
+        return getScoped(undefined);
     }
 
     globalThis.__rscodeMakeContext = function (id, dir, packageJSON) {

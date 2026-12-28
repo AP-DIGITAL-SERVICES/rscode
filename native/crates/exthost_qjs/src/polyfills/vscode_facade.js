@@ -1023,6 +1023,9 @@ export const ProgressLocation = { SourceControl: 1, Window: 10, Notification: 15
 
 // vscode.d.ts `TerminalExitReason` (extHostTypes.ts): why a terminal's process ended.
 export const TerminalExitReason = { Unknown: 0, Shutdown: 1, Process: 2, User: 3, Extension: 4 };
+
+// vscode.d.ts `EnvironmentVariableMutatorType` (extHostTypes.ts): how a collection mutator merges.
+export const EnvironmentVariableMutatorType = { Replace: 1, Append: 2, Prepend: 3 };
 export const UIKind = { Desktop: 1, Web: 2 };
 export const ExtensionMode = { Production: 1, Development: 2, Test: 3 };
 export const ExtensionKind = { UI: 1, Workspace: 2 };
@@ -1405,18 +1408,23 @@ onFeed('ExtHostTerminalService', '$acceptActiveTerminalChanged', ([instanceId]) 
 
 // An extension pty (`Pseudoterminal`): the parent starts it with the initial dimensions and relays
 // input, resize and shutdown; the pty's writes and close go back as `$sendProcessData`/
-// `$sendProcessExit` (extHostTerminalService.ts `ExtHostPseudoterminal`).
+// `$sendProcessExit` (extHostTerminalService.ts `ExtHostPseudoterminal`). Like upstream, the pty's
+// own events are subscribed before `open` runs, because a pty may close synchronously inside `open`
+// (the exitStatus tests do exactly that) and the parent must hear the exit. Input and resize reach
+// the pty through `$acceptProcessInput`/`$acceptProcessResize`, not through what `open` returns.
 registerHostHandler('ExtHostTerminalService', '$startExtensionTerminal', ([instanceId, dimensions]) => {
     const entry = entryForInstance(instanceId);
     if (!entry || !entry.pty) return undefined;
     entry.ptyDimensions = dimensions;
-    entry.pty.open({
-        handleInput(data) { rpc('MainThreadTerminalService', '$sendProcessData', instanceId, data).catch(() => {}); },
-        setDimensions(dimensions) { rpc('MainThreadTerminalService', '$sendProcessResize', instanceId, dimensions.columns, dimensions.rows).catch(() => {}); },
-        close() { rpc('MainThreadTerminalService', '$sendProcessExit', instanceId, undefined).catch(() => {}); },
-    });
     entry.pty.onDidWrite(data => rpc('MainThreadTerminalService', '$sendProcessData', instanceId, data).catch(() => {}));
-    entry.pty.onDidClose(code => rpc('MainThreadTerminalService', '$sendProcessExit', instanceId, code).catch(() => {}));
+    entry.pty.onDidClose(code => rpc('MainThreadTerminalService', '$sendProcessExit', instanceId, code === undefined ? undefined : code).catch(() => {}));
+    if (entry.pty.onDidChangeName) {
+        entry.pty.onDidChangeName(title => rpc('MainThreadTerminalService', '$sendProcessProperty', instanceId, { type: 'title', value: title }).catch(() => {}));
+    }
+    if (entry.pty.onDidOverrideDimensions) {
+        entry.pty.onDidOverrideDimensions(override => rpc('MainThreadTerminalService', '$sendProcessProperty', instanceId, { type: 'overrideDimensions', value: { cols: override.columns, rows: override.rows } }).catch(() => {}));
+    }
+    entry.pty.open(dimensions ? dimensions : undefined);
     return undefined;
 });
 
@@ -1428,6 +1436,11 @@ onFeed('ExtHostTerminalService', '$acceptProcessInput', ([instanceId, data]) => 
 onFeed('ExtHostTerminalService', '$acceptProcessResize', ([instanceId, columns, rows]) => {
     const entry = entryForInstance(instanceId);
     if (entry && entry.pty && typeof entry.pty.setDimensions === 'function') entry.pty.setDimensions({ columns, rows });
+});
+
+onFeed('ExtHostTerminalService', '$acceptProcessShutdown', ([instanceId]) => {
+    const entry = entryForInstance(instanceId);
+    if (entry && entry.pty && typeof entry.pty.close === 'function') entry.pty.close();
 });
 
 function lineCharToOffset(lines, eol, line, character) {
@@ -5500,6 +5513,7 @@ export const defaultExport = {
     InputBoxValidationSeverity,
     ProgressLocation,
     TerminalExitReason,
+    EnvironmentVariableMutatorType,
     UIKind,
     ExtensionMode,
     ExtensionKind,
