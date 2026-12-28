@@ -386,7 +386,7 @@ js_builtin!(
 js_builtin!(
     AssertStrictBuiltin,
     "assert/strict",
-    "(function () { return require('assert'); })()",
+    "(function () { return require('assert').strict; })()",
     []
 );
 js_builtin!(
@@ -1250,8 +1250,14 @@ import('fs/promises').then(function (m) {
         function (error) { if (error.code === 'ERR_ASSERTION') globalThis.__assert_async.push('rejects-caught'); }
     );
 
-    if (require('assert/strict') !== assert) throw new Error('assert/strict alias mismatch');
-    if (assert.strict !== assert) throw new Error('assert.strict mismatch');
+    if (require('assert/strict') !== assert.strict) throw new Error('assert/strict alias mismatch');
+    if (assert.strict === assert) throw new Error('assert.strict mismatch');
+    // `assert.strict` uses the strict implementations under the loose names (Node 24); plain
+    // `assert.equal` stays loose.
+    var strictThrew = false;
+    try { assert.strict.equal(1, '1'); } catch (e) { strictThrew = true; }
+    if (!strictThrew) throw new Error('assert.strict.equal is not strict');
+    assert.equal(1, '1');
 
     globalThis.__assert_shim_ok = true;
 })()
@@ -1753,10 +1759,10 @@ if (globalThis.__http_srv.method !== 'POST'
     assert.strictEqual(ch.hasSubscribers, false);
     ch.publish('two');
     assert.deepStrictEqual(seen, ['probe:one'], 'no delivery after unsubscribe');
-    assert.strictEqual(dc.hasSubscribers, false, 'module-level flag tracks all channels');
+    assert.strictEqual(dc.hasSubscribers('probe'), false, 'module-level query tracks the named channel');
     ch.subscribe(onMessage);
     ch.unsubscribe(onMessage);
-    assert.strictEqual(dc.hasSubscribers, false);
+    assert.strictEqual(dc.hasSubscribers('probe'), false);
 
     const tracing = dc.tracingChannel('probe-trace');
     assert.ok(tracing instanceof dc.TracingChannel);

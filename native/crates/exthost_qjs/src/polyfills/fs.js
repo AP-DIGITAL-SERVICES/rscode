@@ -39,7 +39,10 @@
             try {
                 promise = fn.apply(undefined, args);
             } catch (error) {
-                callback(withCode(error));
+                // Node runs every callback asynchronously: a synchronous throw still has to reach the
+                // callback after the caller's function returns, not before it.
+                const thrown = withCode(error);
+                Promise.resolve().then(function () { callback(thrown); });
                 return;
             }
             Promise.resolve(promise).then(

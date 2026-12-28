@@ -40,7 +40,7 @@ export function createRequire(filename) {
     if (base.startsWith('file://')) {
         base = url.fileURLToPath(base);
     }
-    return function (specifier) {
+    const requireFromBase = function (specifier) {
         if (
             typeof specifier === 'string' &&
             (specifier.startsWith('./') || specifier.startsWith('../'))
@@ -49,6 +49,18 @@ export function createRequire(filename) {
         }
         return require(specifier);
     };
+    // Node's `createRequire` returns a require carrying `resolve`: ESM dependencies use it to locate
+    // an asset without loading it. Relative specifiers resolve against the same base file.
+    requireFromBase.resolve = function (specifier) {
+        if (
+            typeof specifier === 'string' &&
+            (specifier.startsWith('./') || specifier.startsWith('../'))
+        ) {
+            return path.resolve(path.dirname(base), specifier);
+        }
+        return require.resolve(specifier);
+    };
+    return requireFromBase;
 }
 
 export function registerHooks(hooks) {

@@ -169,7 +169,9 @@
             return this;
         }
         if (type === undefined) {
-            for (const key of Object.keys(events)) {
+            // `Reflect.ownKeys` includes symbol-named events; `Object.keys` would drop them (and skip
+            // their `removeListener` notifications).
+            for (const key of Reflect.ownKeys(events)) {
                 if (key === 'removeListener') {
                     continue;
                 }

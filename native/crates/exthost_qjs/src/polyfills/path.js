@@ -443,7 +443,10 @@
             throw new TypeError('The "pathObject" argument must be of type object. Received type ' + typeof pathObject);
         }
         const dir = pathObject.dir || pathObject.root;
-        const base = pathObject.base || (pathObject.name || '') + (pathObject.ext || '');
+        // `name` + `ext` join as `name` + `ext` where a nonempty `ext` carries its leading dot
+        // (`format({name:'a',ext:'txt'})` is `a.txt`, as `ext:'.txt'` is).
+        const ext = pathObject.ext || '';
+        const base = pathObject.base || (pathObject.name || '') + (ext && ext.charAt(0) !== '.' ? '.' + ext : ext);
         if (!dir) {
             return base;
         }

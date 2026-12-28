@@ -5105,7 +5105,7 @@ function codeActionToDto(action, cacheId, index) {
     return dto;
 }
 
-registerHostHandler('ExtHostLanguageFeatures', '$provideCodeActions', async ([handle, uri, rangeOrSelection, context]) => {
+registerHostHandler('ExtHostLanguageFeatures', '$provideCodeActions', ([handle, uri, rangeOrSelection, context]) => {
     const provider = codeActionProviders.get(handle);
     const document = makeTextDocument(uriKeyOf(uri));
     if (!provider || !document) return { cacheId: 0, actions: [] };
@@ -5130,14 +5130,17 @@ registerHostHandler('ExtHostLanguageFeatures', '$provideCodeActions', async ([ha
         trigger: (context && context.trigger) || 1,
         only: context && typeof context.only === 'string' && context.only !== '@@none@@' ? new CodeActionKind(context.only) : undefined,
     };
-    // extHostLanguageFeatures.ts `provideCodeActions` awaits the provider, so a provider that returns
-    // a promise (the common case) has its actions reach the parent.
-    const actions = await provider.provideCodeActions(document, range, ctx, staticCancellationToken);
-    const list = (actions || []).filter(a => a && typeof a.title === 'string' || (a && typeof a.command === 'string'));
-    if (list.length === 0) return { cacheId: 0, actions: [] };
-    const cacheId = nextCodeActionCacheId++;
-    codeActionCaches.set(cacheId, list);
-    return { cacheId, actions: list.map((a, i) => codeActionToDto(typeof a === 'string' ? { title: a, command: a } : a, cacheId, i)) };
+    const finish = (actions) => {
+        const list = (actions || []).filter(a => a && typeof a.title === 'string' || (a && typeof a.command === 'string'));
+        if (list.length === 0) return { cacheId: 0, actions: [] };
+        const cacheId = nextCodeActionCacheId++;
+        codeActionCaches.set(cacheId, list);
+        return { cacheId, actions: list.map((a, i) => codeActionToDto(typeof a === 'string' ? { title: a, command: a } : a, cacheId, i)) };
+    };
+    // A synchronous provider answers inside the call; a promise-returning provider is awaited. Both
+    // reach the parent (extHostLanguageFeatures.ts awaits `provideCodeActions`).
+    const result = provider.provideCodeActions(document, range, ctx, staticCancellationToken);
+    return result && typeof result.then === 'function' ? result.then(finish) : finish(result);
 });
 
 registerHostHandler('ExtHostLanguageFeatures', '$releaseCodeActions', ([handle, cacheId]) => {

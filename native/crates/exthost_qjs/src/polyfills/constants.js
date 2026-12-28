@@ -18,20 +18,22 @@
         COPYFILE_EXCL: 1,
         COPYFILE_FICLONE: 2,
         COPYFILE_FICLONE_FORCE: 4,
-        // uv fs open flags — numeric values are stable libuv ABI.
-        O_RDONLY: 0,
-        O_WRONLY: 1,
-        O_RDWR: 2,
-        O_CREAT: 64,
-        O_EXCL: 128,
-        O_TRUNC: 512,
-        O_APPEND: 1024,
-        O_SYNC: 1052672,
+        // The rest of the stat mode bits.
         S_IFMT: 61440,
         S_IFREG: 32768,
         S_IFDIR: 16384,
         S_IFLNK: 40960,
     };
+
+    // Open flags differ per platform (they are the OS's own `O_*` values, which libuv exposes
+    // unchanged). Selecting the table by `process.platform` keeps the numeric values the running
+    // OS's `open(2)` expects; Windows shares Linux's values here.
+    const openFlags = process.platform === 'darwin'
+        ? { O_RDONLY: 0, O_WRONLY: 1, O_RDWR: 2, O_CREAT: 512, O_EXCL: 2048, O_TRUNC: 1024, O_APPEND: 8, O_SYNC: 128, O_DSYNC: 4194304, O_NONBLOCK: 4, O_NOFOLLOW: 256, O_DIRECTORY: 1048576 }
+        : { O_RDONLY: 0, O_WRONLY: 1, O_RDWR: 2, O_CREAT: 64, O_EXCL: 128, O_TRUNC: 512, O_APPEND: 1024, O_SYNC: 1052672, O_DSYNC: 4096, O_NONBLOCK: 2048, O_NOFOLLOW: 131072, O_DIRECTORY: 65536 };
+    for (const key of Object.keys(openFlags)) {
+        fsConstants[key] = openFlags[key];
+    }
 
     const merged = {};
     for (const group of ['errno', 'signals', 'priority']) {
