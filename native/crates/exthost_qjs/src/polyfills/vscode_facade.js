@@ -371,6 +371,10 @@ export class DiagnosticRelatedInformation {
 export const DiagnosticSeverity = { Error: 0, Warning: 1, Information: 2, Hint: 3 };
 export const DiagnosticTag = { Unnecessary: 1, Deprecated: 2 };
 
+// vscode.d.ts `OverviewRulerLane` (editor/common/model.ts): where a decoration's ruler mark sits. The
+// built-in merge-conflict sets one in a decoration type, so its absence made it fail to activate.
+export const OverviewRulerLane = { Left: 1, Center: 2, Right: 4, Full: 7 };
+
 export class Diagnostic {
     constructor(range, message, severity) {
         this.range = range;
@@ -772,6 +776,15 @@ export class TimelineItem {
     }
 }
 
+// vscode.d.ts `Hover` (extHostTypes.ts): the built-in php-language-features builds `new Hover(...)`
+// in its provider, so it must exist for the provider to run.
+export class Hover {
+    constructor(contents, range) {
+        this.contents = Array.isArray(contents) ? contents : [contents];
+        this.range = range;
+    }
+}
+
 export const CompletionItemKind = {
     Text: 0, Method: 1, Function: 2, Constructor: 3, Field: 4, Variable: 5,
     Class: 6, Interface: 7, Module: 8, Property: 9, Unit: 10, Value: 11,
@@ -1169,6 +1182,70 @@ function documentLinkFromDto(dto) {
 // 0-based facade Position to the parent's 1-based IPosition (extHostTypeConverters.Position.from).
 function positionToDto(position) {
     return { lineNumber: position.line + 1, column: position.character + 1 };
+}
+
+// A `MarkdownString` or a `MarkedString` (a bare string, or `{ language, value }`) to the parent's
+// `IMarkdownString` (extHostTypeConverters.MarkdownString.from / MarkedString.from).
+function markdownOrStringToDto(content) {
+    if (content && typeof content.value === 'string') {
+        return { value: content.value, isTrusted: !!content.isTrusted, supportThemeIcons: !!content.supportThemeIcons, supportHtml: !!content.supportHtml };
+    }
+    if (typeof content === 'string') return { value: content, isTrusted: false };
+    if (content && typeof content.language === 'string') return { value: '```' + content.language + '\n' + content.value + '\n```', isTrusted: false };
+    return { value: '', isTrusted: false };
+}
+
+// extHostTypeConverters.Hover.from: the parent's `IHoverDto` `{ contents, range? }`.
+function hoverToDto(hover) {
+    const dto = { contents: (hover.contents || []).map(markdownOrStringToDto) };
+    if (hover.range) dto.range = rangeToDto(hover.range);
+    return dto;
+}
+
+// extHostTypeConverters.Location.from: a `Location`/`LocationLink` to the parent's
+// `{ uri, range }`, the shape the parent's `links()` revives (`Location::from_dto`).
+function locationToDto(location) {
+    const uri = location.uri || location.targetUri;
+    const range = location.range || location.targetRange;
+    return { uri: isUri(uri) ? uri.toString() : String(uri || ''), range: rangeToDto(range) };
+}
+
+// extHostTypeConverters.CodeLens.from: `{ range, command? }`.
+function codeLensToDto(lens) {
+    const dto = { range: rangeToDto(lens.range) };
+    if (lens.command) dto.command = { id: lens.command.command, title: lens.command.title, arguments: lens.command.arguments };
+    return dto;
+}
+
+// extHostTypeConverters.CodeLens.to: the parent's `ICodeLensDto` back to an API `CodeLens`, so a
+// `resolveCodeLens` provider receives one it recognises.
+function codeLensFromDto(dto) {
+    const command = dto.command ? { title: dto.command.title, command: dto.command.id, arguments: dto.command.arguments } : undefined;
+    return new CodeLens(rangeFromDto(dto.range), command);
+}
+
+// extHostTypeConverters.SignatureHelp.from: the parent's `ISignatureHelpDto` `{ signatures,
+// activeSignature?, activeParameter? }` (`SignatureInformation` maps `label`, `documentation` and
+// `parameters`).
+function signatureHelpToDto(help) {
+    const dto = {
+        signatures: (help.signatures || []).map(signature => {
+            const out = { label: signature.label };
+            if (signature.documentation !== undefined) out.documentation = markdownOrStringToDto(signature.documentation);
+            if (Array.isArray(signature.parameters)) {
+                out.parameters = signature.parameters.map(parameter => {
+                    const p = { label: parameter.label };
+                    if (parameter.documentation !== undefined) p.documentation = markdownOrStringToDto(parameter.documentation);
+                    return p;
+                });
+            }
+            if (signature.activeParameter !== undefined) out.activeParameter = signature.activeParameter;
+            return out;
+        }),
+    };
+    if (help.activeSignature !== undefined) dto.activeSignature = help.activeSignature;
+    if (help.activeParameter !== undefined) dto.activeParameter = help.activeParameter;
+    return dto;
 }
 
 // extHostTypeConverters.FoldingRange.to: the parent's 1-based `{start, end, kind?}` (kind a string
@@ -4787,14 +4864,19 @@ export const workspace = {
         return includeWorkspaceFolder && folder.name ? `${folder.name}/${rel}` : rel;
     },
 
+    // extHostWorkspace.ts `createFileSystemWatcher`: the returned object's `onDidCreate`/`onDidChange`/
+    // `onDidDelete` are event subscriptions (functions), and a flag that asks to ignore an event yields
+    // one that never fires. Returning the `EventEmitter` itself instead of its `.event` made
+    // `watcher.onDidCreate(fn)` throw `not a function` (extension-editing did exactly that).
     createFileSystemWatcher(globPattern, ignoreCreateEvents, ignoreChangeEvents, ignoreDeleteEvents) {
+        const never = () => new Disposable();
         return {
             ignoreCreateEvents: !!ignoreCreateEvents,
             ignoreChangeEvents: !!ignoreChangeEvents,
             ignoreDeleteEvents: !!ignoreDeleteEvents,
-            onDidCreate: ignoreCreateEvents ? { event: () => new Disposable() } : onDidCreateFiles,
-            onDidChange: ignoreChangeEvents ? { event: () => new Disposable() } : new EventEmitter().event,
-            onDidDelete: ignoreDeleteEvents ? { event: () => new Disposable() } : onDidDeleteFiles,
+            onDidCreate: ignoreCreateEvents ? never : onDidCreateFiles.event,
+            onDidChange: never,
+            onDidDelete: ignoreDeleteEvents ? never : onDidDeleteFiles.event,
             dispose() {},
         };
     },
@@ -4903,6 +4985,10 @@ const documentSymbolProviders = new Map();
 const definitionProviders = new Map();
 const documentLinkProviders = new Map();
 const foldingRangeProviders = new Map();
+const hoverProviders = new Map();
+const referenceProviders = new Map();
+const codeLensProviders = new Map();
+const signatureHelpProviders = new Map();
 
 // Code action providers (MainThreadLanguageFeatures $registerCodeActionSupport): the host's light
 // bulb and Cmd+. paths call $provideCodeActions with (handle, uri, IRange-or-Selection, context)
@@ -4988,6 +5074,61 @@ registerHostHandler('ExtHostLanguageFeatures', '$provideFoldingRanges', async ([
     const ranges = await provider.provideFoldingRanges(document, context || {}, staticCancellationToken);
     if (!ranges) return undefined;
     return ranges.map(foldingRangeToDto);
+});
+
+// MainThreadLanguageFeatures `$provideHover`: a hover provider's `IHoverDto[]` (extHostLanguageFeatures
+// `HoverAdapter.provideHover`), the result the parent's content hover renders.
+registerHostHandler('ExtHostLanguageFeatures', '$provideHover', async ([handle, uri, position]) => {
+    const provider = hoverProviders.get(handle);
+    const document = makeTextDocument(uriKeyOf(uri));
+    if (!provider || !document || typeof provider.provideHover !== 'function') return undefined;
+    const result = await provider.provideHover(document, positionFromDto(position), staticCancellationToken);
+    if (!result) return undefined;
+    const hovers = Array.isArray(result) ? result : [result];
+    return hovers.map(hoverToDto);
+});
+
+// MainThreadLanguageFeatures `$provideReferences`: a reference provider's `ILocationDto[]`
+// (extHostLanguageFeatures `ReferenceAdapter.provideReferences`).
+registerHostHandler('ExtHostLanguageFeatures', '$provideReferences', async ([handle, uri, position, context]) => {
+    const provider = referenceProviders.get(handle);
+    const document = makeTextDocument(uriKeyOf(uri));
+    if (!provider || !document || typeof provider.provideReferences !== 'function') return undefined;
+    const result = await provider.provideReferences(document, positionFromDto(position), context || {}, staticCancellationToken);
+    if (!result) return undefined;
+    const locations = Array.isArray(result) ? result : [result];
+    return locations.map(locationToDto);
+});
+
+// MainThreadLanguageFeatures `$provideCodeLenses`/`$resolveCodeLens`: a code lens provider's
+// `{ cacheId?, lenses }` (extHostLanguageFeatures `CodeLensAdapter`), and the resolve the parent asks
+// when a lens carries no command.
+registerHostHandler('ExtHostLanguageFeatures', '$provideCodeLenses', async ([handle, uri]) => {
+    const provider = codeLensProviders.get(handle);
+    const document = makeTextDocument(uriKeyOf(uri));
+    if (!provider || !document || typeof provider.provideCodeLenses !== 'function') return undefined;
+    const result = await provider.provideCodeLenses(document, staticCancellationToken);
+    if (!result || !Array.isArray(result.lenses) || result.lenses.length === 0) return undefined;
+    return { lenses: result.lenses.map(codeLensToDto) };
+});
+
+registerHostHandler('ExtHostLanguageFeatures', '$resolveCodeLens', async ([handle, lens]) => {
+    const provider = codeLensProviders.get(handle);
+    if (!provider || typeof provider.resolveCodeLens !== 'function') return lens;
+    const resolved = await provider.resolveCodeLens(codeLensFromDto(lens), staticCancellationToken);
+    return resolved ? codeLensToDto(resolved) : lens;
+});
+
+// MainThreadLanguageFeatures `$provideSignatureHelp`: a signature help provider's `ISignatureHelpDto`
+// (extHostLanguageFeatures `SignatureHelpAdapter`), the first provider with an answer that the parent's
+// parameter hints render.
+registerHostHandler('ExtHostLanguageFeatures', '$provideSignatureHelp', async ([handle, uri, position, context]) => {
+    const provider = signatureHelpProviders.get(handle);
+    const document = makeTextDocument(uriKeyOf(uri));
+    if (!provider || !document || typeof provider.provideSignatureHelp !== 'function') return undefined;
+    const result = await provider.provideSignatureHelp(document, positionFromDto(position), context || {}, staticCancellationToken);
+    if (!result) return undefined;
+    return signatureHelpToDto(result);
 });
 
 function symbolToDto(symbol) {
@@ -5269,7 +5410,13 @@ export const languages = {
     },
 
     registerCodeLensProvider(selector, provider) {
-        return notImplemented('languages.registerCodeLensProvider');
+        const handle = nextProviderHandle++;
+        codeLensProviders.set(handle, provider);
+        rpc('MainThreadLanguageFeatures', '$registerCodeLensSupport', handle, selectorToDto(selector));
+        return new Disposable(() => {
+            codeLensProviders.delete(handle);
+            rpc('MainThreadLanguageFeatures', '$unregister', handle).catch(() => {});
+        });
     },
 
     registerDefinitionProvider(selector, provider) {
@@ -5283,7 +5430,13 @@ export const languages = {
     },
 
     registerHoverProvider(selector, provider) {
-        return notImplemented('languages.registerHoverProvider');
+        const handle = nextProviderHandle++;
+        hoverProviders.set(handle, provider);
+        rpc('MainThreadLanguageFeatures', '$registerHoverProvider', handle, selectorToDto(selector));
+        return new Disposable(() => {
+            hoverProviders.delete(handle);
+            rpc('MainThreadLanguageFeatures', '$unregister', handle).catch(() => {});
+        });
     },
 
     registerDocumentHighlightProvider(selector, provider) {
@@ -5330,7 +5483,13 @@ export const languages = {
     },
 
     registerReferenceProvider(selector, provider) {
-        return notImplemented('languages.registerReferenceProvider');
+        const handle = nextProviderHandle++;
+        referenceProviders.set(handle, provider);
+        rpc('MainThreadLanguageFeatures', '$registerReferenceSupport', handle, selectorToDto(selector));
+        return new Disposable(() => {
+            referenceProviders.delete(handle);
+            rpc('MainThreadLanguageFeatures', '$unregister', handle).catch(() => {});
+        });
     },
 
     registerDocumentFormattingEditProvider(selector, provider) {
@@ -5345,8 +5504,20 @@ export const languages = {
         return notImplemented('languages.registerOnTypeFormattingEditProvider');
     },
 
-    registerSignatureHelpProvider(selector, provider, triggerCharacters) {
-        return notImplemented('languages.registerSignatureHelpProvider');
+    // extHost.api.impl.ts: the third argument is either a metadata object or the trigger characters
+    // spread as separate strings; both reach the parent as one metadata object under
+    // `$registerSignatureHelpProvider(handle, selector, metadata)`.
+    registerSignatureHelpProvider(selector, provider, ...signatureHelpMetadata) {
+        const handle = nextProviderHandle++;
+        signatureHelpProviders.set(handle, provider);
+        const metadata = signatureHelpMetadata.length === 1 && signatureHelpMetadata[0] && typeof signatureHelpMetadata[0] === 'object'
+            ? signatureHelpMetadata[0]
+            : { triggerCharacters: signatureHelpMetadata.flat() };
+        rpc('MainThreadLanguageFeatures', '$registerSignatureHelpProvider', handle, selectorToDto(selector), metadata);
+        return new Disposable(() => {
+            signatureHelpProviders.delete(handle);
+            rpc('MainThreadLanguageFeatures', '$unregister', handle).catch(() => {});
+        });
     },
 
     registerRenameProvider(selector, provider) {
@@ -5757,6 +5928,22 @@ const envPower = {
     },
 };
 
+// extHostTypes.ts `TelemetryLogger` behind `env.createTelemetryLogger` (extHostTelemetry.ts). The
+// port keeps telemetry inert, so the logger reports both usage and errors disabled and the sender is
+// never called; the built-in extensions' bundled `@vscode/extension-telemetry` builds one in its
+// constructor, so its absence made them fail to activate with `not a function`.
+function makeTelemetryLogger() {
+    const onDidChangeEnableStates = new EventEmitter();
+    return {
+        get isUsageEnabled() { return false; },
+        get isErrorsEnabled() { return false; },
+        logUsage(_eventName, _data) {},
+        logError(_eventOrError, _data) {},
+        onDidChangeEnableStates: onDidChangeEnableStates.event,
+        dispose() {},
+    };
+}
+
 export const env = {
     get appName() { return state.env && state.env.appName; },
     get appRoot() { return state.env && state.env.appRoot; },
@@ -5783,6 +5970,9 @@ export const env = {
     get onDidChangeTelemetryEnabled() { return telemetryEnabledChanged.event; },
     get logLevel() { return 2; },
     get onDidChangeLogLevel() { return new EventEmitter().event; },
+    createTelemetryLogger(sender, options) {
+        return makeTelemetryLogger(sender, options);
+    },
     openExternal(target) {
         return rpc('MainThreadWindow', '$openUri', isUri(target) ? target.toString() : String(target)).then(r => !!r);
     },
@@ -5903,6 +6093,7 @@ export const defaultExport = {
     DiagnosticRelatedInformation,
     DiagnosticSeverity,
     DiagnosticTag,
+    OverviewRulerLane,
     Diagnostic,
     TextEdit,
     WorkspaceEdit,
