@@ -13,9 +13,10 @@ use rquickjs::{
 
 use crate::check_arg;
 use crate::helpers::{
-    create_string_utf8, make_callback, map_js_error, napi_type_of, restore_value,
-    value_as_array, value_as_boolean, value_as_function, value_as_name, value_as_number,
-    value_as_object, c_str_to_str, utf16_input, utf8_input,
+    create_string_latin1, create_string_utf8, latin1_input, make_callback, map_js_error,
+    napi_type_of, restore_value, to_int32, to_uint32, value_as_array, value_as_boolean,
+    value_as_function, value_as_name, value_as_number, value_as_object, c_str_to_str, utf16_input,
+    utf8_input, write_len,
 };
 use crate::state::{env_from_raw, NapiEnv, NapiHandleScope, NapiReference};
 use crate::types::*;
@@ -405,10 +406,13 @@ pub extern "C" fn napi_create_array_with_length(
     let env = unsafe { &mut *env };
     env.with_ctx(|env, ctx| {
         let arr = Array::new(ctx.clone()).map_err(|e| map_js_error(env, e))?;
-        for i in 0..length {
-            arr.set(i, Value::new_undefined(ctx.clone()))
-                .map_err(|e| map_js_error(env, e))?;
-        }
+        // A length-only array stays holey, as `new Array(length)` does: `0 in arr` is false and
+        // `arr.map` skips the holes. Filling each index with `undefined` would materialize them.
+        // `length` is a property of the array object, not an index; `Array::set` takes an index, so
+        // write it through the object view.
+        arr.as_object()
+            .set("length", length)
+            .map_err(|e| map_js_error(env, e))?;
         // SAFETY: result is non-null and writable.
         unsafe { *result = env.new_value(ctx, arr.into_value()) };
         Ok::<(), napi_status>(())
@@ -474,7 +478,7 @@ pub extern "C" fn napi_create_string_latin1(
     // SAFETY: env was validated non-null by env_from_raw immediately above and is live for the call.
     check_arg!(unsafe { &mut *env }, result);
     // SAFETY: pointer arguments were validated by the check_arg! guards and env_from_raw above; see the surrounding doc comment.
-    let s = unsafe { utf8_input(str, length) };
+    let s = unsafe { latin1_input(str, length) };
     if let Err(s) = s {
         // SAFETY: env was validated non-null by env_from_raw immediately above and is live for the call.
         return unsafe { (*env).set_error(s, "invalid string argument") };
@@ -482,7 +486,7 @@ pub extern "C" fn napi_create_string_latin1(
     let s = s.unwrap();
     // SAFETY: env was validated non-null by env_from_raw immediately above and is live for the call.
     let env = unsafe { &mut *env };
-    env.with_ctx(|env, ctx| match create_string_utf8(env, ctx, s) {
+    env.with_ctx(|env, ctx| match create_string_latin1(env, ctx, s) {
         Ok(v) => {
             // SAFETY: result is non-null and writable.
             unsafe { *result = v };
@@ -499,7 +503,27 @@ pub extern "C" fn napi_create_string_utf8(
     length: usize,
     result: *mut napi_value,
 ) -> napi_status {
-    napi_create_string_latin1(env, str, length, result)
+    // SAFETY: env is a live NapiEnv pointer handed out by new_env; env_from_raw rejects null.
+    let env = unsafe { env_from_raw(env).map_err(|s| return s).unwrap() };
+    // SAFETY: env was validated non-null by env_from_raw immediately above and is live for the call.
+    check_arg!(unsafe { &mut *env }, result);
+    // SAFETY: pointer arguments were validated by the check_arg! guards and env_from_raw above.
+    let s = unsafe { utf8_input(str, length) };
+    if let Err(s) = s {
+        // SAFETY: env was validated non-null by env_from_raw immediately above and is live for the call.
+        return unsafe { (*env).set_error(s, "invalid string argument") };
+    }
+    let s = s.unwrap();
+    // SAFETY: env was validated non-null by env_from_raw immediately above and is live for the call.
+    let env = unsafe { &mut *env };
+    env.with_ctx(|env, ctx| match create_string_utf8(env, ctx, s) {
+        Ok(v) => {
+            // SAFETY: result is non-null and writable.
+            unsafe { *result = v };
+            Ok::<(), napi_status>(())
+        }
+        Err(status) => Err(status),
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -725,7 +749,7 @@ pub extern "C" fn napi_get_value_int32(
         return status;
     }
     // SAFETY: result is non-null, checked above; n was written by napi_get_value_double.
-    unsafe { *result = n as i32 };
+    unsafe { *result = to_int32(n) };
     napi_ok
 }
 
@@ -744,7 +768,7 @@ pub extern "C" fn napi_get_value_uint32(
         return status;
     }
     // SAFETY: result is non-null, checked above; n was written by napi_get_value_double.
-    unsafe { *result = n as u32 };
+    unsafe { *result = to_uint32(n) };
     napi_ok
 }
 
@@ -796,7 +820,36 @@ pub extern "C" fn napi_get_value_string_latin1(
     bufsize: usize,
     result: *mut usize,
 ) -> napi_status {
-    napi_get_value_string_utf8(env, value, buf, bufsize, result)
+    // SAFETY: env is a live NapiEnv pointer handed out by new_env; env_from_raw rejects null.
+    let env = unsafe { env_from_raw(env).map_err(|s| return s).unwrap() };
+    // `result` may be NULL: Node-API lets the caller pass it to request only the copy (or only a
+    // validity check), so it is not a required argument.
+    // SAFETY: env was validated non-null by env_from_raw immediately above and is live for the call.
+    let env = unsafe { &mut *env };
+    env.with_ctx(|env, ctx| {
+        let v = restore_value(env, ctx, value)?;
+        let s = JsString::from_js(ctx, v).map_err(|_| napi_string_expected)?;
+        let rust = s.to_string().map_err(|e| map_js_error(env, e))?;
+        // Latin-1 encodes one byte per UTF-16 code unit (the low 8 bits), so a code unit above 0xFF is
+        // truncated, not UTF-8 encoded as a multi-byte sequence.
+        let bytes: Vec<u8> = rust.encode_utf16().map(|unit| unit as u8).collect();
+        if !buf.is_null() && bufsize > 0 {
+            // `result` is the bytes copied (excluding the terminator) when a buffer is supplied.
+            let to_copy = (bufsize - 1).min(bytes.len());
+            // SAFETY: buf points to at least `bufsize` writable bytes.
+            unsafe {
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), buf as *mut u8, to_copy);
+                *buf.add(to_copy) = 0;
+            }
+            // SAFETY: result, when non-null, is a writable usize.
+            unsafe { write_len(result, to_copy) };
+        } else {
+            // With no buffer, `result` is the full byte length excluding the terminator.
+            // SAFETY: result, when non-null, is a writable usize.
+            unsafe { write_len(result, bytes.len()) };
+        }
+        Ok::<(), napi_status>(())
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -809,10 +862,8 @@ pub extern "C" fn napi_get_value_string_utf8(
 ) -> napi_status {
     // SAFETY: env is a live NapiEnv pointer handed out by new_env; env_from_raw rejects null.
     let env = unsafe { env_from_raw(env).map_err(|s| return s).unwrap() };
-    if result.is_null() {
-        // SAFETY: env was validated non-null by env_from_raw immediately above and is live for the call.
-        return unsafe { (*env).set_error(napi_invalid_arg, "result is null") };
-    }
+    // `result` may be NULL: Node-API lets the caller pass it to request only the copy (or only a
+    // validity check), so it is not a required argument.
     // SAFETY: env was validated non-null by env_from_raw immediately above and is live for the call.
     let env = unsafe { &mut *env };
     env.with_ctx(|env, ctx| {
@@ -820,15 +871,25 @@ pub extern "C" fn napi_get_value_string_utf8(
         let s = JsString::from_js(ctx, v).map_err(|_| napi_string_expected)?;
         let rust = s.to_string().map_err(|e| map_js_error(env, e))?;
         let bytes = rust.as_bytes();
-        // SAFETY: result is non-null and writable.
-        unsafe { *result = bytes.len() };
         if !buf.is_null() && bufsize > 0 {
-            let to_copy = (bufsize - 1).min(bytes.len());
+            // `result` is the bytes *copied* (excluding the terminator) when a buffer is supplied;
+            // bufsize includes the terminator, so at most bufsize-1 bytes are written. Back off to a
+            // UTF-8 boundary so a truncated copy never ends mid-character (Node's own behavior).
+            let mut to_copy = (bufsize - 1).min(bytes.len());
+            while to_copy > 0 && to_copy < bytes.len() && (bytes[to_copy] & 0xC0) == 0x80 {
+                to_copy -= 1;
+            }
             // SAFETY: buf points to at least `bufsize` writable bytes.
             unsafe {
                 std::ptr::copy_nonoverlapping(bytes.as_ptr(), buf as *mut u8, to_copy);
                 *buf.add(to_copy) = 0;
             }
+            // SAFETY: result, when non-null, is a writable usize.
+            unsafe { write_len(result, to_copy) };
+        } else {
+            // With no buffer, `result` is the full byte length excluding the terminator.
+            // SAFETY: result, when non-null, is a writable usize.
+            unsafe { write_len(result, bytes.len()) };
         }
         Ok::<(), napi_status>(())
     })
@@ -844,10 +905,8 @@ pub extern "C" fn napi_get_value_string_utf16(
 ) -> napi_status {
     // SAFETY: env is a live NapiEnv pointer handed out by new_env; env_from_raw rejects null.
     let env = unsafe { env_from_raw(env).map_err(|s| return s).unwrap() };
-    if result.is_null() {
-        // SAFETY: env was validated non-null by env_from_raw immediately above and is live for the call.
-        return unsafe { (*env).set_error(napi_invalid_arg, "result is null") };
-    }
+    // `result` may be NULL: Node-API lets the caller pass it to request only the copy (or only a
+    // validity check), so it is not a required argument.
     // SAFETY: env was validated non-null by env_from_raw immediately above and is live for the call.
     let env = unsafe { &mut *env };
     env.with_ctx(|env, ctx| {
@@ -855,15 +914,20 @@ pub extern "C" fn napi_get_value_string_utf16(
         let s = JsString::from_js(ctx, v).map_err(|_| napi_string_expected)?;
         let rust = s.to_string().map_err(|e| map_js_error(env, e))?;
         let units: Vec<u16> = rust.encode_utf16().collect();
-        // SAFETY: result is non-null and writable.
-        unsafe { *result = units.len() };
         if !buf.is_null() && bufsize > 0 {
+            // `result` is the code units *copied* (excluding the terminator) when a buffer is supplied.
             let to_copy = (bufsize - 1).min(units.len());
             // SAFETY: buf points to at least `bufsize` writable u16 units.
             unsafe {
                 std::ptr::copy_nonoverlapping(units.as_ptr(), buf, to_copy);
                 *buf.add(to_copy) = 0;
             }
+            // SAFETY: result, when non-null, is a writable usize.
+            unsafe { write_len(result, to_copy) };
+        } else {
+            // With no buffer, `result` is the full code-unit length excluding the terminator.
+            // SAFETY: result, when non-null, is a writable usize.
+            unsafe { write_len(result, units.len()) };
         }
         Ok::<(), napi_status>(())
     })
@@ -1082,7 +1146,9 @@ pub extern "C" fn napi_get_prototype(
         let proto = obj.get_prototype();
         let out = match proto {
             Some(p) => p.into_value(),
-            None => Value::new_undefined(ctx.clone()),
+            // A prototype-less object (`Object.create(null)`) has prototype `null`, which Node-API
+            // reports as `null` — not `undefined` (that is the value of a non-object argument).
+            None => Value::new_null(ctx.clone()),
         };
         // SAFETY: result is non-null and writable.
         unsafe { *result = env.new_value(ctx, out) };

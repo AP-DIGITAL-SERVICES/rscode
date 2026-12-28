@@ -273,9 +273,15 @@ impl NapiEnv {
         status
     }
 
-    /// Set last error from an rquickjs error string.
+    /// Set last error from an rquickjs error string. A pending JS exception (`rquickjs::Error::Exception`)
+    /// is the `napi_pending_exception` status Node-API reports, not a generic failure — and the exception
+    /// itself is left set on the context for `napi_is_exception_pending`/`napi_get_and_clear_last_exception`.
     pub fn set_engine_error(&mut self, error: rquickjs::Error) -> napi_status {
-        self.set_error(napi_generic_failure, &error.to_string())
+        let status = match error {
+            rquickjs::Error::Exception => crate::types::napi_pending_exception,
+            _ => napi_generic_failure,
+        };
+        self.set_error(status, &error.to_string())
     }
 
     /// Push a new handle scope onto the stack.
@@ -324,16 +330,16 @@ impl NapiHandleScope {
         }
         if self.escape_slot.unwrap().is_null() {
             self.escape_slot = Some(value);
-            // Move the handle out of this scope so `close_scope` does not free it. With a
-            // parent scope the handle joins the parent's list; without one it becomes
-            // unscoped, matching how handles created with no open scope behave.
+            // Move the handle out of this scope so `close_scope` does not free it. Only a handle that
+            // was created in this scope is moved: one created in an outer scope already lives there,
+            // and appending its pointer again would give it two owners (a double free on teardown).
             if let Some(pos) = self.values.iter().position(|v| *v == value) {
                 self.values.remove(pos);
-            }
-            if let Some(parent) = self.parent {
-                // SAFETY: parent is a live scope above this one on the scope stack; scopes
-                // are only closed top-down.
-                unsafe { (*parent).values.push(value) };
+                if let Some(parent) = self.parent {
+                    // SAFETY: parent is a live scope above this one on the scope stack; scopes
+                    // are only closed top-down.
+                    unsafe { (*parent).values.push(value) };
+                }
             }
             // SAFETY: result is non-null and writable.
             unsafe { *result = value };
@@ -387,6 +393,15 @@ pub unsafe fn free_env(env: napi_env) {
             // SAFETY: hook was registered through napi_add_env_cleanup_hook as a valid function
             // pointer; running it once at env teardown is the N-API contract.
             unsafe { hook(arg) };
+        }
+    }
+    // `napi_set_instance_data`'s finalizer runs once at teardown while the env is still live
+    // (Node-API env destruction order), after the cleanup hooks and before the env is dropped.
+    if let Some(instance) = env_box.instance_data.take() {
+        if let Some(finalize) = instance.finalize {
+            // SAFETY: finalize was registered through napi_set_instance_data as a valid function
+            // pointer; `env` is still the live env pointer and `data` is its recorded payload.
+            unsafe { finalize(env, instance.data, instance.finalize_hint) };
         }
     }
 }
