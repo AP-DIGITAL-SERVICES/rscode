@@ -1,5 +1,7 @@
 #!/usr/bin/env bun
-// Packages CFly Factory.app (milestone 19): the release binary and bun in Contents/MacOS; product.json and the
+// Packages CFly Factory.app (milestone 19): the release binary in Contents/MacOS and bun and the Rust extension
+// host (rscode-exthost) in Contents/Resources — a Mach-O in Contents/MacOS is registered by LaunchServices as a
+// second GUI app of the bundle; product.json and the
 // app files (port/tools/package/app-files.ts) in Contents/Resources/app; the CEF framework and its helper
 // apps in Contents/Frameworks (WI3);
 // Info.plist with the reference's document types and the cfly-factory URL protocol; then codesign with the hardened
@@ -62,22 +64,26 @@ async function prepare() {
 		throw new Error(`out-exthost is older than ${newerInputs.join(', ')}: run port/tools/build/build-exthost`);
 	}
 	const product = await buildProduct();
-	const version = product.version;
+	// The bundle carries the display version (1.151.0.4), not VS Code's semantic one (1.151.0): Homebrew and
+	// Mole compare CFBundleShortVersionString against the releases, so it must match the zip and tag.
+	const version = displayVersion(product);
 
 	rmSync(out, { recursive: true, force: true });
 	mkdirSync(join(contents, 'MacOS'), { recursive: true });
 	mkdirSync(app, { recursive: true });
 
 	cpSync(arch === hostArch ? 'native/target/release/rscode' : `native/target/${rustTarget}/release/rscode`, join(contents, `MacOS/${executableName}`));
-	cpSync(arch === hostArch ? realpathSync(Bun.which('bun')!) : await downloadBun(), join(contents, 'MacOS/bun'));
-	// FR-024/SC-006 (task 43): the Rust extension host ships beside the app binary, as
-	// `Runtime::executable` resolves `rscode-exthost` next to `rscode` first — rollback is
-	// flag/env/setting-only on the installed app, no reinstall.
-	const exthostRt = `native/target/${rustTarget}/release/rscode-exthost`;
+	cpSync(arch === hostArch ? realpathSync(Bun.which('bun')!) : await downloadBun(), join(contents, 'Resources/bun'));
+	// FR-024/SC-006 (task 43): the Rust extension host ships beside bun in Contents/Resources, where
+	// `Runtime::executable` looks first — rollback is flag/env/setting-only on the installed app, no reinstall.
+	// (It and bun stay out of Contents/MacOS: LaunchServices registers every Mach-O there as the bundle's
+	// executable, giving the extension host its own app registration and a second Dock icon.)
+	const releaseDir = arch === hostArch ? 'native/target/release' : `native/target/${rustTarget}/release`;
+	const exthostRt = `${releaseDir}/rscode-exthost`;
 	if (!existsSync(exthostRt)) {
-		throw new Error(`missing ${exthostRt}: build the Rust extension host for ${rustTarget} first (cargo build -p exthost_rt --release --target ${rustTarget})`);
+		throw new Error(`missing ${exthostRt}: build the Rust extension host first (cargo build -p exthost_rt --release${arch === hostArch ? '' : ` --target ${rustTarget}`})`);
 	}
-	cpSync(exthostRt, join(contents, 'MacOS/rscode-exthost'));
+	cpSync(exthostRt, join(contents, 'Resources/rscode-exthost'));
 	// gulpfile.vscode.ts: the shell command's script, with the app binary for Electron's (cli.rs takes the CLI part).
 	const shellCommand = readFileSync(join(vscodeSrc, 'resources/darwin/bin/code.sh'), 'utf8').replaceAll('@@APPNAME@@', product.applicationName).replaceAll('@@NAME@@', executableName);
 	mkdirSync(join(app, 'bin'));
@@ -251,7 +257,7 @@ writeFileSync(helperEntitlements, `<?xml version="1.0" encoding="UTF-8"?>
 <key>com.apple.security.cs.disable-library-validation</key><true/>
 </dict></plist>
 `);
-const innerBinaries = [...machO.filter(file => file.startsWith(app)), join(contents, 'MacOS/rscode-exthost')];
+const innerBinaries = [...machO.filter(file => file.startsWith(app)), join(contents, 'Resources/rscode-exthost')];
 const timestamp = identity === '-' ? '--timestamp=none' : '--timestamp';
 // The Developer ID key sits in the login keychain, which stays locked in an ssh session (errSecInternalComponent):
 // signing with it runs as a script opened in the GUI session.
@@ -261,8 +267,8 @@ const sign = (paths: string[], withEntitlements: boolean | 'helper') =>
 // cfly.cfactory's bin/cfactory is a second Bun-compiled binary: it extracts its embedded librust_pty.dylib to
 // $TMPDIR and dlopens it, which the hardened runtime's library validation kills ("mapping process and mapped
 // file (non-platform) have different Team IDs", surfaced as ERR_DLOPEN_FAILED and a dead PTY) unless it carries
-// bun's entitlements. Sign every Bun-compiled CLI with them, not only MacOS/bun.
-const bunLike = [join(contents, 'MacOS/bun'), join(app, 'extensions/cfactory/bin/cfactory')].filter(existsSync);
+// bun's entitlements. Sign every Bun-compiled CLI with them, not only Resources/bun.
+const bunLike = [join(contents, 'Resources/bun'), join(app, 'extensions/cfactory/bin/cfactory')].filter(existsSync);
 // Nested code before the bundles that contain it: the framework's dylibs, then the framework, then the
 // helper apps, then the app. The helper binaries are signed again with their entitlements by the .app pass.
 const cefFramework = join(contents, 'Frameworks/Chromium Embedded Framework.framework');

@@ -144,14 +144,16 @@ pub enum Runtime {
 
 /// Where a bundled runtime may live, in priority order. On macOS `Contents/Resources` comes before the
 /// executable's own folder: `Contents/MacOS/bun` makes LaunchServices give the extension host its own app
-/// registration and a second Dock icon. The second candidate reads bundles made before this change.
+/// registration and a second Dock icon. The bundle's folder names (`Contents/MacOS`) identify the layout, so
+/// any product's executable name works — RSCode's `rscode` and CFly Factory's `cfly-factory` alike. The second
+/// candidate reads bundles made before this change.
 fn bundled_runtime_paths(exe: &Path, file: &str) -> Vec<PathBuf> {
     let dir = exe.parent();
     let mut paths = Vec::new();
-    if cfg!(target_os = "macos")
-        && exe.ends_with("Contents/MacOS/rscode")
-        && let Some(contents) = dir.and_then(Path::parent)
-    {
+    let contents = dir.and_then(Path::parent);
+    let in_macos_dir = dir.and_then(Path::file_name).and_then(|name| name.to_str()) == Some("MacOS");
+    let in_contents = contents.and_then(Path::file_name).and_then(|name| name.to_str()) == Some("Contents");
+    if cfg!(target_os = "macos") && in_macos_dir && in_contents && let Some(contents) = contents {
         paths.push(contents.join("Resources").join(file));
     }
     if let Some(dir) = dir {
@@ -180,16 +182,17 @@ impl Runtime {
         }
     }
 
-    /// The selection of design §9.3: flag > environment > setting, the default is Bun (FR-023, SC-009 keeps Bun
-    /// the default until the Rust host flips it). The first source that is set wins; an unknown value is a named
-    /// error, so a typo never silently runs a runtime the user did not ask for.
+    /// The selection of design §9.3: flag > environment > setting, the default is the Rust host (SC-009 flipped
+    /// after the default-flip decision: the speed/memory and parity case favored `exthost_rt`). The first source
+    /// that is set wins; an unknown value is a named error, so a typo never silently runs a runtime the user did
+    /// not ask for.
     pub fn select(flag: Option<&str>, env: Option<&str>, setting: Option<&str>) -> anyhow::Result<Runtime> {
         for (source, value) in [("--ext-host-runtime", flag), ("RSCODE_EXTHOST_RUNTIME", env), ("rscode.extensionHost.runtime", setting)] {
             if let Some(value) = value {
                 return Runtime::from_name(value).ok_or_else(|| anyhow::anyhow!("{source} names an unknown extension host runtime {value:?} (expected \"bun\", \"node\" or \"rust\")"));
             }
         }
-        Ok(Runtime::Bun)
+        Ok(Runtime::Rust)
     }
 
     /// The bundled runtime, else the one on PATH. A macOS bundle ships bun in Contents/Resources: a Mach-O in
@@ -1169,18 +1172,19 @@ mod tests {
 
     /// A Mach-O in Contents/MacOS makes LaunchServices register bun as a second GUI app of the bundle and paint
     /// a second, bouncing Dock icon. The runtime must be found in Contents/Resources first; an older bundle that
-    /// still keeps bun beside rscode must keep working.
+    /// still keeps bun beside the executable must keep working. The bundle's folder names, not the product's
+    /// executable name, identify the layout, so the CFly Factory bundle (`cfly-factory`) resolves the same way.
     #[test]
     fn a_bundled_runtime_is_found_in_resources_before_macos() {
-        let exe = Path::new("/Applications/RSCode.app/Contents/MacOS/rscode");
-        let paths = bundled_runtime_paths(exe, "bun");
-        if cfg!(target_os = "macos") {
-            assert_eq!(paths, vec![
-                PathBuf::from("/Applications/RSCode.app/Contents/Resources/bun"),
-                PathBuf::from("/Applications/RSCode.app/Contents/MacOS/bun"),
-            ]);
-        } else {
-            assert_eq!(paths, vec![PathBuf::from("/Applications/RSCode.app/Contents/MacOS/bun")]);
+        for exe in ["/Applications/RSCode.app/Contents/MacOS/rscode", "/Applications/CFly Factory.app/Contents/MacOS/cfly-factory"] {
+            let exe = Path::new(exe);
+            let contents = exe.parent().unwrap().parent().unwrap();
+            let paths = bundled_runtime_paths(exe, "bun");
+            if cfg!(target_os = "macos") {
+                assert_eq!(paths, vec![contents.join("Resources/bun"), contents.join("MacOS/bun")]);
+            } else {
+                assert_eq!(paths, vec![contents.join("MacOS/bun")]);
+            }
         }
     }
 
@@ -1195,13 +1199,13 @@ mod tests {
         }
     }
 
-    /// The selection of design §9.3: flag > environment > setting > Bun, per source only when set (FR-023).
+    /// The selection of design §9.3: flag > environment > setting > Rust, per source only when set (FR-023).
     #[test]
-    fn runtime_selection_prefers_flag_then_env_then_setting_then_bun() {
+    fn runtime_selection_prefers_flag_then_env_then_setting_then_rust() {
         assert_eq!(Runtime::select(Some("rust"), Some("node"), Some("bun")).unwrap(), Runtime::Rust, "the flag wins");
         assert_eq!(Runtime::select(None, Some("rust"), Some("node")).unwrap(), Runtime::Rust, "the environment beats the setting");
         assert_eq!(Runtime::select(None, None, Some("rust")).unwrap(), Runtime::Rust, "the setting applies when nothing else is set");
-        assert_eq!(Runtime::select(None, None, None).unwrap(), Runtime::Bun, "the default stays Bun (SC-009)");
+        assert_eq!(Runtime::select(None, None, None).unwrap(), Runtime::Rust, "the default is the Rust host (SC-009 flip)");
         // Selecting Bun again is a value like any other: no reinstall, no migration (FR-024).
         assert_eq!(Runtime::select(Some("bun"), Some("rust"), None).unwrap(), Runtime::Bun);
     }

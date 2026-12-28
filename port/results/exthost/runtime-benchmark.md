@@ -69,4 +69,4 @@ The Rust host is faster and lighter than Bun on every runtime metric, and both a
 | vs VS Code, cpu | 18.9× | 13.6× | — |
 | vs VS Code, rss | 8.0× less | 6.0× less | — |
 
-The Rust host (`rscode-exthost`, the port's own) wins on every runtime metric: 0.36 s to ready against Bun's 0.42 s, 0.34 s of CPU against 0.47 s, and a 43 MiB extension host against 54 MiB, with the lowest whole-tree RSS (229.5 MiB) and peak footprint (217.5 MiB). Bun is a close second, and it stays the default (SC-009) until the Rust host's feature parity closes (`port/results/exthost/default-flip-evidence.md`); this benchmark is evidence for that flip, not the flip itself.
+The Rust host (`rscode-exthost`, the port's own) wins on every runtime metric: 0.36 s to ready against Bun's 0.42 s, 0.34 s of CPU against 0.47 s, and a 43 MiB extension host against 54 MiB, with the lowest whole-tree RSS (229.5 MiB) and peak footprint (217.5 MiB). Bun is a close second and stays selectable as the control runtime; the Rust host is the default since the 2026-12-28 flip (SC-009, `port/results/exthost/default-flip-evidence.md`), and this benchmark is the evidence behind that flip.

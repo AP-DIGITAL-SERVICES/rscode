@@ -100,11 +100,12 @@ impl BrowserSurface {
         }
     }
 
-    fn reattach(&mut self, window: &mut Window, cx: &mut gpui::App) {
+    fn reattach(&mut self, window: &mut Window, cx: &mut gpui::App) -> bool {
         match self {
             BrowserSurface::Webview(webview) => webview.reattach(window, cx),
+            // The CEF browser view is placed, not drawn as a GPUI element: nothing to rebuild per window.
             #[cfg(target_os = "macos")]
-            BrowserSurface::Cef(_) => {}
+            BrowserSurface::Cef(_) => true,
         }
     }
 
@@ -292,8 +293,11 @@ impl Workbench {
         let claim = self.browser_tabs.tabs.iter_mut().find(|tab| tab.covers(shown));
         if let Some(tab) = claim
             && let Some(surface) = &mut tab.surface
+            && !surface.reattach(window, cx)
         {
-            surface.reattach(window, cx);
+            // The webview's element is being rebuilt for this window: draw nothing until it is attached again, as
+            // `webview_panels::webview_editor_body` does.
+            return div().flex_1().min_h_0();
         }
         let tab = self.browser_tabs.tabs.iter().find(|tab| tab.covers(shown));
         let place = tab.filter(|tab| !tab.covered).and_then(|tab| tab.surface.as_ref().map(BrowserSurface::place_token));
