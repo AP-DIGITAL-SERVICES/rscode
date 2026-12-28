@@ -707,6 +707,51 @@ export class CodeAction {
     }
 }
 
+// vscode.d.ts classes the bundled `vscode-languageclient` subclasses at load time (`ProtocolCodeLens
+// extends vscode.CodeLens`, `ProtocolInlayHint extends vscode.InlayHint`, and the two hierarchy
+// items): `class X extends Y` throws `parent class must be constructor` when Y is missing, which is
+// why an extension that only imports the client failed to activate. The constructors match
+// extHostTypes.ts; the providers themselves stay `notImplemented`, so these only need to exist.
+export class CodeLens {
+    constructor(range, command) {
+        this.range = range;
+        this.command = command;
+    }
+    get isResolved() {
+        return !!this.command;
+    }
+}
+
+export const InlayHintKind = { Type: 1, Parameter: 2 };
+
+export class InlayHintLabelPart {
+    constructor(value) {
+        this.value = value;
+    }
+}
+
+export class InlayHint {
+    constructor(position, label, kind) {
+        this.position = position;
+        this.label = label;
+        this.kind = kind;
+    }
+}
+
+class HierarchyItem {
+    constructor(kind, name, detail, uri, range, selectionRange) {
+        this.kind = kind;
+        this.name = name;
+        this.detail = detail;
+        this.uri = uri;
+        this.range = range;
+        this.selectionRange = selectionRange;
+    }
+}
+
+export class TypeHierarchyItem extends HierarchyItem {}
+export class CallHierarchyItem extends HierarchyItem {}
+
 export const CompletionItemKind = {
     Text: 0, Method: 1, Function: 2, Constructor: 3, Field: 4, Variable: 5,
     Class: 6, Interface: 7, Module: 8, Property: 9, Unit: 10, Value: 11,
@@ -759,6 +804,26 @@ export class CompletionItem {
         this.kind = kind;
     }
 }
+
+// vscode.d.ts `CompletionList` (extHostTypes.ts): the result of a completion request.
+export class CompletionList {
+    constructor(items, isIncomplete) {
+        this.items = items || [];
+        this.isIncomplete = !!isIncomplete;
+    }
+}
+
+// vscode.d.ts `FoldingRange` (extHostTypes.ts) and its `FoldingRangeKind` (Comment = 1, Imports = 2,
+// Region = 3); the wire kind is the string `comment`/`imports`/`region`.
+export class FoldingRange {
+    constructor(start, end, kind) {
+        this.start = start;
+        this.end = end;
+        this.kind = kind;
+    }
+}
+
+export const FoldingRangeKind = { Comment: 1, Imports: 2, Region: 3 };
 
 // `escapeMarkdownSyntaxTokens` (`base/common/htmlContent.ts`): backslash every markdown syntax token and
 // every leading `-` of a list line, so plain text appended through `appendText` renders literally.
@@ -1059,6 +1124,16 @@ function rangeToDto(range) {
     };
 }
 
+// extHostTypeConverters.FoldingRange.from: an API FoldingRange (0-based) to the parent's 1-based
+// `{start, end, kind}` where the kind serializes as `{ value: 'comment'|'imports'|'region' }`.
+function foldingRangeToDto(range) {
+    const dto = { start: range.start + 1, end: range.end + 1 };
+    if (range.kind === FoldingRangeKind.Comment) dto.kind = { value: 'comment' };
+    else if (range.kind === FoldingRangeKind.Imports) dto.kind = { value: 'imports' };
+    else if (range.kind === FoldingRangeKind.Region) dto.kind = { value: 'region' };
+    return dto;
+}
+
 // extHostTypeConverters.Range.to: the parent's 1-based IRange to an API Range.
 function rangeFromDto(dto) {
     return new Range((dto.startLineNumber || 1) - 1, (dto.startColumn || 1) - 1, (dto.endLineNumber || 1) - 1, (dto.endColumn || 1) - 1);
@@ -1069,6 +1144,72 @@ function documentLinkFromDto(dto) {
     const link = new DocumentLink(rangeFromDto(dto.range), dto.url ? Uri.parse(dto.url) : undefined);
     if (dto.tooltip !== undefined) link.tooltip = dto.tooltip;
     return link;
+}
+
+// 0-based facade Position to the parent's 1-based IPosition (extHostTypeConverters.Position.from).
+function positionToDto(position) {
+    return { lineNumber: position.line + 1, column: position.character + 1 };
+}
+
+// extHostTypeConverters.FoldingRange.to: the parent's 1-based `{start, end, kind?}` (kind a string
+// `comment`/`imports`/`region`) to a `FoldingRange`.
+function foldingRangeFromDto(dto) {
+    let kind;
+    const value = dto.kind && typeof dto.kind === 'object' ? dto.kind.value : dto.kind;
+    if (value === 'comment') kind = FoldingRangeKind.Comment;
+    else if (value === 'imports') kind = FoldingRangeKind.Imports;
+    else if (value === 'region') kind = FoldingRangeKind.Region;
+    return new FoldingRange((dto.start || 1) - 1, (dto.end || 1) - 1, kind);
+}
+
+// extHostTypeConverters.CompletionItem.to: a `_executeCompletionItemProvider` suggestion to an API
+// CompletionItem. The parent's `_execute*Provider` commands answer with the workbench item shape
+// (`label`/`kind`/`documentation`/`insertText`/`range`/… full names, the `range` an `{insert,
+// replace}` pair), unlike the compact `a`..`x` keys the guest sends back through `$provideCompletionItems`.
+function completionItemFromDto(dto) {
+    const label = dto.label && typeof dto.label === 'object' ? dto.label.label : dto.label;
+    const item = new CompletionItem(label !== undefined ? label : '');
+    if (dto.label && typeof dto.label === 'object' && dto.label.description !== undefined) item.label = { label: label, description: dto.label.description };
+    if (dto.kind !== undefined) item.kind = dto.kind;
+    if (dto.detail !== undefined) item.detail = dto.detail;
+    if (dto.documentation !== undefined) item.documentation = dto.documentation && typeof dto.documentation === 'object' ? new MarkdownString(dto.documentation.value, dto.documentation.isTrusted) : dto.documentation;
+    if (dto.sortText !== undefined) item.sortText = dto.sortText;
+    if (dto.filterText !== undefined) item.filterText = dto.filterText;
+    if (dto.preselect !== undefined) item.preselect = dto.preselect;
+    if (Array.isArray(dto.commitCharacters)) item.commitCharacters = dto.commitCharacters;
+    if (Array.isArray(dto.additionalTextEdits)) item.additionalTextEdits = dto.additionalTextEdits.map(edit => new TextEdit(rangeFromDto(edit.range), edit.text));
+    if (Array.isArray(dto.tags)) item.tags = dto.tags;
+    const rules = dto.insertTextRules;
+    if (typeof rules !== 'undefined') item.keepWhitespace = Boolean(rules & CompletionItemInsertTextRule.KeepWhitespace);
+    if (rules !== undefined && (rules & CompletionItemInsertTextRule.InsertAsSnippet)) item.insertText = new SnippetString(dto.insertText !== undefined ? dto.insertText : item.label);
+    else if (dto.insertText !== undefined) item.insertText = dto.insertText;
+    if (dto.range) {
+        if (dto.range.insert && dto.range.replace) item.range = { inserting: rangeFromDto(dto.range.insert), replacing: rangeFromDto(dto.range.replace) };
+        else if (dto.range.startLineNumber !== undefined) item.range = rangeFromDto(dto.range);
+    }
+    if (dto.command !== undefined) item.command = { title: dto.command.title || item.label, command: dto.command.id !== undefined ? dto.command.id : dto.command.command, arguments: dto.command.arguments };
+    return item;
+}
+
+// extHostApiCommands.ts `vscode.executeCodeActionProvider`: a `CustomCodeAction` DTO to an API
+// CodeAction (or, for a synthetic action, its command).
+function workspaceEditFromDto(dto) {
+    const edit = new WorkspaceEdit();
+    for (const entry of (dto && dto.edits) || []) {
+        const resource = entry.resource ? Uri.from(entry.resource) : undefined;
+        const textEdit = entry.edit;
+        if (resource && textEdit && textEdit.range) edit.set(resource, [new TextEdit(rangeFromDto(textEdit.range), textEdit.text)]);
+    }
+    return edit;
+}
+
+function codeActionFromDto(dto) {
+    if (!dto) return undefined;
+    const action = new CodeAction(dto.title || '', dto.kind ? new CodeActionKind(dto.kind) : undefined);
+    if (dto.edit) action.edit = workspaceEditFromDto(dto.edit);
+    if (dto.command) action.command = { title: dto.command.title || action.title, command: dto.command.id, arguments: dto.command.arguments || [] };
+    if (dto.isPreferred !== undefined) action.isPreferred = dto.isPreferred;
+    return action;
 }
 
 // SerializedDocumentFilter: a language string, or the filter object as the parent scores it.
@@ -1170,6 +1311,29 @@ export const commands = {
             if (!isUri(uri)) return Promise.reject(new Error('Invalid arguments'));
             if (!(linkResolveCount === undefined || typeof linkResolveCount === 'number')) return Promise.reject(new Error('Invalid arguments'));
             return rpc('MainThreadCommands', '$executeCommand', '_executeLinkProvider', [uriComponents(uri), linkResolveCount]).then(list => (list || []).map(documentLinkFromDto));
+        }
+        if (command === 'vscode.executeCodeActionProvider') {
+            const [uri, rangeOrSelection, kind, itemResolveCount] = args;
+            if (!isUri(uri) || !rangeOrSelection || !rangeOrSelection.start || !rangeOrSelection.end) return Promise.reject(new Error('Invalid arguments'));
+            if (!(kind === undefined || typeof kind === 'string' || (kind && typeof kind.value === 'string'))) return Promise.reject(new Error('Invalid arguments'));
+            if (!(itemResolveCount === undefined || typeof itemResolveCount === 'number')) return Promise.reject(new Error('Invalid arguments'));
+            const wireKind = kind === undefined ? undefined : (kind && typeof kind === 'object' ? kind.value : kind);
+            return rpc('MainThreadCommands', '$executeCommand', '_executeCodeActionProvider', [uriComponents(uri), rangeToDto(rangeOrSelection), wireKind, itemResolveCount]).then(list => (list || []).map(codeActionFromDto));
+        }
+        if (command === 'vscode.executeCompletionItemProvider') {
+            const [uri, position, triggerCharacter, itemResolveCount] = args;
+            if (!isUri(uri) || !position) return Promise.reject(new Error('Invalid arguments'));
+            if (!(triggerCharacter === undefined || typeof triggerCharacter === 'string')) return Promise.reject(new Error('Invalid arguments'));
+            if (!(itemResolveCount === undefined || typeof itemResolveCount === 'number')) return Promise.reject(new Error('Invalid arguments'));
+            return rpc('MainThreadCommands', '$executeCommand', '_executeCompletionItemProvider', [uriComponents(uri), positionToDto(position), triggerCharacter, itemResolveCount]).then(value => {
+                if (!value) return new CompletionList([], false);
+                return new CompletionList((value.suggestions || []).map(completionItemFromDto), value.incomplete);
+            });
+        }
+        if (command === 'vscode.executeFoldingRangeProvider') {
+            const [uri] = args;
+            if (!isUri(uri)) return Promise.reject(new Error('Invalid arguments'));
+            return rpc('MainThreadCommands', '$executeCommand', '_executeFoldingRangeProvider', [uriComponents(uri)]).then(list => list ? list.map(foldingRangeFromDto) : undefined);
         }
         return rpc('MainThreadCommands', '$executeCommand', command, args);
     },
@@ -4689,6 +4853,8 @@ export const workspace = {
 };
 
 const diagnosticsMap = new Map();
+let diagnosticCollectionIdPool = 0;
+
 const diagnosticCollectionChanged = new EventEmitter();
 const onDidChangeDiagnostics = new EventEmitter();
 
@@ -4755,7 +4921,21 @@ registerHostHandler('ExtHostLanguageFeatures', '$provideCodeActions', ([handle, 
     const range = new Range(
         rangeOrSelection.startLineNumber - 1, rangeOrSelection.startColumn - 1,
         rangeOrSelection.endLineNumber - 1, rangeOrSelection.endColumn - 1);
+    // extHostLanguageFeatures.ts `provideCodeActions`: the context's diagnostics are the extension's
+    // own markers for the resource that the requested range intersects, not anything the parent sent.
+    // The lookup uses `Uri.toString()`, the key `createDiagnosticCollection().set` stores under (which
+    // differs from `uriKeyOf` for a scheme-only URI like `ttt:path.far`).
+    const diagnosticsKey = Uri.revive(uri).toString();
+    const diagnostics = [];
+    for (const perUri of diagnosticsMap.values()) {
+        const list = perUri.get(diagnosticsKey);
+        if (!list) continue;
+        for (const diagnostic of list) {
+            if (range.intersection(diagnostic.range)) diagnostics.push(diagnostic);
+        }
+    }
     const ctx = {
+        diagnostics,
         trigger: (context && context.trigger) || 1,
         only: context && typeof context.only === 'string' && context.only !== '@@none@@' ? new CodeActionKind(context.only) : undefined,
     };
@@ -4769,6 +4949,19 @@ registerHostHandler('ExtHostLanguageFeatures', '$provideCodeActions', ([handle, 
 
 registerHostHandler('ExtHostLanguageFeatures', '$releaseCodeActions', ([handle, cacheId]) => {
     codeActionCaches.delete(cacheId);
+});
+
+// MainThreadLanguageFeatures `$provideFoldingRanges`: the folding range providers of a document, as
+// the parent's `%provideFoldingRanges(handle, uri, context)` asks (extHostLanguageFeatures.ts), the
+// result feeding `folding.ts`'s syntax-region folding and the `vscode.executeFoldingRangeProvider`
+// command. A provider that returns `null` contributes nothing.
+registerHostHandler('ExtHostLanguageFeatures', '$provideFoldingRanges', async ([handle, uri, context]) => {
+    const provider = foldingRangeProviders.get(handle);
+    const document = makeTextDocument(uriKeyOf(uri));
+    if (!provider || !document || typeof provider.provideFoldingRanges !== 'function') return undefined;
+    const ranges = await provider.provideFoldingRanges(document, context || {}, staticCancellationToken);
+    if (!ranges) return undefined;
+    return ranges.map(foldingRangeToDto);
 });
 
 function symbolToDto(symbol) {
@@ -4947,7 +5140,10 @@ export const languages = {
     },
 
     createDiagnosticCollection(name) {
-        const owner = name || currentExtension().id;
+        // extHostDiagnostics.ts `createDiagnosticCollection`: an unnamed collection gets a generated
+        // unique owner (`_generated_diagnostic_collection_name_#<n>`), so two unnamed collections of one
+        // extension never collide (keying by the extension id made the second overwrite the first).
+        const owner = name || ('_generated_diagnostic_collection_name_#' + diagnosticCollectionIdPool++);
         if (!diagnosticsMap.has(owner)) diagnosticsMap.set(owner, new Map());
         const collection = diagnosticsMap.get(owner);
         const col = {
