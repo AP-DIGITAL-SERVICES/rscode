@@ -2,13 +2,24 @@
 //! names the MainThread route its facade method takes, then drives the parent's callback back into
 //! the guest through `host_call`.
 
-use exthost_qjs::Engine;
+use exthost_qjs::{Engine, GuestCall};
 use std::sync::Mutex;
 
 /// The guest-call and host-settlement queues are process-wide (`rpc.rs`: llrt's `with_global`
 /// takes plain `fn` pointers), so the tests in this binary must run one at a time or they drain
 /// each other's calls.
 static LOCK: Mutex<()> = Mutex::new(());
+
+/// The guest calls since the last take, minus the per-extension `$initializeExtensionStorage`
+/// preamble every activation emits (upstream initializes a memento before `activate`). The tests
+/// below assert on the registration and command calls.
+fn take_calls(engine: &Engine) -> Vec<GuestCall> {
+    engine
+        .take_guest_calls()
+        .into_iter()
+        .filter(|call| !(call.proxy == "MainThreadStorage" && call.method == "$initializeExtensionStorage"))
+        .collect()
+}
 
 /// A one-file CJS fixture activated in a fresh engine (one shared context per engine, so every test
 /// starts from the facade's initial handle counter).
@@ -63,7 +74,7 @@ fn webview_panel_serializer_registers_and_deserializes() {
         };
         "#,
     );
-    let calls = engine.take_guest_calls();
+    let calls = take_calls(&engine);
     assert_eq!(calls.len(), 1, "one registration call: {calls:?}");
     assert_eq!(calls[0].proxy, "MainThreadWebviewPanels");
     assert_eq!(calls[0].method, "$registerSerializer");
@@ -108,7 +119,7 @@ fn webview_panel_creates_sets_html_and_round_trips_messages() {
         };
         "#,
     );
-    let calls = engine.take_guest_calls();
+    let calls = take_calls(&engine);
     let create = calls
         .iter()
         .find(|call| call.method == "$createWebviewPanel")
@@ -176,7 +187,7 @@ fn tree_view_registers_and_answers_get_children() {
         };
         "#,
     );
-    let calls = engine.take_guest_calls();
+    let calls = take_calls(&engine);
     assert_eq!(calls.len(), 1, "one registration call: {calls:?}");
     assert_eq!(calls[0].proxy, "MainThreadTreeViews");
     assert_eq!(calls[0].method, "$registerTreeViewDataProvider");
@@ -239,7 +250,7 @@ fn debug_configuration_provider_registers_and_resolves() {
         };
         "#,
     );
-    let calls = engine.take_guest_calls();
+    let calls = take_calls(&engine);
     assert_eq!(calls.len(), 1, "one registration call: {calls:?}");
     assert_eq!(calls[0].proxy, "MainThreadDebugService");
     assert_eq!(calls[0].method, "$registerDebugConfigurationProvider");
@@ -280,7 +291,7 @@ fn document_symbol_provider_registers_and_provides() {
         };
         "#,
     );
-    let calls = engine.take_guest_calls();
+    let calls = take_calls(&engine);
     assert_eq!(calls.len(), 1, "one registration call: {calls:?}");
     assert_eq!(calls[0].proxy, "MainThreadLanguageFeatures");
     assert_eq!(calls[0].method, "$registerDocumentSymbolProvider");
@@ -316,7 +327,7 @@ fn document_symbol_provider_registers_and_provides() {
 
     // Dispose rides `MainThreadLanguageFeatures` `$unregister` with the registration's handle.
     engine.eval("globalThis.__registration.dispose();").unwrap();
-    let calls = engine.take_guest_calls();
+    let calls = take_calls(&engine);
     assert_eq!(calls.len(), 1, "the disposal call: {calls:?}");
     assert_eq!(calls[0].proxy, "MainThreadLanguageFeatures");
     assert_eq!(calls[0].method, "$unregister");
@@ -346,7 +357,7 @@ fn completion_item_provider_registers_and_provides() {
         };
         "#,
     );
-    let calls = engine.take_guest_calls();
+    let calls = take_calls(&engine);
     assert_eq!(calls.len(), 1, "one registration call: {calls:?}");
     assert_eq!(calls[0].proxy, "MainThreadLanguageFeatures");
     assert_eq!(calls[0].method, "$registerCompletionsProvider");
@@ -396,7 +407,7 @@ fn completion_item_provider_registers_and_provides() {
 
     // Dispose rides `MainThreadLanguageFeatures` `$unregister` with the registration's handle.
     engine.eval("globalThis.__registration.dispose();").unwrap();
-    let calls = engine.take_guest_calls();
+    let calls = take_calls(&engine);
     assert_eq!(calls.len(), 1, "the disposal call: {calls:?}");
     assert_eq!(calls[0].proxy, "MainThreadLanguageFeatures");
     assert_eq!(calls[0].method, "$unregister");
@@ -422,7 +433,7 @@ fn definition_provider_registers_and_provides() {
         };
         "#,
     );
-    let calls = engine.take_guest_calls();
+    let calls = take_calls(&engine);
     assert_eq!(calls.len(), 1, "one registration call: {calls:?}");
     assert_eq!(calls[0].proxy, "MainThreadLanguageFeatures");
     assert_eq!(calls[0].method, "$registerDefinitionSupportProvider");
@@ -476,7 +487,7 @@ fn document_link_provider_registers_and_provides() {
         };
         "#,
     );
-    let calls = engine.take_guest_calls();
+    let calls = take_calls(&engine);
     assert_eq!(calls.len(), 1, "one registration call: {calls:?}");
     assert_eq!(calls[0].proxy, "MainThreadLanguageFeatures");
     assert_eq!(calls[0].method, "$registerDocumentLinkProvider");
@@ -567,7 +578,7 @@ fn browser_tab_open_converts_the_column_and_reports_events() {
         "#,
         &["browser"],
     );
-    let calls = engine.take_guest_calls();
+    let calls = take_calls(&engine);
     let open = calls.iter().find(|call| call.method == "$openBrowserTab").expect("the open crosses");
     assert_eq!(open.proxy, "MainThreadBrowsers");
     // extHostTypeConverters.ts ViewColumn.from: ViewColumn.Two (2) is the group's index 1 on the wire.
@@ -578,7 +589,7 @@ fn browser_tab_open_converts_the_column_and_reports_events() {
     engine
         .settle_guest_call(open.local_id, true, r#"{"id":"b1","url":"https://example.com","title":"example.com","favicon":null}"#)
         .unwrap();
-    let calls = engine.take_guest_calls();
+    let calls = take_calls(&engine);
     let opened = calls.iter().find(|call| call.method == "$executeCommand").expect("onDidOpenBrowserTab fired");
     let args: serde_json::Value = serde_json::from_str(&opened.args).unwrap();
     assert_eq!(args, serde_json::json!(["acme.opened", ["https://example.com", "example.com", 1]]));
@@ -587,7 +598,7 @@ fn browser_tab_open_converts_the_column_and_reports_events() {
     let state = r#"[{"id":"b1","url":"https://example.com","title":"New Title","favicon":"https://example.com/f.ico"}]"#;
     engine.feed("ExtHostBrowsers", "$onDidChangeBrowserTabState", state).unwrap();
     engine.feed("ExtHostBrowsers", "$onDidChangeBrowserTabState", state).unwrap();
-    let calls = engine.take_guest_calls();
+    let calls = take_calls(&engine);
     let states: Vec<_> = calls.iter().filter(|call| call.method == "$executeCommand").collect();
     assert_eq!(states.len(), 1, "the deduped state does not refire: {calls:?}");
     let args: serde_json::Value = serde_json::from_str(&states[0].args).unwrap();
@@ -596,7 +607,7 @@ fn browser_tab_open_converts_the_column_and_reports_events() {
     // The active feed resolves the tab; a close removes it.
     engine.feed("ExtHostBrowsers", "$onDidChangeActiveBrowserTab", r#"["b1"]"#).unwrap();
     engine.feed("ExtHostBrowsers", "$onDidCloseBrowserTab", r#"["b1"]"#).unwrap();
-    let calls = engine.take_guest_calls();
+    let calls = take_calls(&engine);
     let args: serde_json::Value = serde_json::from_str(&calls[0].args).unwrap();
     assert_eq!(args, serde_json::json!(["acme.active", ["https://example.com"]]));
     let args: serde_json::Value = serde_json::from_str(&calls[1].args).unwrap();
@@ -627,7 +638,7 @@ fn browser_tab_close_and_cdp_session_ride_the_proxy() {
         "#,
         &["browser"],
     );
-    let calls = engine.take_guest_calls();
+    let calls = take_calls(&engine);
     let open = calls.iter().find(|call| call.method == "$openBrowserTab").expect("the open crosses");
     // No options: ACTIVE_GROUP (-1) on the wire, the options object empty.
     let args: serde_json::Value = serde_json::from_str(&open.args).unwrap();
@@ -636,7 +647,7 @@ fn browser_tab_close_and_cdp_session_ride_the_proxy() {
     engine
         .settle_guest_call(open.local_id, true, r#"{"id":"b1","url":"https://example.com","title":"example.com","favicon":null}"#)
         .unwrap();
-    let calls = engine.take_guest_calls();
+    let calls = take_calls(&engine);
     let start = calls.iter().find(|call| call.method == "$startCDPSession").expect("startCDPSession crosses");
     let args: serde_json::Value = serde_json::from_str(&start.args).unwrap();
     let session_id = args[0].as_str().expect("the session id is a string").to_owned();
@@ -644,7 +655,7 @@ fn browser_tab_close_and_cdp_session_ride_the_proxy() {
     assert_eq!(args[1], "b1");
 
     engine.settle_guest_call(start.local_id, true, "null").unwrap();
-    let calls = engine.take_guest_calls();
+    let calls = take_calls(&engine);
     let sent = calls.iter().find(|call| call.method == "$sendCDPMessage").expect("sendMessage crosses");
     let args: serde_json::Value = serde_json::from_str(&sent.args).unwrap();
     assert_eq!(args, serde_json::json!([session_id, { "id": 1, "method": "Page.navigate", "params": { "url": "https://x" } }]));
@@ -655,7 +666,7 @@ fn browser_tab_close_and_cdp_session_ride_the_proxy() {
     let closed_feed = format!(r#"["{session_id}"]"#);
     engine.feed("ExtHostBrowsers", "$onCDPSessionClosed", &closed_feed).unwrap();
     engine.feed("ExtHostBrowsers", "$onCDPSessionClosed", &closed_feed).unwrap();
-    let calls = engine.take_guest_calls();
+    let calls = take_calls(&engine);
     let closed: Vec<_> = calls.iter().filter(|call| call.method == "$executeCommand").collect();
     assert_eq!(closed.len(), 1, "onDidClose fires once: {calls:?}");
     engine
@@ -670,7 +681,7 @@ fn browser_tab_close_and_cdp_session_ride_the_proxy() {
 
     // tab.close() rides $closeBrowserTab with the tab id.
     engine.eval("globalThis.__tab.close()").unwrap();
-    let calls = engine.take_guest_calls();
+    let calls = take_calls(&engine);
     let close = calls.iter().find(|call| call.method == "$closeBrowserTab").expect("close crosses");
     let args: serde_json::Value = serde_json::from_str(&close.args).unwrap();
     assert_eq!(args, serde_json::json!(["b1"]));

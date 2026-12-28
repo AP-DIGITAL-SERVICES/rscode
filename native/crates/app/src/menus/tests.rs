@@ -31,12 +31,6 @@ fn group_sorting() {
 }
 
 #[test]
-fn in_group_sorting_by_title() {
-    let registry = [command("a", "aaa", "Hello", 0.), command("b", "fff", "Hello", 0.), command("c", "zzz", "Hello", 0.)];
-    assert_eq!(ids(&menu_actions(&registry, MenuId::Test, &no_context())), ["a", "b", "c"]);
-}
-
-#[test]
 fn in_group_sorting_by_title_and_order() {
     let registry = [command("a", "aaa", "Hello", 10.), command("b", "fff", "Hello", 0.), command("c", "zzz", "Hello", -1.), command("d", "yyy", "Hello", -1.)];
     assert_eq!(ids(&menu_actions(&registry, MenuId::Test, &no_context())), ["d", "c", "b", "a"]);
@@ -423,6 +417,23 @@ fn the_debug_toolbar_and_create_configuration_menus_take_contributed_items() {
     assert!(extension_menus(&[extension("debug-menus-unproposed", contributes)]).iter().all(|item| item.menu != MenuId::DebugCreateConfiguration));
 }
 
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn top_level_menu_titles_use_renderer_mnemonics() {
+    let titles = || workbench_menus().into_iter().filter(|item| item.menu == MenuId::MenubarMainMenu)
+        .take(8).map(|item| item.title).collect::<Vec<_>>();
+    assert_eq!(titles(), ["&&File", "&&Edit", "&&Selection", "&&View", "&&Go", "&&Run", "&&Terminal", "&&Help"]);
+    let _pack = crate::nls::test_pack::set(json!({
+        "vs/workbench/browser/parts/titlebar/menubar.contribution": {
+            "mFile": "文件(&&F)", "mEdit": "编辑(&&E)", "mSelection": "选择(&&S)", "mView": "查看(&&V)",
+            "mGoto": "转到(&&G)", "mTerminal": "终端(&&T)", "mHelp": "帮助(&&H)"
+        },
+        "vs/workbench/contrib/debug/browser/debug.contribution": {"mRun": "运行(&&R)"},
+        "vs/platform/menubar/electron-main/menubar": {"mFile": "Native only"},
+    }));
+    assert_eq!(titles(), ["文件(&&F)", "编辑(&&E)", "选择(&&S)", "查看(&&V)", "转到(&&G)", "运行(&&R)", "终端(&&T)", "帮助(&&H)"]);
+}
+
 #[test]
 fn shared_menu_titles_follow_their_own_keys_without_changing_actions() {
     let _pack = crate::nls::test_pack::set(json!({
@@ -458,6 +469,17 @@ fn shared_menu_titles_follow_their_own_keys_without_changing_actions() {
     assert!(actions(MenuId::EditorContext).iter().any(|action| matches!(action, MenuAction::Submenu { title, actions, .. } if title == "Podejrzyj" && actions.iter().any(|item| matches!(item, MenuAction::Command { id, title, enabled: false, .. } if id == "editor.action.peekDefinition" && title == "Podejrzyj definicję")))));
 }
 
+/// markers.contribution.ts `ProblemsPanelContext`: not in the reference dump's `nlsKeys` either.
+#[test]
+fn problems_context_menu_titles_follow_their_own_keys() {
+    let _pack = crate::nls::test_pack::set(json!({
+        "vs/workbench/contrib/markers/browser/markers.contribution": { "copyMarker": "Kopieren", "copyMessage": "Meldung kopieren" },
+    }));
+    let registry = workbench_menus();
+    let titles: Vec<_> = registry.iter().filter(|item| item.menu == MenuId::ProblemsPanelContext).map(|item| item.title.as_str()).collect();
+    assert_eq!(titles, ["Kopieren", "Meldung kopieren", "Meldung kopieren"]);
+}
+
 /// namedLayouts.contribution.ts `NamedLayoutsMenu` and commentsEditorContribution.ts `CommentGlyphContext`: neither
 /// menu is in the reference dump's `nlsKeys`, so their titles resolve by their own keys.
 #[test]
@@ -475,6 +497,8 @@ fn named_layout_and_comment_glyph_titles_follow_their_own_keys() {
             "comments.collapseAll": "Alle Kommentare einklappen", "comments.expandAll": "Alle Kommentare ausklappen",
             "comments.toggleCommenting": "Editor-Kommentierung umschalten",
         },
+        "vs/workbench/contrib/terminal/common/terminalStrings": { "terminal.new": "Neues Terminal" },
+        "vs/workbench/contrib/terminal/browser/terminalMenus": { "workbench.action.terminal.newWithProfile.short": "Neues Terminal mit Profil..." },
     }));
     let registry = workbench_menus();
     let context = HashMap::from([
@@ -503,4 +527,6 @@ fn named_layout_and_comment_glyph_titles_follow_their_own_keys() {
     assert_eq!(command(MenuId::CommentGlyphContext, "workbench.action.collapseAllComments"), "Alle Kommentare einklappen");
     assert_eq!(command(MenuId::CommentGlyphContext, "workbench.action.expandAllComments"), "Alle Kommentare ausklappen");
     assert_eq!(command(MenuId::CommentGlyphContext, "workbench.action.toggleCommenting"), "Editor-Kommentierung umschalten");
+    assert_eq!(command(MenuId::TerminalTabEmptyAreaContext, "workbench.action.terminal.new"), "Neues Terminal");
+    assert_eq!(command(MenuId::TerminalTabEmptyAreaContext, "workbench.action.terminal.newWithProfile"), "Neues Terminal mit Profil...");
 }

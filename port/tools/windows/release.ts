@@ -29,9 +29,11 @@ export async function release(phase: string, root: string, commit: string, ref: 
 	if (phase === 'package') {
 		mkdirSync(out, { recursive: true });
 		await Bun.$`7z a -tzip -mx=7 -bso0 ${archive} ${join(folder, '*')}`;
-		await Bun.$`bun port/tools/windows/user-setup`.env({
-			...process.env, SIGNING_ARCH: arch, OUT: out, VSCODE_SRC: join(input, 'upstream'),
-		});
+		for (const scope of ['user', 'system']) {
+			await Bun.$`bun port/tools/windows/user-setup ${scope}`.env({
+				...process.env, SIGNING_ARCH: arch, OUT: out, VSCODE_SRC: join(input, 'upstream'),
+			});
+		}
 	} else if (phase === 'feeds') {
 		await writeFeedEntries(archive, product, 'win32', arch);
 		await writeFeedEntries(join(out, `RSCodeUserSetup-${arch}-${version}.exe`), product, 'win32', `${arch}-user`);

@@ -15,7 +15,9 @@
         return table;
     })();
 
-    // Node's qsEscape: percent-encodes everything outside [0-9A-Za-z] and - _ . ! ~ * ' ( ).
+    // Node's qsEscape: percent-encodes everything outside [0-9A-Za-z] and - _ . ! ~ * ' ( ), and
+    // encodes non-ASCII code points as UTF-8 — a surrogate pair becomes one four-byte sequence, so
+    // it must be read as a code point rather than encoded one lone surrogate at a time.
     function escape(str) {
         str = String(str);
         let out = '';
@@ -38,50 +40,58 @@
                 out += str[i];
             } else if (code < 0x80) {
                 out += hexTable[code];
+            } else if (code < 0x800) {
+                out += hexTable[0xc0 | (code >> 6)] + hexTable[0x80 | (code & 0x3f)];
+            } else if (code < 0xd800 || code >= 0xe000) {
+                out += hexTable[0xe0 | (code >> 12)] + hexTable[0x80 | ((code >> 6) & 0x3f)] + hexTable[0x80 | (code & 0x3f)];
             } else {
-                // Non-latin1 code units go through UTF-8 percent-encoding, matching Node.
-                out += encodeURIComponent(str[i]);
+                const pair = str.charCodeAt(++i);
+                if (i >= str.length || (pair & 0xfc00) !== 0xdc00) {
+                    throw new URIError('URI malformed');
+                }
+                const point = 0x10000 + ((code & 0x3ff) << 10) + (pair & 0x3ff);
+                out += hexTable[0xf0 | (point >> 18)] + hexTable[0x80 | ((point >> 12) & 0x3f)] + hexTable[0x80 | ((point >> 6) & 0x3f)] + hexTable[0x80 | (point & 0x3f)];
             }
         }
         return out;
     }
 
+    const utf8Decoder = new TextDecoder('utf-8', { fatal: false });
+
+    // Node's `unescapeBuffer`: `%XX` runs decode as UTF-8 (an invalid sequence becomes one U+FFFD
+    // per the bytes it covered, TextDecoder's own replacement), and every other character is copied.
+    // `querystring.unescape` does NOT turn `+` into a space; only `parse` does.
     function unescape(str) {
         str = String(str);
         let out = '';
         let i = 0;
         while (i < str.length) {
-            const ch = str[i];
-            if (ch === '+') {
-                out += ' ';
-                i++;
-            } else if (ch === '%') {
-                // Gather a run of %XX bytes, then decode the run as UTF-8 (Node decodes multi-byte
-                // sequences formed by consecutive escapes).
-                let bytes = '';
-                while (i < str.length && str[i] === '%' && /^[0-9A-Fa-f]{2}$/.test(str.slice(i + 1, i + 3))) {
-                    bytes += str.slice(i, i + 3);
+            if (str[i] === '%') {
+                const bytes = [];
+                while (i < str.length && str[i] === '%' && /^[0-9A-Fa-f]{2}$/.test(str.substr(i + 1, 2))) {
+                    bytes.push(parseInt(str.substr(i + 1, 2), 16));
                     i += 3;
                 }
-                if (bytes.length > 0) {
-                    try {
-                        out += decodeURIComponent(bytes);
-                    } catch (_e) {
-                        // Lone surrogates / invalid UTF-8: Node replaces with U+FFFD per byte where
-                        // decodeURIComponent throws; fall back to the raw text.
-                        out += bytes;
-                    }
-                } else {
+                if (bytes.length === 0) {
                     out += '%';
                     i++;
+                } else {
+                    out += utf8Decoder.decode(new Uint8Array(bytes));
                 }
             } else {
-                out += ch;
+                out += str[i];
                 i++;
             }
         }
         return out;
     }
+
+    // `parse`'s default decoder (Node `parse` with no custom decoder): `+` is a space, then the
+    // `%XX` run decodes. A caller-supplied decoder is used raw, with no `+` handling.
+    function defaultDecode(str) {
+        return unescape(String(str).replace(/\+/g, ' '));
+    }
+
 
     function parse(qs, sep, eq, options) {
         const obj = Object.create(null);
@@ -92,7 +102,7 @@
         const equal = eq || '=';
         const decode = (options && typeof options.decodeURIComponent === 'function')
             ? options.decodeURIComponent
-            : unescape;
+            : defaultDecode;
         const maxKeys = options && typeof options.maxKeys === 'number' ? options.maxKeys : 1000;
 
         const pairs = qs.split(separator);
@@ -140,12 +150,12 @@
         return obj;
     }
 
+    // Node `stringify`: every scalar goes through the encoder — `null`/`undefined` as the empty
+    // string, booleans and numbers via `String`. The default encoder leaves `true`/`5`/`''` alone;
+    // a custom encoder sees them all.
     function stringifyValue(encode, value) {
         if (value === null || value === undefined) {
-            return '';
-        }
-        if (typeof value === 'boolean') {
-            return value ? 'true' : 'false';
+            return encode('');
         }
         return encode(String(value));
     }

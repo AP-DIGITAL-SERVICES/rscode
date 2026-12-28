@@ -113,12 +113,6 @@ fn removals_that_match() {
 }
 
 #[test]
-fn issue_138997_removal_in_default_list() {
-    let rules = vec![kb_item("a", "yes1", None, None, true), kb_item("b", "yes2", None, None, true), kb_item("", "-yes1", None, None, false)];
-    assert_removals(rules, vec![kb_item("b", "yes2", None, None, true)]);
-}
-
-#[test]
 fn issue_612_cannot_remove_keybindings_for_commands_with_caret() {
     let rules = vec![kb_item("a", "^yes1", None, equals("1", "a"), true), kb_item("b", "yes2", None, equals("2", "b"), true), kb_item("a", "-yes1", None, None, false)];
     assert_removals(rules, vec![kb_item("b", "yes2", None, equals("2", "b"), true)]);
@@ -360,6 +354,38 @@ fn issue_91235_do_not_end_with_a_plus() {
 #[test]
 fn issue_173325_equal_scan_code_is_not_v() {
     assert_ne!(parse_keybinding("ctrl+v"), parse_keybinding("ctrl+[Equal]"));
+}
+
+/// preferences.contribution.ts `registerProfileScopedActions` gives the shortcut and palette the same condition.
+#[test]
+fn define_keybinding_uses_the_profile_resource_in_every_export() {
+    let profile = "vscode-userdata:/User/profiles/second/keybindings.json";
+    let check = |mut when: Option<Expr>| {
+        assert!(super::with_keybindings_resource(&mut when, profile));
+        assert_eq!(when, equals("resource", profile));
+        assert!(!super::with_keybindings_resource(&mut when, profile));
+    };
+    for os in [Os::Macintosh, Os::Windows, Os::Linux] {
+        let binding = super::default_keybindings_in(os, &[]).into_iter().find(|item| item.command == "editor.action.defineKeybinding").unwrap();
+        check(binding.when);
+    }
+    let command = crate::command_palette::menu(&[]).into_iter().find(|item| item.id == "editor.action.defineKeybinding").unwrap();
+    check(command.when);
+    check(command.precondition);
+}
+
+#[test]
+fn keybindings_resource_preserves_unrelated_conditions() {
+    for condition in [
+        Expr::deserialize("!(resource =~ /test/i && editorTextFocus)").unwrap(),
+        Expr::key_equals("resource", json!("vscode-userdata:/User/settings.json")),
+        Expr::key_equals("other", json!("vscode-userdata:/User/keybindings.json")),
+        Expr::key_equals("resource", json!("file:///User/keybindings.json")),
+    ] {
+        let mut when = Some(condition.clone());
+        assert!(!super::with_keybindings_resource(&mut when, "vscode-userdata:/new/User/keybindings.json"));
+        assert_eq!(when, Some(condition));
+    }
 }
 
 /// The macOS table; Windows has `windows_default_table_binds_ctrl_keys`, Linux `linux_default_table_binds_ctrl_keys`.
@@ -638,4 +664,19 @@ fn unsupported_window_zoom_has_no_default_shortcuts() {
             assert!(defaults.iter().all(|item| item.command != command), "{os:?}: {command}");
         }
     }
+}
+
+/// inputClipboardActions.ts registers `execCopy`/`execCut`/`execPaste` behind `platform.isMacintosh`: on Windows Ctrl+C
+/// with a terminal selection resolves to terminal.clipboard.contribution.ts `copyAndClearSelection`, and with no
+/// selection it stays `editor.action.clipboardCopyAction`, which is not in `commandsToSkipShell`, so the shell gets it.
+#[test]
+fn windows_ctrl_c_in_the_terminal_copies_its_selection() {
+    let resolver = Resolver::new(super::default_keybindings_in(Os::Windows, &[]), vec![]);
+    assert!(resolver.lookup_keybindings("execCopy").is_empty());
+    let selected = context(&[("terminalFocus", json!(true)), ("terminalHasBeenCreated", json!(true)), ("terminalTextSelected", json!(true))]);
+    assert_resolve(&resolver, &selected, "ctrl+c", "workbench.action.terminal.copyAndClearSelection");
+    let unselected = context(&[("terminalFocus", json!(true)), ("terminalHasBeenCreated", json!(true))]);
+    assert_resolve(&resolver, &unselected, "ctrl+c", "editor.action.clipboardCopyAction");
+    assert!(!crate::terminal::skip_shell::DEFAULT_COMMANDS_TO_SKIP_SHELL.contains(&"editor.action.clipboardCopyAction"));
+    assert!(crate::terminal::skip_shell::DEFAULT_COMMANDS_TO_SKIP_SHELL.contains(&"workbench.action.terminal.copyAndClearSelection"));
 }

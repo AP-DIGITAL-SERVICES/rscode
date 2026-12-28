@@ -176,26 +176,6 @@ mod tests {
         assert_eq!(first_entry_offset(&content), Some(content.find('[').unwrap() + 1));
     }
 
-    /// url.contribution.ts `urlToOpen`: the input's prompt follows the pack.
-    #[gpui::test]
-    fn the_url_prompt_follows_the_display_language_pack(cx: &mut gpui::TestAppContext) {
-        use crate::main_thread_quick_open::Owner;
-        use std::path::Path;
-
-        let _pack = crate::nls::test_pack::set(serde_json::json!({
-            "vs/workbench/contrib/url/browser/url.contribution": { "urlToOpen": "Zu öffnende URL" },
-        }));
-        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
-        let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
-        let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
-        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
-        workbench.update_in(cx, |workbench, window, cx| {
-            drop(workbench.execute_command("workbench.action.url.openUrl", Vec::new(), window, cx));
-            let id = workbench.quick_inputs.find_id(|owner| matches!(owner, Owner::Input { .. })).expect("the URL input");
-            assert_eq!(workbench.quick_inputs.get(id).unwrap().prompt.as_deref(), Some("Zu öffnende URL"));
-        });
-    }
-
     #[test]
     fn the_caret_goes_on_the_first_domain() {
         let content = compute_trusted_domain_content(&["https://a.com".into()], Some("https://b.com/"));

@@ -20,11 +20,11 @@ helpers = root / 'webkit'
 shutil.copytree(webkit, helpers, ignore=shutil.ignore_patterns('MiniBrowser'))
 
 # Resolve the complete dependency tree on the build host. Leave glibc and the graphics driver stack to the desktop.
-# EGL loads GLES by name. WebKit uses GIO's TLS backend for HTTPS.
+# WebKit uses GIO's TLS backend for HTTPS.
 tls = system / 'gio/modules/libgiognutls.so'
 (root / 'gio').mkdir()
 shutil.copyfile(tls, root / 'gio' / tls.name)
-libraries = {'libGLESv2.so.2': system / 'libGLESv2.so.2'}
+libraries = {}
 for binary in [app, tls, *helpers.glob('WebKit*Process'), *helpers.glob('injected-bundle/*.so')]:
     deps = subprocess.check_output(['ldd', binary], text=True)
     if 'not found' in deps:
@@ -34,9 +34,12 @@ for binary in [app, tls, *helpers.glob('WebKit*Process'), *helpers.glob('injecte
         # drivers (e.g. libvulkan_intel, libEGL_mesa, libSPIRV-Tools) do not fail against older Jammy copies.
         # libgbm too: it loads the host's Mesa driver, and Jammy's copy cannot bind a newer one (Mesa 26:
         # "did not find extension DRI_Mesa version 1"), which leaves WebKit's web process without a GPU.
+        # libGLESv2 too: its dispatch stubs hardcode slot offsets into libGLdispatch.so.0 (libglvnd pins
+        # libgles2 to an exact libglvnd0 version), so Jammy's 1.4.0 copy aborts WebKitWebProcess against a
+        # newer host libGLdispatch.so.0 (rscode#1211).
         # libxkbcommon parses the host's Compose file, whose keysyms Jammy's copy may not know. Mixing a host
         # libxkbcommon with a bundled libxkbcommon-x11 crashes, so leave both to the host (rscode#1077).
-        if re.fullmatch(r'lib(c|m|dl|rt|pthread|resolv|util|mvec|anl|GL|GLX|EGL|GLdispatch|drm|gbm|vulkan|wayland-client|wayland-server|xkbcommon|xkbcommon-x11|gcc_s|stdc\+\+)\.so\.\d+', name):
+        if re.fullmatch(r'lib(c|m|dl|rt|pthread|resolv|util|mvec|anl|GL|GLX|EGL|GLESv2|GLdispatch|drm|gbm|vulkan|wayland-client|wayland-server|xkbcommon|xkbcommon-x11|gcc_s|stdc\+\+)\.so\.\d+', name):
             continue
         libraries[name] = Path(path)
 

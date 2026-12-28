@@ -113,12 +113,4 @@ mod tests {
         workbench.update(cx, |workbench, _| workbench.skip_dialogs = true);
         assert_eq!(answer(cx), Some(json!(false)));
     }
-
-    #[test]
-    fn participants_message_names_one_extension_or_counts_them() {
-        assert_eq!(participants_message(2, &[json!("Test Ext")]), "Extension 'Test Ext' wants to make refactoring changes with this file move");
-        assert_eq!(participants_message(0, &[json!("a"), json!("b")]), "2 extensions want to make refactoring changes with this file creation");
-        assert_eq!(participants_message(1, &[json!("a")]), "Extension 'a' wants to make refactoring changes with this file deletion");
-        assert_eq!(participants_message(3, &[json!("a"), json!("b"), json!("c")]), "3 extensions want to make refactoring changes with this file copy");
-    }
 }

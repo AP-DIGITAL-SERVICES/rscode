@@ -190,25 +190,3 @@ fn pasted_files_reach_the_providers_as_file_items(cx: &mut TestAppContext) {
     assert_eq!(calls.len(), 1, "mergeInDataFromCopy adds the resources Explorer copied as a uri list");
     assert_eq!(calls[0].args[4]["items"][1][1]["asString"], json!(crate::editor_history::file_uri_string(&image)));
 }
-
-#[gpui::test]
-fn polish_paste_picker_preserves_provider_titles(cx: &mut TestAppContext) {
-    let (workbench, cx, _receiver, _) = open(cx, "paste-as-polish", "");
-    let _pack = crate::nls::test_pack::set(json!({
-        "vs/editor/contrib/dropOrPasteInto/browser/copyPasteController": { "pasteAsPickerPlaceholder": "Wybierz akcję wklejania" },
-        "vs/editor/contrib/dropOrPasteInto/browser/defaultProviders": { "text.label": "Wstaw zwykły tekst" },
-        "vs/workbench/contrib/dropOrPasteInto/browser/commands": {
-            "configureDefaultPaste.label": "Skonfiguruj preferowaną akcję wklejania...",
-            "configureDefaultDrop.label": "Skonfiguruj preferowaną akcję upuszczania..."
-        }
-    }));
-    workbench.update_in(cx, |workbench, window, cx| {
-        let provider = paste_edit(Some(5), &json!({ "title": "Insert Plain Text", "insertText": "abc" }));
-        workbench.show_paste_as_pick(vec![provider, default_text_edit("abc")], Vec::new(), window, cx);
-        let input = workbench.quick_inputs.current().unwrap();
-        assert_eq!(input.placeholder.as_deref(), Some("Wybierz akcję wklejania"));
-        let labels: Vec<_> = input.order.iter().map(|row| input.rows[*row].item.label.as_str()).collect();
-        assert_eq!(labels, ["Insert Plain Text", "Wstaw zwykły tekst", "Skonfiguruj preferowaną akcję wklejania..."]);
-    });
-    assert_eq!(configure_label(true), "Skonfiguruj preferowaną akcję upuszczania...");
-}

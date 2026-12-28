@@ -3,6 +3,6 @@
 	"publisher": "port",
 	"version": "1.0.0",
 	"engines": { "vscode": "^1.90.0" },
-	"main": "./extension.js",
+	"main": "./extension",
 	"activationEvents": ["onCommand:vsixCjs.hello"]
 }

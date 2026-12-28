@@ -70,6 +70,11 @@
         }
     }
 
+    // Condition priority for a `require()` context: `require` wins, then a require-able ESM's
+    // `module-sync`, then `default`; `import` is the last resort (this fallback exists for packages
+    // with no `require`/`default`, e.g. file-type@21). Picking `import` ahead of `require` made a
+    // dual-export package (`{"import":"./esm.mjs","require":"./cjs.cjs"}`) load its ESM entry
+    // through `require()`.
     function pickCondition(target, platforms) {
         if (typeof target === 'string') {
             return target;
@@ -80,7 +85,7 @@
         for (const platform of platforms) {
             const scoped = target[platform];
             if (scoped && typeof scoped === 'object') {
-                const hit = scoped['module-sync'] || scoped['import'] || scoped['default'];
+                const hit = scoped['require'] || scoped['module-sync'] || scoped['default'] || scoped['import'];
                 if (typeof hit === 'string') {
                     return hit;
                 }
@@ -88,7 +93,7 @@
                 return scoped;
             }
         }
-        const direct = target['module-sync'] || target['import'] || target['default'];
+        const direct = target['require'] || target['module-sync'] || target['default'] || target['import'];
         return typeof direct === 'string' ? direct : undefined;
     }
 

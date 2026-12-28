@@ -464,16 +464,28 @@ impl Workbench {
             for (provider, answer) in answers {
                 // `Promise.allSettled`: a provider that fails or names nothing is left out.
                 let Some(original) = answer.await.ok().and_then(Result::ok).filter(|uri| !uri.is_null()) else { continue };
-                let Ok(content) = workbench.update(cx, |workbench, _| workbench.host.call("workbench", "resolveTextContent", vec![original.clone()])) else { return };
-                let Some(content) = content.await.ok().and_then(Result::ok) else { continue };
-                let Ok(Some(side)) = workbench.update(cx, |workbench, cx| {
-                    let (scheme, path) = uri_parts(&original).ok()?;
-                    let side = Side { scheme: scheme.to_string(), path };
-                    let loaded = workbench.editors.model(&side.scheme, &side.path).is_some() || workbench.try_open_document(&original, &Value::Null, &content, false, cx).is_ok();
-                    loaded.then_some(side)
+                let Ok(existing) = workbench.update(cx, |workbench, _| {
+                    uri_parts(&original).ok().map(|(scheme, path)| {
+                        let side = Side { scheme: scheme.to_string(), path };
+                        let loaded = workbench.editors.model(&side.scheme, &side.path).is_some();
+                        (side, loaded)
+                    })
                 }) else {
-                    continue;
+                    return;
                 };
+                let Some((side, loaded)) = existing else { continue };
+                if !loaded {
+                    let Ok(content) = workbench.update(cx, |workbench, _| workbench.host.call("workbench", "resolveTextContent", vec![original.clone()])) else { return };
+                    let Some(content) = content.await.ok().and_then(Result::ok) else { continue };
+                    let Ok(opened) = workbench.update(cx, |workbench, cx| {
+                        workbench.editors.model(&side.scheme, &side.path).is_some() || workbench.try_open_document(&original, &Value::Null, &content, false, cx).is_ok()
+                    }) else {
+                        return;
+                    };
+                    if !opened {
+                        continue;
+                    }
+                }
                 quick_diffs.push(QuickDiff { id: provider.id, label: provider.label, kind: provider.kind, original: side });
             }
             let _ = workbench.update(cx, |workbench, cx| {
@@ -854,5 +866,131 @@ mod tests {
         let mut providers = vec![provider("c", None, QuickDiffKind::Contributed), provider("s", Some("/r"), QuickDiffKind::Secondary), provider("p", Some("/r"), QuickDiffKind::Primary)];
         sort_providers(&mut providers);
         assert_eq!(providers.iter().map(|provider| provider.id.as_str()).collect::<Vec<_>>(), ["p", "s", "c"]);
+    }
+
+    #[gpui::test]
+    fn non_quick_diff_scm_updates_do_not_retrigger_quick_diff_and_loaded_originals_are_reused(cx: &mut gpui::TestAppContext) {
+        let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+        let dir = std::env::temp_dir().join(format!("code-gpui-quick-diff-scm-loop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = if cfg!(windows) { dir.clone() } else { dir.canonicalize().unwrap() };
+        let file = root.join("a.txt");
+        std::fs::write(&file, "one\nTWO").unwrap();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(
+            config::registry::Registry::with_extensions(&[]),
+            dir.join("User"),
+            None,
+        )));
+        let (workbench, cx) = cx.add_window_view(|_, cx| {
+            Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), settings, crate::host_sync::HostSync::new(sender), cx)
+        });
+        let original = json!({ "scheme": "svn", "path": file.to_string_lossy() });
+        let gen_after_register = workbench.update_in(cx, |workbench, window, cx| {
+            workbench.open_file(file.clone(), true, window, cx);
+            drop(workbench.handle_scm_request(
+                "$registerSourceControl",
+                &[json!(1), json!(null), json!("svn"), json!("SVN"), json!({ "scheme": "file", "path": root.to_string_lossy() })],
+                window,
+                cx,
+            ));
+            drop(workbench.handle_scm_request("$updateSourceControl", &[json!(1), json!({ "hasQuickDiffProvider": true })], window, cx));
+            workbench.update_quick_diff(cx);
+            workbench.quick_diffs.generation
+        });
+        // Complete the initial quick diff fetch.
+        for message in receiver.try_iter() {
+            if message.method == "$provideOriginalResource" {
+                message.reply.unwrap().send(Ok(original.clone())).unwrap();
+            }
+        }
+        cx.run_until_parked();
+        let initial_resolves: Vec<_> = receiver.try_iter().filter(|message| message.method == "resolveTextContent").collect();
+        assert_eq!(initial_resolves.len(), 1);
+        for message in initial_resolves {
+            message.reply.unwrap().send(Ok(json!("one\ntwo"))).unwrap();
+        }
+        cx.run_until_parked();
+
+        // Status bar / count updates must not bump quick_diffs.generation or trigger another quick diff fetch.
+        let gen_after_status = workbench.update_in(cx, |workbench, window, cx| {
+            drop(workbench.handle_scm_request(
+                "$updateSourceControl",
+                &[json!(1), json!({ "statusBarCommands": [{ "id": "svn.sync", "title": "$(sync~spin)" }], "count": 3 })],
+                window,
+                cx,
+            ));
+            workbench.update_quick_diff(cx);
+            workbench.quick_diffs.generation
+        });
+        assert_eq!(gen_after_status, gen_after_register);
+        assert!(receiver.try_iter().all(|message| message.method != "$provideOriginalResource" && message.method != "resolveTextContent"));
+
+        // Even when quick diff provider metadata changes, an already-loaded original model is reused without calling resolveTextContent again.
+        workbench.update_in(cx, |workbench, window, cx| {
+            drop(workbench.handle_scm_request("$updateSourceControl", &[json!(1), json!({ "quickDiffLabel": "SVN Base" })], window, cx));
+            workbench.update_quick_diff(cx);
+        });
+        let metadata_queries: Vec<_> = receiver.try_iter().filter(|message| message.method == "$provideOriginalResource").collect();
+        assert_eq!(metadata_queries.len(), 1);
+        for message in metadata_queries {
+            message.reply.unwrap().send(Ok(original.clone())).unwrap();
+        }
+        cx.run_until_parked();
+        assert!(receiver.try_iter().all(|message| message.method != "resolveTextContent"));
+
+        // `$spliceResourceStates` must bump generation so a file that previously had no original resource re-queries and picks up its quick diff.
+        let untracked = root.join("b.txt");
+        std::fs::write(&untracked, "alpha\nBETA").unwrap();
+        let untracked_original = json!({ "scheme": "svn", "path": untracked.to_string_lossy() });
+        let gen_before_splice = workbench.update_in(cx, |workbench, window, cx| {
+            workbench.open_file(untracked.clone(), true, window, cx);
+            workbench.update_quick_diff(cx);
+            workbench.quick_diffs.generation
+        });
+        let initial_untracked_queries: Vec<_> = receiver.try_iter().filter(|message| message.method == "$provideOriginalResource").collect();
+        assert_eq!(initial_untracked_queries.len(), 1);
+        for message in initial_untracked_queries {
+            message.reply.unwrap().send(Ok(Value::Null)).unwrap();
+        }
+        cx.run_until_parked();
+        let has_changes_before_splice = workbench.update_in(cx, |workbench, _, cx| {
+            workbench.update_quick_diff(cx);
+            workbench.quick_diff_line_changes(workbench.editors.active().unwrap()).is_some()
+        });
+        assert!(!has_changes_before_splice);
+
+        let gen_after_splice = workbench.update_in(cx, |workbench, window, cx| {
+            drop(workbench.handle_scm_request(
+                "$spliceResourceStates",
+                &[json!(1), json!([[0, [[0, 0, []]]]])],
+                window,
+                cx,
+            ));
+            workbench.update_quick_diff(cx);
+            workbench.quick_diffs.generation
+        });
+        assert!(gen_after_splice > gen_before_splice);
+        let splice_queries: Vec<_> = receiver.try_iter().filter(|message| message.method == "$provideOriginalResource").collect();
+        assert_eq!(splice_queries.len(), 1);
+        for message in splice_queries {
+            message.reply.unwrap().send(Ok(untracked_original.clone())).unwrap();
+        }
+        cx.run_until_parked();
+        let splice_resolves: Vec<_> = receiver.try_iter().filter(|message| message.method == "resolveTextContent").collect();
+        assert_eq!(splice_resolves.len(), 1);
+        for message in splice_resolves {
+            message.reply.unwrap().send(Ok(json!("alpha\nbeta"))).unwrap();
+        }
+        cx.run_until_parked();
+        let changes_after_splice = workbench.update_in(cx, |workbench, _, cx| {
+            workbench.update_quick_diff(cx);
+            workbench.quick_diff_line_changes(workbench.editors.active().unwrap()).map(|changes| changes.iter().map(|change| change.start).collect::<Vec<_>>())
+        });
+        assert_eq!(changes_after_splice, Some(vec![2]));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

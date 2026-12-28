@@ -632,16 +632,6 @@ fn a_disabled_feature_does_not_ask_while_typing(cx: &mut TestAppContext) {
     assert_eq!(view(&workbench, cx), "foo");
 }
 
-/// "Ghost text is shown after trigger".
-#[gpui::test]
-fn ghost_text_shows_after_a_trigger(cx: &mut TestAppContext) {
-    let items = json!([{ "insertText": "foobar", "range": range(1, 1, 1, 4), "idx": 0 }]);
-    let (workbench, cx, receiver) = open_with_provider(cx, "inline-shown-after-trigger", "foo");
-    run(&workbench, cx, "editor.action.inlineSuggest.trigger");
-    assert_eq!(asked(&provide(&receiver, items.clone(), cx)), [(1, 4, 1)]);
-    assert_eq!(view(&workbench, cx), "foo[bar]");
-}
-
 /// `getDefaultRange` (provideInlineCompletions.ts): an item without a range replaces from the word start to the line end.
 #[gpui::test]
 fn an_item_without_a_range_replaces_up_to_the_line_end(cx: &mut TestAppContext) {

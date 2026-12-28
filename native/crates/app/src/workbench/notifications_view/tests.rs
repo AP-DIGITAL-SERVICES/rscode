@@ -141,7 +141,7 @@ fn window_progress_is_a_silent_notification_shown_in_the_status_bar(cx: &mut Tes
     cx.run_until_parked();
     let entry = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, cx| workbench.window_progress_entry(cx.background_executor().now()));
     let shown = entry(cx).unwrap();
-    assert_eq!((shown.text.as_str(), shown.tooltip.as_deref(), shown.show_progress), ("Indexing: src", Some("[Port] Indexing: src"), true));
+    assert_eq!((shown.text.as_str(), shown.tooltip.as_ref().and_then(serde_json::Value::as_str), shown.show_progress), ("Indexing: src", Some("[Port] Indexing: src"), true));
     progress(&workbench, "end", vec![json!(2)], cx);
     assert!(workbench.read_with(cx, |workbench, _| workbench.notifications.model.items.is_empty()));
     // withWindowProgress keeps the entry 150ms after it showed.

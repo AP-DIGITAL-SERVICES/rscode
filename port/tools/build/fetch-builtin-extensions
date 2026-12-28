@@ -15,9 +15,20 @@ case "$(uname -s)" in Darwin) os=darwin ;; Linux) os=linux ;; *) os=win32 ;; esa
 case "$(uname -m)" in arm64 | aarch64) arch=arm64 ;; *) arch=x64 ;; esac
 target=${2:-$os-$arch}
 cd "$VSCODE_SRC"
+# The `main` and `browser` files the extension in <dir> names that it lacks; one with no extension, as tombi's ./dist/main,
+# is loaded with .js added.
+missing_entries() {
+  jq -r '.main, .browser | values' "$1/package.json" 2>/dev/null | tr -d '\r' | while read -r entry; do
+    [[ -f $1/$entry || -f $1/$entry.js ]] || echo "$entry"
+  done
+}
 # jq on Windows ends lines with CRLF, and the \r in the version made curl exit 3 (malformed URL).
 jq -r '(.builtInExtensions // []) + (.portBuiltInExtensions // []) | .[] | "\(.name) \(.version) \(.sha256 // "-") \(.activationEvents | tojson)"' product.json "$port_product" | tr -d '\r' | while read -r name version sha256 events; do
-  if [[ "$(jq -r .version "$folder/$name/package.json" 2>/dev/null)" != "$version" ]]; then
+  # A shared folder can be retargeted without changing versions; Tombi ships a different binary per target.
+  target_file=$folder/.$name.target
+  # An extension missing its main file, as an extraction that dropped subfolders left it, is fetched again.
+  if [[ "$(jq -r .version "$folder/$name/package.json" 2>/dev/null)" != "$version" || -n "$(missing_entries "$folder/$name")" ||
+        "$(cat "$target_file" 2>/dev/null)" != "$target" ]]; then
     publisher=${name%%.*}
     extension=${name#*.}
     url=$(curl -sf "https://open-vsx.org/api/$publisher/$extension/$version" | jq -r --arg target "$target" '.downloads[$target] // .downloads.universal')
@@ -33,15 +44,22 @@ jq -r '(.builtInExtensions // []) + (.portBuiltInExtensions // []) | .[] | "\(.n
       fi
     fi
     unpacked=$(mktemp -d)
-    # Git Bash on the Windows runners has no unzip; 7-Zip is on their PATH.
+    # Git Bash on the Windows runners has no unzip; 7-Zip is on their PATH. Both extract the whole VSIX: in Git for
+    # Windows' unzip `*` matches no `/`, and `extension/*` dropped every subfolder (rscode#1187).
     if command -v unzip > /dev/null; then
-      unzip -q "$vsix" 'extension/*' -d "$unpacked"
+      unzip -q "$vsix" -d "$unpacked"
     else
       7z x -y -bso0 -o"$unpacked" "$vsix"
     fi
-    rm -rf "${folder:?}/$name"
+    rm -rf "${folder:?}/$name" "$target_file"
     mv "$unpacked/extension" "$folder/$name"
     rm -rf "$vsix" "$unpacked"
+    missing=$(missing_entries "$folder/$name")
+    if [[ -n $missing ]]; then
+      echo "$name $version: package.json names ${missing//$'\n'/, }, which the VSIX does not hold" >&2
+      exit 1
+    fi
+    printf '%s\n' "$target" >"$target_file"
     echo "$name $version $target"
   fi
   # js-debug bundles the experimentation client (vscode-tas-client), which the host cannot serve as an inert module. It

@@ -113,7 +113,8 @@ impl<'a> FileWalker<'a> {
         let reincluded_filter = exclude_exceptions.map(|_| self.exception_run_filter(folder_query));
         let mut relative_files = Vec::new();
         let finished = ripgrep::run(rg, &args, root, cancellation, follows_symlinks, &mut |line| {
-            let relative_path: String = line.nfc().collect();
+            // Mac file names may be decomposed on disk. Elsewhere a normalized path can name another file.
+            let relative_path: String = if cfg!(target_os = "macos") { line.nfc().collect() } else { line.to_string() };
             if relative_path.is_empty() || paths_to_skip.is_some_and(|skip| skip.contains(&relative_path)) {
                 return true;
             }
@@ -277,11 +278,10 @@ fn rg_args(query: &Query, folder_query: &FolderQuery, exclude: &Expression, excl
         args.extend(["--glob-case-insensitive", "--ignore-file-case-insensitive"].map(String::from));
     }
     let mut push_glob = |glob: String| {
-        // macOS file names may be stored decomposed, so the glob goes in both forms.
-        let decomposed: String = glob.nfd().collect();
-        let differs = decomposed != glob;
+        // Only macOS needs the alternate spelling; elsewhere a glob can select just one spelling.
+        let decomposed = cfg!(target_os = "macos").then(|| glob.nfd().collect::<String>()).filter(|decomposed| decomposed != &glob);
         args.extend(["-g".to_string(), glob]);
-        if differs {
+        if let Some(decomposed) = decomposed {
             args.extend(["-g".to_string(), decomposed]);
         }
     };
@@ -503,6 +503,46 @@ mod tests {
         let mut found = Vec::new();
         search(&query, &folder.join("rg"), &Cancellation::default(), &mut |_, path| found.push(path.to_string())).unwrap();
         assert_eq!(found, ["a.txt", "b.txt", "c.txt"]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn file_search_preserves_distinct_names_after_ripgrep_lists_them() {
+        use std::{fs, os::unix::fs::PermissionsExt};
+
+        let root = std::env::temp_dir().join(format!("rscode-search-unicode-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let composed = "caf\u{e9}.txt";
+        let decomposed = "cafe\u{301}.txt";
+        fs::write(root.join(composed), "composed").unwrap();
+        fs::write(root.join(decomposed), "decomposed").unwrap();
+        let rg = root.join("rg");
+        // Feed the exact file names ripgrep reports. The callback resolves each path as Quick Open does.
+        fs::write(&rg, format!("#!/bin/sh\nprintf '%s\\n' '{composed}' '{decomposed}'\n")).unwrap();
+        fs::set_permissions(&rg, fs::Permissions::from_mode(0o755)).unwrap();
+        let query = Query { folder_queries: vec![FolderQuery { folder: root.clone(), ..FolderQuery::default() }], ..Query::default() };
+        let mut found = Vec::new();
+        let result = search(&query, &rg, &Cancellation::default(), &mut |folder, path| {
+            found.push((path.to_string(), fs::read_to_string(folder.join(path))));
+        });
+        fs::remove_dir_all(root).unwrap();
+        result.unwrap();
+        let found: Vec<_> = found.into_iter().map(|(path, text)| (path, text.unwrap())).collect();
+        assert_eq!(found, [(composed.to_string(), "composed".to_string()), (decomposed.to_string(), "decomposed".to_string())]);
+    }
+
+    #[test]
+    fn rg_args_use_decomposed_glob_variants_only_on_macos() {
+        let query = Query { include_pattern: Some(expression(json!({ "caf\u{e9}.txt": true }))), ..Query::default() };
+        let folder = FolderQuery { folder: "/w".into(), ..FolderQuery::default() };
+        let exclude = expression(json!({ "caf\u{e9}.json": true }));
+        let (args, _) = rg_args(&query, &folder, &exclude, None);
+        let globs: Vec<_> = args.windows(2).filter(|pair| pair[0] == "-g").map(|pair| pair[1].as_str()).collect();
+        if cfg!(target_os = "macos") {
+            assert_eq!(globs, ["/caf\u{e9}.txt", "/cafe\u{301}.txt", "!/caf\u{e9}.json", "!/cafe\u{301}.json"]);
+        } else {
+            assert_eq!(globs, ["/caf\u{e9}.txt", "!/caf\u{e9}.json"]);
+        }
     }
 
     #[test]

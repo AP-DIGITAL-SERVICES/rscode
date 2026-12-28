@@ -64,6 +64,7 @@ Before you write a helper, look for its home here. Each row is the one place the
 | Message dialog | `app/src/dialog.rs::show_message_box` |
 | File open or save dialog | `app/src/workbench/file_dialogs.rs::show_open_dialog`, `app/src/workbench/file_dialogs.rs::show_save_dialog` |
 | Open an editor | `app/src/workbench.rs::open_file` |
+| Whether a window is full screen, or toggle it | `app/src/full_screen.rs::is_full_screen`, `app/src/full_screen.rs::toggle_full_screen`. Use GPUI's `Window::is_fullscreen` only for native full screen, as in the unattended display check |
 | Open a link or a URI | `app/src/workbench/opener.rs::open_link` |
 | Status bar entry | `app/src/workbench/status_entries.rs::status_bar_entry` |
 | Read or write a setting | `app/src/workbench/explorer_actions.rs::setting`, `app/src/workbench/explorer_actions.rs::update_setting` ([settings-and-storage.md](settings-and-storage.md)) |
@@ -97,6 +98,7 @@ A model knows the stock library. The port uses a fork, a pin or only a part of i
 | libghostty-vt | The terminal screen, from a fork of libghostty-rs pinned by commit in `native/crates/ghostty_vt/Cargo.toml`. It needs Zig 0.17 to build. Its key encoder is not used. | [terminal.md](terminal.md) |
 | Web views | No wry. Each OS has its own: WKWebView, WebKitGTK, WebView2. | [webviews.md](webviews.md) |
 | Oniguruma | TextMate grammars run on `onig`, not on the `regex` crate: the grammars need its syntax. `onig` is a copy in `native/vendor/onig` where a search error, such as the backtracking retry limit, reads as no match instead of a panic. | [editor.md](editor.md); `native/vendor/README.md` |
+| khronos-egl | wgpu's GL backend loads EGL through `khronos-egl` 6.0.0, a copy in `native/vendor/khronos-egl`: a failed EGL call that sets no error, as NVIDIA's driver can, fails the GL backend instead of panicking, so the window renders on Vulkan. | `native/vendor/README.md`; `port/notes.md`, "Milestone 23: Linux build" |
 | notify | File watching runs on `notify` 9.0.0, a copy in `native/vendor/notify`: on macOS a failed `FSEventStreamCreate` fails the watch instead of freeing the stream context twice. | [files-and-search.md](files-and-search.md); `native/vendor/README.md` |
 | tree-sitter | Grammars are wasm modules, not native libraries: the `tree-sitter` crate runs them on wasmtime (feature `wasm`), one engine for every grammar and one store per parser, the parsers pooled. VS Code's queries name TextMate scopes directly, so their capture names are the scopes the themes match. | [tree-sitter.md](tree-sitter.md) |
 | SQLite | `rusqlite`, reading and writing upstream's `state.vscdb` format. | [settings-and-storage.md](settings-and-storage.md) |

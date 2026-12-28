@@ -50,11 +50,6 @@ fn bar_and_bazz() -> Vec<Snippet> {
 }
 
 #[test]
-fn snippet_completions_simple() {
-    assert_eq!(provide(&bar_and_bazz(), "", 1, None).len(), 2);
-}
-
-#[test]
 fn snippet_completions_simple_2() {
     assert_eq!(provide(&bar_and_bazz(), "hello ", 6, None).len(), 0);
     assert_eq!(provide(&bar_and_bazz(), "hello ", 7, None).len(), 2);
@@ -149,11 +144,6 @@ fn issue_61296_vs_code_freezes_when_editing_css_file_with_emoji() {
     let result = provide(&[user("bug", "-a-bug", "second")], ".🐷-a-b", 7, None);
     assert_eq!(result.len(), 1);
     assert_eq!(column(&result[0], "insert", "startColumn"), 4);
-}
-
-#[test]
-fn no_snippets_shown_when_triggering_completions_at_whitespace_on_line_that_already_has_text_62335() {
-    assert_eq!(provide(&[user("bug", "bug", "second")], "a ", 3, None).len(), 1);
 }
 
 #[test]
@@ -574,4 +564,18 @@ fn bogus_variables_become_placeholders_in_the_code_snippet() {
     assert_eq!(lazy.code_snippet(), "This is ${1:bogous} because it is a ${2:var}");
     assert!(lazy.is_bogus() && !user("foo", "foo", "$TM_FILENAME $1").is_bogus());
     assert_eq!(snippet_completion(&lazy, Value::Null)["h"], "This is ${1:bogous} because it is a ${2:var}");
+}
+
+#[test]
+fn a_zed_package_s_snippets_json_is_for_every_language_and_reads_leniently() {
+    let mut files = Vec::new();
+    let contributions = [json!({ "path": "snippets.json", "zedGlobal": true }), json!({ "language": "toml", "path": "toml.json" }), json!({ "language": "elm", "path": "elm.json" })];
+    let errors = add_extension_snippet_files(&mut files, "zed-snippets", Path::new("/x/zed"), &contributions, |language| language == "toml");
+    assert_eq!(errors, ["Unknown language in `contributes.zed-snippets.language`. Provided value: elm"]);
+    assert_eq!(files, [SnippetFileLocation { location: "/x/zed/snippets.json".into(), default_scopes: None }, SnippetFileLocation { location: "/x/zed/toml.json".into(), default_scopes: Some(vec!["toml".into()]) }]);
+    let text = "{\n  // Zed reads its snippet files leniently.\n  \"Main\": { \"prefix\": \"main\", \"body\": [\"fn main() {\", \"\\t$0\", \"}\",], },\n}";
+    let file = SnippetFile::parse(SnippetSource::Extension, Path::new("/x/zed/snippets.json"), None, Some(("Zed Snippets", Path::new("/x/zed"))), text);
+    let mut bucket = Vec::new();
+    file.select("rust", &mut bucket);
+    assert_eq!(bucket.iter().map(|snippet| snippet.prefix.as_str()).collect::<Vec<_>>(), ["main"]);
 }

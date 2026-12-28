@@ -264,9 +264,9 @@ impl Workbench {
         }
     }
 
-    /// extensionEnablementWorkspaceTrustTransitionParticipant.ts, then `onDidChangeTrust`: trust starts the extensions
-    /// it enables (`$deltaExtensions`), losing it restarts the host without them; then the restricted settings and
-    /// mainThreadWorkspace.ts `$onDidGrantWorkspaceTrust`.
+    /// extensionEnablementWorkspaceTrustTransitionParticipant.ts, then `onDidChangeTrust`: granting trust notifies the
+    /// host (`$onDidGrantWorkspaceTrust`) before starting the extensions it enables (`$deltaExtensions`) so
+    /// `workspace.isTrusted` is already `true` when their `activate()` runs; losing it restarts the host without them.
     fn workspace_trust_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let trusted = self.workspace_trust.is_trusted();
         let before = self.model_creation_options();
@@ -275,12 +275,16 @@ impl Workbench {
             // Before the extensions trust enables: this configuration lacks their defaults, so sent after the delta it
             // would replace the one the host sends with them, and `git` would read `git.enabled` as unset.
             self.configuration_changed(&change, before, cx);
+            // Before `$deltaExtensions` activates newly-enabled extensions (e.g. `vscode.git`), so `workspace.isTrusted`
+            // is already `true` when their `activate()` runs.
+            self.host.send("ExtHostWorkspace", "$onDidGrantWorkspaceTrust", Vec::new());
             let running: Vec<String> = self.extensions.iter().map(|extension| extension.id.to_lowercase()).collect();
             let to_add: Vec<ScannedExtension> = self.extensions_to_run().into_iter().filter(|extension| !running.contains(&extension.id.to_lowercase())).collect();
             if !to_add.is_empty() {
                 drop(self.run_extension_jobs(vec![Job::Delta(to_add, Vec::new())], None, cx, |error| error));
             }
         } else {
+            self.stop_rscode_components();
             self.restart_extension_host(
                 &crate::nls::localize_key(
                     Some("vs/workbench/contrib/extensions/browser/extensionEnablementWorkspaceTrustTransitionParticipant#restartExtensionHost.reason"),
@@ -292,9 +296,6 @@ impl Workbench {
             self.configuration_changed(&change, before, cx);
         }
         self.schedule_unsupported_settings_markers(cx);
-        if trusted {
-            self.host.send("ExtHostWorkspace", "$onDidGrantWorkspaceTrust", Vec::new());
-        }
         cx.notify();
     }
 

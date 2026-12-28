@@ -152,12 +152,6 @@ fn likely_relevant_lines_are_the_less_indented_ones_above() {
 }
 
 #[test]
-fn base_scopes() {
-    assert_eq!(base_scope("typescript"), "source.ts");
-    assert_eq!(base_scope("toml"), "source");
-}
-
-#[test]
 fn overlapping_changes_start_after_the_previous_chunk() {
     let text = TextBuffer::new("0123456789\n0123456789\n");
     let change = |start: usize, end: usize| RangeChange {

@@ -169,7 +169,9 @@
             return this;
         }
         if (type === undefined) {
-            for (const key of Object.keys(events)) {
+            // `Reflect.ownKeys` includes symbol-named events; `Object.keys` would drop them (and skip
+            // their `removeListener` notifications).
+            for (const key of Reflect.ownKeys(events)) {
                 if (key === 'removeListener') {
                     continue;
                 }
@@ -306,7 +308,7 @@
 
     // Node's identity contract: `require('events')` IS the EventEmitter function itself, with
     // every other member hung off it (`events === events.EventEmitter`), so both
-    // `new (require('events'))` and `class X extends require('events')` work (cfly.cfactory's
+    // `new (require('events'))` and `class X extends require('events')` work (port.anchor's
     // bundled WebSocket dependency does the latter). The JsBuiltin ModuleDef exports each declared
     // name individually AND the returned value as `default`; returning the function here makes the
     // `default` export the function while the named exports still resolve. `once` and

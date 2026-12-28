@@ -10,11 +10,14 @@
 use llrt_utils::result::ResultExt;
 use rquickjs::{function::Opt, Ctx, Result};
 
-// Node's fs.constants.COPYFILE_EXCL.
-const COPYFILE_EXCL: u32 = 1;
+// Node's fs.constants.COPYFILE_EXCL, from the shared constants table so the two cannot drift.
+use crate::CONSTANT_COPYFILE_EXCL as COPYFILE_EXCL;
 
+/// Whether the destination *entry* exists, following no symlink. `Path::exists()` follows the link,
+/// so a dangling symlink at `dest` would read as absent and `COPYFILE_EXCL` would then follow it and
+/// create its target instead of rejecting the existing entry (Node returns `EEXIST`).
 fn destination_exists(path: &str) -> bool {
-    std::path::Path::new(path).exists()
+    std::fs::symlink_metadata(path).is_ok()
 }
 
 fn check_exclusive(dest: &str, mode: Option<u32>) -> std::io::Result<()> {

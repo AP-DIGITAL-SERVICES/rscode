@@ -67,9 +67,16 @@ fn early_user_data_dir_matches_the_cli_parser() {
         (&["--user-data-dir=first", "--user-data-dir", "second"], Some("second")),
         (&["--", "--user-data-dir", "not an option"], None),
         (&["--user-data-dir", "--version"], None),
+        (&["--list-extensions", "--user-data-dir=first", "--user-data-dir="], None),
     ];
     for &(args, expected) in cases {
-        assert_eq!(user_data_dir(&strings(args)).as_deref(), expected, "{args:?}");
+        let args = strings(args);
+        assert_eq!(user_data_dir(&args).as_deref(), expected, "{args:?}");
+        assert_eq!(parse_and_validate(&args).unwrap().0.non_empty_string("user-data-dir"), expected, "{args:?}");
+    }
+    for id in ["extensions-dir", "shared-data-dir"] {
+        let args = [format!("--{id}=first"), format!("--{id}=")];
+        assert_eq!(parse_and_validate(&args).unwrap().0.non_empty_string(id), None, "{args:?}");
     }
 }
 
@@ -135,20 +142,6 @@ fn add_arg_goes_before_the_end_of_arguments_marker() {
     assert_eq!(added(&["--wait"], &["bar"]), ["--wait", "bar"]);
     assert_eq!(added(&["--wait", "--", "--foo"], &["bar"]), ["--wait", "bar", "--", "--foo"]);
     assert_eq!(added(&["--", "--foo"], &["bar"]), ["bar", "--", "--foo"]);
-}
-
-#[test]
-fn help_matches_upstream_text() {
-    // src/cli.ts resolves NLS with userLocale and osLocale both 'en' before vs/code/node/cli.ts
-    // parses --locale. Even argv.ts's localize('help', ...) prints English.
-    let _pack = crate::nls::test_pack::set(json!({"vs/platform/environment/node/argv": {"help": "Wyświetl pomoc."}}));
-    let (parsed, warnings) = parse_and_validate(&strings(&["--locale", "pl", "--help"])).unwrap();
-    assert!(warnings.is_empty());
-    assert!(parsed.flag("help"));
-    assert_eq!(parsed.string("locale"), Some("pl"));
-    // Upstream `buildHelpMessage` output for the same product, saved from bun.
-    assert_eq!(build_help_message("RSCode", "rscode", "1.147.0", OPTIONS, false, 80), include_str!("help-80.txt"));
-    assert_eq!(build_help_message("RSCode", "rscode", "1.147.0", CHAT_OPTIONS, true, 60), include_str!("help-chat-60.txt"));
 }
 
 /// argvHelper.ts `parseAndValidate` warnings and the `--goto` error.

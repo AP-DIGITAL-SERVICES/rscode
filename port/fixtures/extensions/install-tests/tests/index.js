@@ -28,7 +28,7 @@ const checks = {
 		assert.strictEqual(vscode.extensions.getExtension('port.vsix-cjs'), undefined);
 	},
 	async 'the CLI installs into the running window and uninstalls from it'() {
-		const cli = (...args) => execFileSync(process.env.PORT_CLI, ['--user-data-dir', process.env.PORT_USER_DATA, ...args]);
+		const cli = (...args) => execFileSync(process.env.PORT_CLI, ['app/out/cli.js', '--user-data-dir', process.env.PORT_USER_DATA, ...args], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } });
 		cli('--install-extension', vsix('vsix-cjs.vsix').fsPath);
 		await until(() => vscode.extensions.getExtension('port.vsix-cjs'));
 		assert.ok(vscode.extensions.getExtension('port.vsix-cjs'));
@@ -70,6 +70,15 @@ const checks = {
 	async 'uninstall errors'() {
 		assert.strictEqual(await rejection(() => vscode.commands.executeCommand('workbench.extensions.uninstallExtension', 'vscode.git')), "Extension 'vscode.git' is a Built-in extension and cannot be uninstalled");
 		assert.strictEqual(await rejection(() => vscode.commands.executeCommand('workbench.extensions.uninstallExtension', 'nobody.nothing')), "Extension 'nobody.nothing' is not installed. Make sure you use the full extension ID, including the publisher, e.g.: ms-dotnettools.csharp.");
+	},
+	async 'a relative import sees the same extensionless CommonJS entry'() {
+		const id = 'port.vsix-cjs';
+		await vscode.commands.executeCommand('workbench.extensions.command.installFromVSIX', [vsix('vsix-cjs.vsix')]);
+		try {
+			assert.strictEqual(await vscode.extensions.getExtension(id).activate(), true);
+		} finally {
+			await vscode.commands.executeCommand('workbench.extensions.uninstallExtension', id);
+		}
 	},
 };
 

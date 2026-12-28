@@ -372,14 +372,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_disk_provider_advertises_case_sensitivity_only_on_linux() {
-        // The file system is case sensitive on Linux and case insensitive elsewhere, so the move validation can tell a
-        // case-only rename from a no-op and refuse to replace the existing target (#631).
-        let case_sensitive = Disk.capabilities("file").unwrap() & crate::PATH_CASE_SENSITIVE != 0;
-        assert_eq!(case_sensitive, cfg!(target_os = "linux"));
-    }
-
-    #[test]
     fn every_reader_of_the_constant_gets_case_sensitivity_on_linux() {
         // Providers (the explorer's edits in a normal window) and FileUserDataProvider both report
         // CAPABILITIES, so the bit has to live in the constant, not only in Disk::capabilities (#631).

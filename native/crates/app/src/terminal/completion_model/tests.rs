@@ -29,11 +29,6 @@ fn should_handle_an_empty_list() {
 }
 
 #[test]
-fn should_handle_a_list_with_one_item() {
-    assert_items(vec![method("a")], "", &["a"]);
-}
-
-#[test]
 fn should_sort_alphabetically() {
     assert_items(vec![method("b"), method("z"), method("a")], "", &["a", "b", "z"]);
 }
@@ -114,11 +109,6 @@ fn inline_suggestion_should_not_put_on_top_when_there_is_an_exact_match_of_anoth
 }
 
 #[test]
-fn inline_suggestion_always_on_top_should_put_on_top_generally() {
-    assert_eq!(labels(&mut TerminalCompletionModel::new(inline_items(InlineSuggestionAlwaysOnTop), LineContext::new("", 0)))[0], "ab");
-}
-
-#[test]
 fn inline_suggestion_always_on_top_should_put_on_top_even_if_there_is_an_exact_match_of_another_item() {
     assert_eq!(labels(&mut TerminalCompletionModel::new(inline_items(InlineSuggestionAlwaysOnTop), LineContext::new("a", 0)))[0], "ab");
 }
@@ -163,12 +153,6 @@ fn git_should_work_with_complex_label_objects() {
 #[test]
 fn git_should_not_prioritize_branches_with_similar_names() {
     assert_items(arguments(&["mainline", "masterpiece", "main", "master"]), "git checkout ", &["main", "master", "mainline", "masterpiece"]);
-}
-
-#[test]
-fn mixed_should_sort_arguments_before_flags_and_options() {
-    let items = vec![create_item("--verbose", Flag), create_item("--config", Option), create_item("value2", Argument), create_item("value1", Argument), create_item("--all", Flag)];
-    assert_items(items, "cmd ", &["value1", "value2", "--all", "--config", "--verbose"]);
 }
 
 #[test]

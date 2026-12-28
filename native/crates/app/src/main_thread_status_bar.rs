@@ -17,7 +17,7 @@ pub struct StatusEntry {
     pub id: String,
     pub name: String,
     pub text: String,
-    pub tooltip: Option<String>,
+    pub tooltip: Option<Value>,
     /// A command id, or a `Command` object with `arguments`.
     pub command: Option<Value>,
     pub color: Option<Value>,
@@ -68,8 +68,8 @@ fn entry_from_args(args: &[Value]) -> StatusEntry {
     let at = |index: usize| args.get(index).unwrap_or(&NULL);
     let extension_id = at(2).as_str();
     let tooltip = match at(5) {
-        Value::String(text) => Some(text.clone()),
-        Value::Object(markdown) => markdown.get("value").and_then(Value::as_str).map(str::to_owned),
+        Value::String(text) => Some(Value::String(text.clone())),
+        Value::Object(markdown) if markdown.get("value").and_then(Value::as_str).is_some() => Some(at(5).clone()),
         _ => None,
     };
     let command = match at(7) {
@@ -134,7 +134,7 @@ pub fn static_entries(extensions: &[ScannedExtension]) -> Vec<StatusEntry> {
                 id: entry_id,
                 name: item["name"].as_str().unwrap_or_default().to_owned(),
                 text: item["text"].as_str().unwrap_or_default().to_owned(),
-                tooltip: item["tooltip"].as_str().map(str::to_owned),
+                tooltip: item["tooltip"].as_str().map(|text| Value::String(text.to_owned())),
                 command: item["command"].as_str().map(|id| json!(id)),
                 color: None,
                 background_color: None,
@@ -176,7 +176,7 @@ pub fn static_entry_dtos(extensions: &[ScannedExtension]) -> Vec<Value> {
         .map(|entry| {
             let mut dto = json!({ "entryId": entry.entry_id, "name": entry.name, "text": entry.text, "priority": entry.priority, "alignLeft": entry.align_left });
             if let Some(tooltip) = entry.tooltip {
-                dto["tooltip"] = json!(tooltip);
+                dto["tooltip"] = tooltip;
             }
             if let Some(command) = entry.command {
                 dto["command"] = command;
@@ -216,6 +216,31 @@ mod tests {
     fn a_set_entry_with_no_arguments_does_not_panic() {
         // $setEntry read its fields straight out of the argument vector, so an empty one indexed out of bounds.
         assert_eq!(entry_from_args(&[]).entry_id, "");
+    }
+
+    #[test]
+    fn markdown_tooltip_preserves_trusted_and_theme_icon_flags() {
+        let markdown = json!({
+            "value": "[Open Logs](command:rust-analyzer.openLogs)",
+            "isTrusted": true,
+            "supportThemeIcons": true,
+        });
+        assert_eq!(
+            entry_from_args(&[json!("id"), json!("id"), Value::Null, json!(""), json!("RA"), markdown.clone()]).tooltip,
+            Some(markdown)
+        );
+        assert_eq!(
+            entry_from_args(&[json!("id"), json!("id"), Value::Null, json!(""), json!("RA"), json!("Plain tooltip")]).tooltip,
+            Some(json!("Plain tooltip"))
+        );
+        assert_eq!(
+            entry_from_args(&[json!("id"), json!("id"), Value::Null, json!(""), json!("RA"), json!({ "isTrusted": true })]).tooltip,
+            None
+        );
+        assert_eq!(
+            entry_from_args(&[json!("id"), json!("id"), Value::Null, json!(""), json!("RA"), Value::Null]).tooltip,
+            None
+        );
     }
 
     #[test]

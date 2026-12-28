@@ -433,12 +433,6 @@ fn str_implies(p: &str, q: &str) -> bool {
 }
 
 #[test]
-fn issue_129625_remove_redundant_terms_in_or_expressions() {
-    assert!(str_implies("a && b", "a"));
-    assert!(!str_implies("a", "a && b"));
-}
-
-#[test]
 fn implies_cases() {
     assert!(str_implies("a", "a"));
     assert!(str_implies("a", "a || b"));

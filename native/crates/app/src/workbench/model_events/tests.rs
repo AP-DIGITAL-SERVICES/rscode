@@ -260,3 +260,67 @@ fn every_path_of_an_edit_tells_the_host_first_and_wakes_the_shown_editor(cx: &mu
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
+
+/// sectionHeaders.ts `computeSectionHeaders` and unicodeHighlighter.ts `_updateSoon` find again 250 ms after the code
+/// editor's last edit, in the worker; until then the decorations found before move with the text. The section headers
+/// and the unicode highlights an edit shows are the old ones moved, and once the 250 ms pass, the finders' result on
+/// the new text.
+#[gpui::test]
+fn section_headers_and_unicode_highlights_are_found_250_ms_after_the_last_edit(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    // TypeScript's region markers and comments; a language that keeps the ambiguous highlight on.
+    let languages = Languages::new(&[scan_extension(&app_root.join("extensions/typescript-basics"), true).unwrap()]);
+    let dir = std::env::temp_dir().join(format!("code-gpui-model-events-{}-{}", std::process::id(), crate::test_name()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.ts"), "// #region One\nlet a = 'x\u{430}';\n").unwrap();
+    let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), None)));
+    let (workbench, cx) = cx.add_window_view(|window, cx| {
+        let mut workbench = Workbench::new(theme, app_root.clone(), None, languages, settings, HostSync::new(std::sync::mpsc::channel().0), cx);
+        workbench.watch_editor_focus(window, cx);
+        workbench.open_file(dir.join("a.ts"), true, window, cx);
+        window.focus(&workbench.editor_focus, cx);
+        workbench
+    });
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    let found = |cx: &mut VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| {
+            let editor = workbench.editors.active().unwrap();
+            let headers = workbench.found_section_headers(editor, &workbench.section_header_options(editor));
+            let headers: Vec<_> = headers.iter().map(|header| (header.start, header.text.clone())).collect();
+            (headers, workbench.unicode_highlights(editor).unwrap().1.ranges.clone())
+        })
+    };
+    // What the finders give for the model's text now.
+    let finders = |cx: &mut VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| {
+            let editor = workbench.editors.active().unwrap();
+            let document = editor.document();
+            let find = crate::editor::section_headers::FindOptions { region_start: document.folding_markers.as_deref(), mark_regex: None, block_comment: None };
+            let headers: Vec<_> = crate::editor::section_headers::find_section_headers(&document.lines, &find).into_iter().map(|header| (header.start, header.text)).collect();
+            let (options, _) = workbench.unicode_highlights(editor).unwrap();
+            (headers, crate::editor::unicode_highlighter::compute_unicode_highlights(&document.lines, 0, &options).ranges)
+        })
+    };
+    let at = |line, column| crate::editor::Position::new(line, column);
+    assert_eq!(found(cx), (vec![(at(0, 10), "One".to_string())], vec![(at(1, 10), at(1, 11))]));
+
+    // A workspace edit: typing the line breaks would continue the comment (onEnterRules).
+    let edit = json!([{ "resource": file_uri(&dir.join("a.ts")), "textEdit": { "range": { "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 1 }, "text": "// #region Two\nlet b = 'x\u{430}';\n" } }]);
+    workbench.update(cx, |workbench, cx| workbench.apply_workspace_text_edits(&edit, &json!([]), files::operations::new_undo_group(), None, cx)).unwrap();
+    cx.run_until_parked();
+    let moved = (vec![(at(2, 10), "One".to_string())], vec![(at(3, 10), at(3, 11))]);
+    assert_eq!(found(cx), moved, "the edit finds nothing: the old decorations move with the text");
+    cx.executor().advance_clock(Duration::from_millis(200));
+    cx.run_until_parked();
+    assert_eq!(found(cx), moved, "200 ms after the edit");
+
+    cx.executor().advance_clock(Duration::from_millis(50));
+    cx.run_until_parked();
+    let (headers, ranges) = found(cx);
+    assert_eq!(headers, [(at(0, 10), "Two".to_string()), (at(2, 10), "One".to_string())]);
+    assert_eq!(ranges.len(), 2);
+    assert_eq!((headers, ranges), finders(cx), "250 ms after the edit: the finders' result on the new text");
+    std::fs::remove_dir_all(dir).unwrap();
+}

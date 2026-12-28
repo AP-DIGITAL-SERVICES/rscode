@@ -55,16 +55,15 @@ pub unsafe fn load_addon(path: &Path, env: napi_env) -> Result<LoadedAddon, Load
 
     // SAFETY: `env` is the live host env and `register` is a valid addon entry point.
     let result = unsafe { register(env, exports) };
-    // A register function may return the exports object or NULL on failure; treat NULL as the
-    // addon's error signal, otherwise prefer the returned object (CommonJS-style assignment).
-    if result.is_null() {
-        return Err(LoadError::RegisterNull);
-    }
+    // The register function may return the exports object, or NULL after populating the object it was
+    // handed (Node's loader tolerates both and falls back to the passed-in exports); only a NULL return
+    // *with* an untouched exports object would be an empty module, which is still a valid load.
+    let exports = if result.is_null() { exports } else { result };
 
     Ok(LoadedAddon {
         library,
         env,
-        exports: result,
+        exports,
     })
 }
 
@@ -74,7 +73,6 @@ pub enum LoadError {
     Open(libloading::Error),
     Symbol(libloading::Error),
     CreateObject(crate::types::napi_status),
-    RegisterNull,
 }
 
 impl std::fmt::Display for LoadError {
@@ -83,7 +81,6 @@ impl std::fmt::Display for LoadError {
             LoadError::Open(e) => write!(f, "failed to open addon: {e}"),
             LoadError::Symbol(e) => write!(f, "missing napi_register_module_v1: {e}"),
             LoadError::CreateObject(s) => write!(f, "failed to create exports object: status {s}"),
-            LoadError::RegisterNull => write!(f, "addon register function returned null"),
         }
     }
 }

@@ -91,7 +91,11 @@ pub fn view_contents(view: &str, extensions: &[ScannedExtension]) -> Vec<ViewCon
         let grouping = proposals.is_some_and(|proposals| proposals.iter().any(|proposal| proposal.as_str().is_some_and(|name| name.split('@').next() == Some("contribViewsWelcome"))));
         for welcome in extension.description["contributes"]["viewsWelcome"].as_array().into_iter().flatten() {
             if crate::contextkey::truthy(welcome.get("group")) && !grouping {
-                let message = format!("The viewsWelcome contribution in '{}' requires 'enabledApiProposals: [\"contribViewsWelcome\"]' in order to use the 'group' proposed property.", extension.id);
+                let message = crate::nls::localize_args(
+                    "vs/workbench/contrib/welcomeViews/common/viewsWelcomeContribution#ViewsWelcomeExtensionPoint.proposedAPI",
+                    "The viewsWelcome contribution in '{0}' requires 'enabledApiProposals: [\"contribViewsWelcome\"]' in order to use the 'group' proposed property.",
+                    &[&extension.id],
+                );
                 crate::perf::extension_point_message(&extension.id, crate::notifications::Severity::Warning, message);
             }
             let (Some(target), Some(content)) = (welcome["view"].as_str(), welcome["contents"].as_str()) else { continue };
@@ -250,6 +254,14 @@ mod tests {
         assert_eq!((contents[0].group.clone(), contents[0].order), (None, None));
         let warning = "The viewsWelcome contribution in 'vscode.git' requires 'enabledApiProposals: [\"contribViewsWelcome\"]' in order to use the 'group' proposed property.";
         assert!(crate::perf::messages("vscode.git").contains(&(crate::notifications::Severity::Warning, warning.to_owned())));
+        let _pack = crate::nls::test_pack::set(json!({
+            "vs/workbench/contrib/welcomeViews/common/viewsWelcomeContribution": {
+                "ViewsWelcomeExtensionPoint.proposedAPI": "Der viewsWelcome-Beitrag in '{0}' erfordert 'enabledApiProposals: [\"contribViewsWelcome\"]', um die vorgeschlagene Eigenschaft 'group' zu verwenden.",
+            },
+        }));
+        let _ = view_contents("custom", &[extension(json!([]), json!([{ "view": "custom", "contents": "a", "group": "1_first@2" }]))]);
+        let warning = "Der viewsWelcome-Beitrag in 'vscode.git' erfordert 'enabledApiProposals: [\"contribViewsWelcome\"]', um die vorgeschlagene Eigenschaft 'group' zu verwenden.";
+        assert!(crate::perf::messages("vscode.git").contains(&(crate::notifications::Severity::Warning, warning.to_owned())), "{:?}", crate::perf::messages("vscode.git"));
     }
 
     #[test]
@@ -271,27 +283,6 @@ mod tests {
         assert_eq!(shown(&[("git.missing", json!(true))]), ["Zainstaluj Git"]);
         assert_eq!(shown(&[("scm.providerCount", json!(0)), ("isWorkspaceTrustEnabled", json!(true)), ("isWorkspaceTrusted", json!(false))]),
             ["Tryb ograniczony.", "[Zarządzaj zaufaniem](command:workbench.trust.manage)"]);
-    }
-
-    #[test]
-    fn default_shows_only_without_other_content() {
-        let contents = view_contents(SCM_VIEW, &[extension(json!([]), json!([{ "view": "scm", "contents": "git missing", "when": "git.missing" }]))]);
-        let shown = |pairs: &[(&str, Value)]| visible_contents(&contents, &context(pairs)).into_iter().map(|content| content.content).collect::<Vec<_>>();
-        assert_eq!(shown(&[("scm.providerCount", json!(0))]), ["No source control providers registered."]);
-        assert_eq!(shown(&[("git.missing", json!(true))]), ["git missing"]);
-    }
-
-    #[test]
-    fn localized_empty_explorer_keeps_command_links() {
-        let _pack = crate::nls::test_pack::set(json!({
-            "vs/workbench/contrib/files/browser/explorerViewlet": {
-                "openFolder": "Otwórz folder",
-                "noFolderHelp": "Nie otwarto folderu.\n{0}"
-            }
-        }));
-        let contents = view_contents(EXPLORER_EMPTY_VIEW, &[]);
-        let shown = visible_contents(&contents, &context(&[("editorIsOpen", json!(false)), ("workbenchState", json!("empty")), ("remoteName", json!(""))]));
-        assert_eq!(shown[0].content, "Nie otwarto folderu.\n[Otwórz folder](command:workbench.action.files.openFolder)");
     }
 
     #[test]

@@ -64,17 +64,47 @@ fn random_chars(len: usize) -> String {
         .collect::<String>()
 }
 
-pub async fn mkdtemp(ctx: Ctx<'_>, prefix: String) -> Result<String> {
-    let path = [prefix.as_str(), random_chars(6).as_str()].join(",");
-    fs::create_dir_all(&path)
-        .await
-        .or_throw_msg(&ctx, &["Can't create dir \"", &path, "\""].concat())?;
-    Ok(path)
+pub async fn mkdtemp(_ctx: Ctx<'_>, prefix: String) -> Result<String> {
+    let mut builder = fs::DirBuilder::new();
+    // Node's `mkdtemp` creates a private 0o700 directory; the default umask-derived mode would leave
+    // it readable by every local user.
+    #[cfg(unix)]
+    builder.mode(0o700);
+    for _ in 0..64 {
+        // The six characters are appended with no separator (`/tmp/xa1B2c3`), not `prefix,XXXXXX`.
+        let path = [prefix.as_str(), random_chars(6).as_str()].concat();
+        // Exclusive creation: a name collision is retried, an existing path is never reused.
+        match builder.create(&path).await {
+            Ok(()) => return Ok(path),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(rquickjs::Error::new_from_js_message("fs", "mkdtemp", error.to_string())),
+        }
+    }
+    Err(rquickjs::Error::new_from_js_message(
+        "fs",
+        "mkdtemp",
+        "unable to create a unique temporary directory".to_string(),
+    ))
 }
 
-pub fn mkdtemp_sync(ctx: Ctx<'_>, prefix: String) -> Result<String> {
-    let path = [prefix.as_str(), random_chars(6).as_str()].join(",");
-    std::fs::create_dir_all(&path)
-        .or_throw_msg(&ctx, &["Can't create dir \"", &path, "\""].concat())?;
-    Ok(path)
+pub fn mkdtemp_sync(_ctx: Ctx<'_>, prefix: String) -> Result<String> {
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    for _ in 0..64 {
+        let path = [prefix.as_str(), random_chars(6).as_str()].concat();
+        match builder.create(&path) {
+            Ok(()) => return Ok(path),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(rquickjs::Error::new_from_js_message("fs", "mkdtempSync", error.to_string())),
+        }
+    }
+    Err(rquickjs::Error::new_from_js_message(
+        "fs",
+        "mkdtempSync",
+        "unable to create a unique temporary directory".to_string(),
+    ))
 }

@@ -254,7 +254,7 @@ exports.activate = function () {
         // provider returns synchronously, so the facade settles inside the eval (`settled:true`); an
         // async provider would instead park and settle through `take_host_settlements`.
         let stat = engine
-            .host_call("ExtHostFileSystem", "$stat", "[1, \"memfs:/file.txt\"]")
+            .host_call("ExtHostFileSystem", "$stat", r#"[1, {"$mid":1,"scheme":"memfs","authority":"","path":"/file.txt","query":""}]"#)
             .unwrap()
             .expect("facade serves $stat");
         let outcome: serde_json::Value = serde_json::from_str(&stat).expect("stat outcome is JSON");
@@ -272,10 +272,12 @@ exports.activate = function () {
         };
         assert_eq!((value["type"].as_u64(), value["size"].as_u64()), (Some(1), Some(3)), "stat body: {value}");
 
-        // A missing file rejects with the wire error carrying the FileNotFound code (settled:true with
-        // ok:false here because the provider throws synchronously).
+        // A missing file rejects with the wire error carrying the provider code (settled:true with
+        // ok:false here because the provider throws synchronously). The name is upstream's
+        // `markAsFileSystemProviderError`: `FileSystemProviderErrorCode.FileNotFound` is `EntryNotFound`,
+        // so the wire name is `EntryNotFound (FileSystemError)`, not the API terminator `FileNotFound`.
         let err = engine
-            .host_call("ExtHostFileSystem", "$stat", "[1, \"memfs:/missing\"]")
+            .host_call("ExtHostFileSystem", "$stat", r#"[1, {"$mid":1,"scheme":"memfs","authority":"","path":"/missing","query":""}]"#)
             .unwrap()
             .expect("facade serves $stat");
         let outcome: serde_json::Value = serde_json::from_str(&err).expect("error outcome is JSON");
@@ -291,10 +293,110 @@ exports.activate = function () {
             assert!(!ok, "a provider error rejects: {payload}");
             serde_json::from_str(&payload).unwrap()
         };
-        assert_eq!(wire["name"].as_str(), Some("FileNotFound"), "wire error: {wire}");
+        assert_eq!(wire["name"].as_str(), Some("EntryNotFound (FileSystemError)"), "wire error: {wire}");
 
         engine.deactivate_module("acme.fs").unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// `workspace.registerTextDocumentContentProvider` forwards `$registerTextContentProvider` with a
+    /// handle, and a main-thread `$provideTextDocumentContent` reaches the provider with a revived URI
+    /// (the `UriComponents` object the parent sends, not a string) and answers with the provider's text.
+    #[test]
+    fn text_document_content_provider_round_trips() {
+        let mut engine = Engine::new("0.0.0-test");
+        let dir = std::env::temp_dir().join(format!("qjs-content-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let entry = dir.join("entry.js");
+        std::fs::write(
+            &entry,
+            r#"const vscode = require('vscode');
+exports.activate = function () {
+    globalThis.__reg = vscode.workspace.registerTextDocumentContentProvider('content', {
+        provideTextDocumentContent(uri) { return 'text of ' + uri.path; },
+    });
+};"#,
+        )
+        .unwrap();
+        engine.activate_module("acme.content", &entry, &entry.parent().unwrap(), &[]).unwrap();
+
+        let registered = engine.take_guest_calls().into_iter().any(|call| {
+            if call.proxy != "MainThreadDocumentContentProviders" || call.method != "$registerTextContentProvider" {
+                return false;
+            }
+            let args: serde_json::Value = serde_json::from_str(&call.args).unwrap_or_default();
+            args.get(0).and_then(|a| a.as_u64()) == Some(1)
+                && args.get(1).and_then(|a| a.as_str()) == Some("content")
+        });
+        assert!(registered, "$registerTextContentProvider was not forwarded");
+
+        let provided = engine
+            .host_call("ExtHostDocumentContentProviders", "$provideTextDocumentContent", r#"[1, {"$mid":1,"scheme":"content","authority":"","path":"/doc","query":""}]"#)
+            .unwrap()
+            .expect("facade serves $provideTextDocumentContent");
+        let outcome: serde_json::Value = serde_json::from_str(&provided).expect("outcome is JSON");
+        let value = if outcome["settled"] == true {
+            assert_eq!(outcome["ok"], true, "provide failed: {provided}");
+            outcome["value"].clone()
+        } else {
+            let (_, ok, payload) = engine
+                .take_host_settlements()
+                .into_iter()
+                .next()
+                .expect("provide settled");
+            assert!(ok, "provide failed: {payload}");
+            serde_json::from_str(&payload).unwrap()
+        };
+        assert_eq!(value.as_str(), Some("text of /doc"), "provider body: {value}");
+
+        engine.deactivate_module("acme.content").unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// `ExtensionContext.withLock` (upstream `extHostExtensionLock`): `$acquireExtensionLock` carries a
+    /// call id and the extension id, the task runs with a `CancellationToken`, and the lock is released
+    /// through `$releaseExtensionLock` with the same call id. `environmentVariableCollection` pushes its
+    /// diff through `$setEnvironmentVariableCollection` on every mutation.
+    #[cfg(feature = "engine-llrt")]
+    #[test]
+    fn extension_context_lock_and_environment_variable_collection() {
+        let engine = Engine::new("0.0.0-test");
+        engine
+            .eval(
+                "const ctx = globalThis.__rscodeMakeContext('acme.lock', '/tmp/acme.lock', {});\
+                 globalThis.__locked = null;\
+                 globalThis.__tokenSeen = false;\
+                 ctx.withLock(function (token) { globalThis.__tokenSeen = token && typeof token.isCancellationRequested === 'boolean'; return 'ok'; })\
+                    .then(function (v) { globalThis.__locked = v; }, function (e) { globalThis.__locked = 'err:' + e.message; });\
+                 ctx.environmentVariableCollection.replace('RSC', '1');",
+            )
+            .unwrap();
+        let calls = engine.take_guest_calls();
+        let acquire = calls
+            .iter()
+            .find(|call| call.proxy == "MainThreadExtensionService" && call.method == "$acquireExtensionLock")
+            .expect("$acquireExtensionLock is forwarded");
+        let args: serde_json::Value = serde_json::from_str(&acquire.args).unwrap();
+        assert!(args.get(0).and_then(|a| a.as_str()).is_some(), "acquire carries a call id: {}", acquire.args);
+        assert_eq!(args.get(1).and_then(|a| a.as_str()), Some("acme.lock"));
+        let call_id = args[0].clone();
+        assert!(
+            calls.iter().any(|call| call.proxy == "MainThreadTerminalService"
+                && call.method == "$setEnvironmentVariableCollection"
+                && call.args.contains("RSC")),
+            "environmentVariableCollection pushes its diff"
+        );
+        engine.settle_guest_call(acquire.local_id, true, "null").unwrap();
+        let released = engine
+            .take_guest_calls()
+            .into_iter()
+            .find(|call| call.proxy == "MainThreadExtensionService" && call.method == "$releaseExtensionLock")
+            .expect("$releaseExtensionLock is forwarded after the task");
+        let released_args: serde_json::Value = serde_json::from_str(&released.args).unwrap();
+        assert_eq!(released_args.get(0), Some(&call_id), "release carries the acquire call id");
+        engine
+            .eval("if (globalThis.__locked !== 'ok') throw new Error('withLock result: ' + globalThis.__locked); if (!globalThis.__tokenSeen) throw new Error('task saw no CancellationToken');")
+            .unwrap();
     }
 
     /// ESM entries activate: a `.mjs` main with an ESM-only dependency resolves through llrt's loader,
@@ -527,7 +629,7 @@ exports.activate = function () {
         serde_json::from_str::<serde_json::Value>(&settlements[0].2).unwrap();
     }
 
-    /// Regression for cfly.cfactory's module-scope `vscode.env.language` read: the facade's `env`
+    /// Regression for port.anchor's module-scope `vscode.env.language` read: the facade's `env`
     /// namespace must be derived from the session init payload (upstream maps `appLanguage` →
     /// `env.language`, `appUriScheme` → `uriScheme`, telemetryInfo → the ids).
     #[cfg(feature = "engine-llrt")]
@@ -581,6 +683,40 @@ exports.activate = function () {
                  if (!e || e.documentKey !== 'file:///x.txt' || e.selections.length !== 1) throw new Error('editor store mismatch'); \
                  if (__rscodeState.activeEditorId !== 'ed1') throw new Error('active editor mismatch');"
             )
+            .unwrap();
+    }
+
+    /// `window.createQuickPick` (upstream `ExtHostQuickPick`): items cross as transfer DTOs, `show()`
+    /// sends `$createOrUpdate({ visible: true, … })`, and the parent's `$onDidAccept` feed fires the
+    /// session's `onDidAccept`.
+    #[cfg(feature = "engine-llrt")]
+    #[test]
+    fn create_quick_pick_round_trips() {
+        let engine = Engine::new("0.0.0-test");
+        engine
+            .eval(
+                "const vscode = require('vscode');\
+                 const qp = vscode.window.createQuickPick();\
+                 globalThis.__accepted = 0;\
+                 qp.onDidAccept(() => { globalThis.__accepted++; });\
+                 qp.items = [{ label: 'one' }, { label: 'two', description: 'd' }];\
+                 qp.canSelectMany = true;\
+                 qp.show();",
+            )
+            .unwrap();
+        let calls = engine.take_guest_calls();
+        let show = calls
+            .iter()
+            .find(|call| call.proxy == "MainThreadQuickOpen" && call.method == "$createOrUpdate" && call.args.contains("\"visible\":true"))
+            .expect("show sends $createOrUpdate({visible:true})");
+        assert!(show.args.contains("\"type\":\"quickPick\""), "show carries the type: {}", show.args);
+        assert!(show.args.contains("\"label\":\"one\""), "items cross as DTOs: {}", show.args);
+        assert!(show.args.contains("\"canSelectMany\":true"), "canSelectMany crosses: {}", show.args);
+        let args: serde_json::Value = serde_json::from_str(&show.args).unwrap();
+        let id = args[0]["id"].as_i64().expect("the session id");
+        engine.feed("ExtHostQuickOpen", "$onDidAccept", &format!("[{id}]")).unwrap();
+        engine
+            .eval("if (globalThis.__accepted !== 1) throw new Error('onDidAccept did not fire: ' + globalThis.__accepted);")
             .unwrap();
     }
 }

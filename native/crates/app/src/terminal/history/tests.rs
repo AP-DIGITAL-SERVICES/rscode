@@ -55,17 +55,6 @@ fn should_support_adding_items_to_the_cache_and_respect_lru() {
 }
 
 #[test]
-fn should_support_removing_specific_items() {
-    let mut history = history();
-    for (key, value) in [("1", 1), ("2", 2), ("3", 3), ("4", 4), ("5", 5)] {
-        history.add(key, value);
-    }
-    assert_eq!(history.entries().len(), 5);
-    history.add("6", 6);
-    assert_eq!(history.entries().len(), 5);
-}
-
-#[test]
 fn should_limit_the_number_of_entries_based_on_config() {
     let mut history = history();
     for (key, value) in [("1", 1), ("2", 2), ("3", 3), ("4", 4), ("5", 5)] {

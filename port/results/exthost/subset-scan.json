@@ -141,7 +141,7 @@
     {
       "corpus": "builtin",
       "id": "vscode.configuration-editing",
-      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/configuration-editing",
+      "dir": "<home>/repos/rscode/upstream/extensions/configuration-editing",
       "entries": [
         "./out/configurationEditingMain"
       ],
@@ -196,7 +196,7 @@
     {
       "corpus": "builtin",
       "id": "GitHub.copilot-chat",
-      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/copilot",
+      "dir": "<home>/repos/rscode/upstream/extensions/copilot",
       "entries": [
         "./dist/extension"
       ],
@@ -260,7 +260,7 @@
     {
       "corpus": "builtin",
       "id": "vscode.css-language-features",
-      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/css-language-features",
+      "dir": "<home>/repos/rscode/upstream/extensions/css-language-features",
       "entries": [
         "./client/out/node/cssClientMain"
       ],
@@ -355,7 +355,7 @@
     {
       "corpus": "builtin",
       "id": "vscode.debug-auto-launch",
-      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/debug-auto-launch",
+      "dir": "<home>/repos/rscode/upstream/extensions/debug-auto-launch",
       "entries": [
         "./out/extension"
       ],
@@ -407,7 +407,7 @@
     {
       "corpus": "builtin",
       "id": "vscode.debug-server-ready",
-      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/debug-server-ready",
+      "dir": "<home>/repos/rscode/upstream/extensions/debug-server-ready",
       "entries": [
         "./out/extension"
       ],
@@ -458,7 +458,7 @@
     {
       "corpus": "builtin",
       "id": "vscode.emmet",
-      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/emmet",
+      "dir": "<home>/repos/rscode/upstream/extensions/emmet",
       "entries": [
         "./out/node/emmetNodeMain"
       ],
@@ -534,7 +534,7 @@
     {
       "corpus": "builtin",
       "id": "vscode.extension-editing",
-      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/extension-editing",
+      "dir": "<home>/repos/rscode/upstream/extensions/extension-editing",
       "entries": [
         "./out/extensionEditingMain"
       ],
@@ -597,7 +597,7 @@
     {
       "corpus": "builtin",
       "id": "vscode.git",
-      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/git",
+      "dir": "<home>/repos/rscode/upstream/extensions/git",
       "entries": [
         "./out/main"
       ],
@@ -693,7 +693,7 @@
     {
       "corpus": "builtin",
       "id": "vscode.git-base",
-      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/git-base",
+      "dir": "<home>/repos/rscode/upstream/extensions/git-base",
       "entries": [
         "./out/extension.js"
       ],
@@ -741,7 +741,7 @@
     {
       "corpus": "builtin",
       "id": "vscode.github",
-      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/github",
+      "dir": "<home>/repos/rscode/upstream/extensions/github",
       "entries": [
         "./out/extension.js"
       ],
@@ -801,7 +801,7 @@
     {
       "corpus": "builtin",
       "id": "vscode.github-authentication",
-      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/github-authentication",
+      "dir": "<home>/repos/rscode/upstream/extensions/github-authentication",
       "entries": [
         "./out/extension.js"
       ],
@@ -869,7 +869,7 @@
     {
       "corpus": "builtin",
       "id": "vscode.grunt",
-      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/grunt",
+      "dir": "<home>/repos/rscode/upstream/extensions/grunt",
       "entries": [
         "./out/main"
       ],
@@ -921,7 +921,7 @@
     {
       "corpus": "builtin",
       "id": "vscode.gulp",
-      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/gulp",
+      "dir": "<home>/repos/rscode/upstream/extensions/gulp",
       "entries": [
         "./out/main"
       ],
@@ -973,7 +973,7 @@
     {
       "corpus": "builtin",
       "id": "vscode.html-language-features",
-      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/html-language-features",
+      "dir": "<home>/repos/rscode/upstream/extensions/html-language-features",
       "entries": [
         "./client/out/node/htmlClientMain"
       ],
@@ -1074,7 +1074,7 @@
     {
       "corpus": "builtin",
       "id": "vscode.ipynb",
-      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/ipynb",
+      "dir": "<home>/repos/rscode/upstream/extensions/ipynb",
       "entries": [
         "./out/ipynbMain.node.js"
       ],
@@ -1130,7 +1130,7 @@
     {
       "corpus": "builtin",
       "id": "vscode.jake",
-      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/jake",
+      "dir": "<home>/repos/rscode/upstream/extensions/jake",
       "entries": [
         "./out/main"
       ],
@@ -1182,7 +1182,7 @@
     {
       "corpus": "builtin",
       "id": "vscode.json-language-features",
-      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/json-language-features",
+      "dir": "<home>/repos/rscode/upstream/extensions/json-language-features",
       "entries": [
         "./client/out/node/jsonClientMain"
       ],
@@ -1298,7 +1298,7 @@
     {
       "corpus": "builtin",
       "id": "vscode.markdown-language-features",
-      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/markdown-language-features",
+      "dir": "<home>/repos/rscode/upstream/extensions/markdown-language-features",
       "entries": [
         "./out/extension"
       ],
@@ -1429,7 +1429,7 @@
     {
       "corpus": "builtin",
       "id": "vscode.markdown-math",
-      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/markdown-math",
+      "dir": "<home>/repos/rscode/upstream/extensions/markdown-math",
       "entries": [
         "./out/extension"
       ],
@@ -1480,7 +1480,7 @@
     {
       "corpus": "builtin",
       "id": "vscode.merge-conflict",
-      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/merge-conflict",
+      "dir": "<home>/repos/rscode/upstream/extensions/merge-conflict",
       "entries": [
         "./out/mergeConflictMain"
       ],
@@ -1537,7 +1537,7 @@
     {
       "corpus": "builtin",
       "id": "vscode.mermaid-markdown-features",
-      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/mermaid-markdown-features",
+      "dir": "<home>/repos/rscode/upstream/extensions/mermaid-markdown-features",
       "entries": [
         "./out/extension"
       ],
@@ -1585,7 +1585,7 @@
     {
       "corpus": "builtin",
       "id": "vscode.microsoft-authentication",
-      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/microsoft-authentication",
+      "dir": "<home>/repos/rscode/upstream/extensions/microsoft-authentication",
       "entries": [
         "./out/extension.js"
       ],
@@ -1673,7 +1673,7 @@
     {
       "corpus": "builtin",
       "id": "vscode.npm",
-      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/npm",
+      "dir": "<home>/repos/rscode/upstream/extensions/npm",
       "entries": [
         "./out/npmMain"
       ],
@@ -1772,7 +1772,7 @@
     {
       "corpus": "builtin",
       "id": "vscode.pdf-preview",
-      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/pdf-preview",
+      "dir": "<home>/repos/rscode/upstream/extensions/pdf-preview",
       "entries": [
         "./out/extension"
       ],
@@ -1820,7 +1820,7 @@
     {
       "corpus": "builtin",
       "id": "vscode.php-language-features",
-      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/php-language-features",
+      "dir": "<home>/repos/rscode/upstream/extensions/php-language-features",
       "entries": [
         "./out/phpMain"
       ],
@@ -1878,7 +1878,7 @@
     {
       "corpus": "builtin",
       "id": "vscode.references-view",
-      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/references-view",
+      "dir": "<home>/repos/rscode/upstream/extensions/references-view",
       "entries": [
         "./out/extension"
       ],
@@ -1926,7 +1926,7 @@
     {
       "corpus": "builtin",
       "id": "vscode.search-result",
-      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/search-result",
+      "dir": "<home>/repos/rscode/upstream/extensions/search-result",
       "entries": [
         "./out/extension.js"
       ],
@@ -1976,7 +1976,7 @@
     {
       "corpus": "builtin",
       "id": "vscode.simple-browser",
-      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/simple-browser",
+      "dir": "<home>/repos/rscode/upstream/extensions/simple-browser",
       "entries": [
         "./out/extension"
       ],
@@ -2024,7 +2024,7 @@
     {
       "corpus": "builtin",
       "id": "vscode.terminal-suggest",
-      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/terminal-suggest",
+      "dir": "<home>/repos/rscode/upstream/extensions/terminal-suggest",
       "entries": [
         "./out/terminalSuggestMain"
       ],
@@ -2082,7 +2082,7 @@
     {
       "corpus": "builtin",
       "id": "vscode.tunnel-forwarding",
-      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/tunnel-forwarding",
+      "dir": "<home>/repos/rscode/upstream/extensions/tunnel-forwarding",
       "entries": [
         "./out/extension"
       ],
@@ -2134,7 +2134,7 @@
     {
       "corpus": "builtin",
       "id": "vscode.typescript-language-features",
-      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/typescript-language-features",
+      "dir": "<home>/repos/rscode/upstream/extensions/typescript-language-features",
       "entries": [
         "./out/extension"
       ],
@@ -2205,7 +2205,7 @@
     {
       "corpus": "builtin",
       "id": "vscode.vscode-api-tests",
-      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/vscode-api-tests",
+      "dir": "<home>/repos/rscode/upstream/extensions/vscode-api-tests",
       "entries": [
         "./out/extension"
       ],
@@ -2253,7 +2253,7 @@
     {
       "corpus": "builtin",
       "id": "vscode.vscode-colorize-perf-tests",
-      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/vscode-colorize-perf-tests",
+      "dir": "<home>/repos/rscode/upstream/extensions/vscode-colorize-perf-tests",
       "entries": [
         "./out/colorizerTestMain"
       ],
@@ -2301,7 +2301,7 @@
     {
       "corpus": "builtin",
       "id": "vscode.vscode-colorize-tests",
-      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/vscode-colorize-tests",
+      "dir": "<home>/repos/rscode/upstream/extensions/vscode-colorize-tests",
       "entries": [
         "./out/colorizerTestMain"
       ],
@@ -2351,7 +2351,7 @@
     {
       "corpus": "builtin",
       "id": "vscode.vscode-test-resolver",
-      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/vscode-test-resolver",
+      "dir": "<home>/repos/rscode/upstream/extensions/vscode-test-resolver",
       "entries": [
         "./out/extension"
       ],
@@ -2409,7 +2409,7 @@
     {
       "corpus": "api-tests",
       "id": "vscode.vscode-api-tests",
-      "dir": "/Users/cristiano/repos/rscode/upstream/extensions/vscode-api-tests",
+      "dir": "<home>/repos/rscode/upstream/extensions/vscode-api-tests",
       "entries": [
         "./out/extension",
         "out/singlefolder-tests/index.js",
@@ -2523,8 +2523,8 @@
     },
     {
       "corpus": "anchor",
-      "id": "cfly.cfactory",
-      "dir": "/Users/cristiano/.rscode/extensions/cfly.cfactory-3.35.0",
+      "id": "port.anchor",
+      "dir": "<user-data>/extensions/port.anchor-3.35.0",
       "entries": [
         "./dist/extension.js"
       ],

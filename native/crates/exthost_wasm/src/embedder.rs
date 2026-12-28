@@ -137,9 +137,18 @@ pub enum VscodeError {
     /// The host does not implement the function (yet).
     #[component(name = "not-implemented")]
     NotImplemented(String),
+    /// An argument failed validation (bad URI, out-of-range position, malformed JSON).
+    #[component(name = "invalid-argument")]
+    InvalidArgument(String),
+    /// Underlying I/O failed (filesystem, socket, keychain).
+    #[component(name = "io")]
+    Io(String),
     /// The operation was cancelled (design §5.4).
     #[component(name = "cancelled")]
     Cancelled,
+    /// Anything else; a log-oriented message.
+    #[component(name = "other")]
+    Other(String),
 }
 
 /// The shared, stateless engine: one per host process, configured for epoch interruption and
@@ -952,7 +961,7 @@ mod tests {
         let wat = r#"
 (component
   (type $ty-fs (instance
-    (type $e (variant (case "capability-denied" string) (case "not-implemented" string) (case "cancelled")))
+    (type $e (variant (case "capability-denied" string) (case "not-implemented" string) (case "invalid-argument" string) (case "io" string) (case "cancelled") (case "other" string)))
     (export "error" (type (eq $e)))
     (type $rf (func (param "path" string) (result (result (list u8) (error 1)))))
     (export "read-file" (func (type $rf)))
@@ -997,7 +1006,7 @@ mod tests {
         let wat = r#"
 (component
   (type $ty-p (instance
-    (type $e (variant (case "capability-denied" string) (case "not-implemented" string) (case "cancelled")))
+    (type $e (variant (case "capability-denied" string) (case "not-implemented" string) (case "invalid-argument" string) (case "io" string) (case "cancelled") (case "other" string)))
     (export "error" (type (eq $e)))
     (type $sp (func (param "program" string) (param "args" (list string)) (param "cwd" (option string)) (result (result u32 (error 1)))))
     (export "spawn" (func (type $sp)))

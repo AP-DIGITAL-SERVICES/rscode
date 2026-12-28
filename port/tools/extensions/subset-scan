@@ -27,7 +27,7 @@
 //
 // Default corpora: builtin=upstream/extensions (the probe's 27 with code, task 9), api-tests=
 // upstream/extensions/vscode-api-tests (the reference-folder corpus of port/tools/extensions/api-tests),
-// anchor=$HOME/.rscode/extensions/cfly.cfactory-3.35.0 (SC-003's anchor extension, installed copy).
+// anchor=$HOME/.rscode/extensions/port.anchor-3.35.0 (SC-003's anchor extension, installed copy).
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { builtinModules } from 'node:module';
 import { homedir } from 'node:os';
@@ -103,11 +103,48 @@ const builtinName = (spec: string): string | null => {
 const isLocal = (spec: string) => spec.startsWith('./') || spec.startsWith('../') || spec.startsWith('/');
 
 const RESOLVE_EXTS = ['.js', '.cjs', '.mjs', '.json', '.node'];
+
+/// The "." target of a package's `exports` field, handling both the string shorthand
+/// (`"exports": "./x.js"` = `{".": "./x.js"}`) and the conditional object form's require/import/
+/// default/node entries.
+function exportsDotTarget(pkg: Record<string, any>): string | null {
+	const exports = pkg.exports;
+	if (typeof exports === 'string') return exports;
+	const exp = exports?.['.'];
+	const viaExports =
+		(typeof exp === 'string' && exp) ||
+		(typeof exp === 'object' && exp && (exp.require ?? exp.import ?? exp.default ?? exp.node));
+	return typeof viaExports === 'string' ? viaExports : null;
+}
+
 function resolveAsFileOrDir(base: string): string | null {
 	for (const ext of ['', ...RESOLVE_EXTS]) {
 		if (existsSync(base + ext) && statSync(base + ext).isFile()) return base + ext;
 	}
 	if (existsSync(base) && statSync(base).isDirectory()) {
+		// A directory may select its own entry through its package.json — `require('./lib')` must honor
+		// `lib/package.json`'s `main`/"."-export before the index fallback (matching the package-name
+		// resolution path below), otherwise the scan drops the directory import's real file.
+		const pkgJsonPath = join(base, 'package.json');
+		if (existsSync(pkgJsonPath)) {
+			let pkg: Record<string, any> | null = null;
+			try {
+				pkg = JSON.parse(readFileSync(pkgJsonPath, 'utf8'));
+			} catch {
+				pkg = null;
+			}
+			if (pkg) {
+				const viaExports = exportsDotTarget(pkg);
+				if (viaExports) {
+					const r = resolveAsFileOrDir(join(base, viaExports));
+					if (r) return r;
+				}
+				if (typeof pkg.main === 'string') {
+					const r = resolveAsFileOrDir(join(base, pkg.main));
+					if (r) return r;
+				}
+			}
+		}
 		for (const ext of RESOLVE_EXTS) {
 			if (existsSync(join(base, 'index' + ext))) return join(base, 'index' + ext);
 		}
@@ -211,11 +248,8 @@ function resolveNpmPackage(name: string, subpath: string, fromDir: string): stri
 				if (existsSync(pkgJsonPath)) {
 					try {
 						const pkg = JSON.parse(readFileSync(pkgJsonPath, 'utf8'));
-						const exp = pkg.exports?.['.'];
-						const viaExports =
-							(typeof exp === 'string' && exp) ||
-							(typeof exp === 'object' && exp && (exp.require ?? exp.import ?? exp.default ?? exp.node));
-						if (typeof viaExports === 'string') {
+						const viaExports = exportsDotTarget(pkg);
+						if (viaExports) {
 							const r = resolveAsFileOrDir(join(pkgDir, viaExports));
 							if (r) return r;
 						}
@@ -228,6 +262,24 @@ function resolveNpmPackage(name: string, subpath: string, fromDir: string): stri
 					}
 				}
 				return resolveAsFileOrDir(join(pkgDir, 'index'));
+			}
+			// A subpath (`dep/client`) may be remapped by the package's `exports` (`"./client":
+			// "./dist/client.js"`); consult it before treating the specifier as a physical path.
+			const pkgJsonPath = join(pkgDir, 'package.json');
+			if (existsSync(pkgJsonPath)) {
+				try {
+					const pkg = JSON.parse(readFileSync(pkgJsonPath, 'utf8'));
+					const exp = pkg.exports?.['./' + subpath];
+					const viaExports =
+						(typeof exp === 'string' && exp) ||
+						(typeof exp === 'object' && exp && (exp.require ?? exp.import ?? exp.default ?? exp.node));
+					if (typeof viaExports === 'string') {
+						const r = resolveAsFileOrDir(join(pkgDir, viaExports));
+						if (r) return r;
+					}
+				} catch {
+					// fall through to the physical path
+				}
 			}
 			return resolveAsFileOrDir(join(pkgDir, subpath));
 		}
@@ -409,10 +461,10 @@ function scanExtension(dir: string, corpus: string, id: string, extraEntries: st
 	} else if (report.beyondV1Builtins.length) {
 		report.verdict = 'c-beyond-v1';
 		report.verdictReason = `builtins beyond the v1 tier (design §6.3): ${report.beyondV1Builtins.join(', ')}`;
-	} else if (Object.keys(report.builtins).length) {
-		report.verdict = 'b-builtin-v1';
-		report.verdictReason = `uses only v1-tier builtins: ${Object.keys(report.builtins).sort().join(', ')}`;
 	} else if (report.dynamic.requireNonLiteral || report.dynamic.eval || report.dynamic.newFunction) {
+		// Unanalyzable dynamic patterns are checked before the builtin-only verdict: a file that uses
+		// `require('fs')` and `require(process.env.DEP)` cannot be declared builtin-only, because the
+		// dynamic require could reach a deferred/other builtin the scan cannot see.
 		report.verdict = 'c-dynamic';
 		const bits = [
 			report.dynamic.requireNonLiteral && `require(non-literal) x${report.dynamic.requireNonLiteral}`,
@@ -420,6 +472,18 @@ function scanExtension(dir: string, corpus: string, id: string, extraEntries: st
 			report.dynamic.newFunction && `new Function x${report.dynamic.newFunction}`,
 		].filter(Boolean);
 		report.verdictReason = `unanalyzable dynamic patterns (no builtin need): ${bits.join(', ')}`;
+	} else if (report.parseErrors.length || report.truncated) {
+		// A scan that skipped a file (over the size cap, unreadable, unparseable) or hit the file cap
+		// has not seen the whole graph; it must not report a clean/known verdict.
+		report.verdict = 'c-incomplete';
+		const bits = [
+			report.truncated && 'file cap reached',
+			report.parseErrors.length && `${report.parseErrors.length} unparsed/skipped file(s)`,
+		].filter(Boolean);
+		report.verdictReason = `incomplete scan: ${bits.join(', ')}`;
+	} else if (Object.keys(report.builtins).length) {
+		report.verdict = 'b-builtin-v1';
+		report.verdictReason = `uses only v1-tier builtins: ${Object.keys(report.builtins).sort().join(', ')}`;
 	} else {
 		report.verdict = 'a-clean';
 		report.verdictReason = 'no Node builtins, no N-API, no unanalyzable patterns';
@@ -468,7 +532,7 @@ const usage = () => {
 const defaultCorpora: Record<string, string> = {
 	builtin: join(root, 'upstream/extensions'),
 	'api-tests': join(root, 'upstream/extensions/vscode-api-tests'),
-	anchor: join(homedir(), '.rscode/extensions/cfly.cfactory-3.35.0'),
+	anchor: join(homedir(), '.rscode/extensions/port.anchor-3.35.0'),
 };
 const defaultExtraEntries: Record<string, Record<string, string[]>> = {
 	// port/tools/extensions/api-tests runs the compiled singlefolder and workspace suites as separate mocha

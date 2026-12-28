@@ -29,6 +29,13 @@ pub enum TreeRow {
     Resource { index: usize, depth: usize },
 }
 
+/// The view mode settings that shape a group's rows, read once per frame in `scm_changes_pane`.
+pub(super) struct ScmViewMode {
+    pub(super) tree: bool,
+    pub(super) sort_key: String,
+    pub(super) compact: bool,
+}
+
 impl Workbench {
     pub(super) fn register_scm_view_mode_commands(&mut self) {
         for (ids, mode) in [(["workbench.scm.action.setListViewMode", "workbench.scm.action.setListViewModeNavigation"], "list"), (["workbench.scm.action.setTreeViewMode", "workbench.scm.action.setTreeViewModeNavigation"], "tree")] {
@@ -51,7 +58,8 @@ impl Workbench {
 
     /// `ResourceRenderer` of a folder node: twistie, folder icon, the compressed label and `MenuId.SCMResourceFolderContext`
     /// inline on hover and as its context menu, run with the folder's resources (`RepositoryPaneActionRunner`).
-    pub(super) fn scm_folder_row(&self, provider: &Provider, group: &Group, path: PathBuf, label: String, depth: usize, context: Rc<crate::contextkey::KeyContext>, cx: &mut Context<Self>) -> Stateful<Div> {
+    #[allow(clippy::too_many_arguments, reason = "provider, group, folder path and label, depth, tree indent and menu context")]
+    pub(super) fn scm_folder_row(&self, provider: &Provider, group: &Group, path: PathBuf, label: String, depth: usize, tree_indent: f32, context: Rc<crate::contextkey::KeyContext>, cx: &mut Context<Self>) -> Stateful<Div> {
         let foreground = self.foreground_or("sideBar.foreground");
         let key = (provider.handle, group.handle, path);
         let expanded = !self.scm.collapsed_folders.contains(&key);
@@ -79,8 +87,8 @@ impl Workbench {
             .group(id.clone())
             .h(px(ROW_HEIGHT))
             .relative()
-            // A group's children: one tree level (8px) further in than the group row's twistie.
-            .pl(px(INDENT * (2 + depth) as f32 + 3.))
+            // A group's children: one tree level (`tree_indent`) further in than the group row's twistie.
+            .pl(px(INDENT + (1 + depth) as f32 * tree_indent + 3.))
             .pr(px(8.))
             .flex()
             .items_center()
@@ -100,9 +108,12 @@ impl Workbench {
             .child(hover)
             .child(self.icon(if expanded { "chevron-down" } else { "chevron-right" }, TWISTIE, 16., foreground))
             // explorerViewer.ts as the Explorer: a theme without folder icons (Seti) puts the label right after the twistie.
-            .children(icon.map(|icon| icon.ml(px(3.))))
-            .child(div().flex_1().min_w_0().ml(px(label_margin)).overflow_hidden().whitespace_nowrap().child(label))
-            .child(div().invisible().group_hover(id, |actions| actions.visible()).child(actions))
+            .children(icon.map(|icon| {
+                let icon_selector = format!("{id}-icon");
+                icon.debug_selector(move || icon_selector).ml(px(3.))
+            }))
+            .child(div().flex_1().min_w_0().ml(px(label_margin)).truncate().child(label))
+            .child(div().flex_shrink_0().invisible().group_hover(id, |actions| actions.visible()).child(actions))
             .children(badge)
     }
 
@@ -117,22 +128,27 @@ impl Workbench {
         stored.unwrap_or_else(|| self.setting("scm.defaultViewSortKey").as_str().unwrap_or("path").to_string())
     }
 
-    /// The rows of one group's resources in the current view mode, every folder expanded; `visible_rows` hides what the
-    /// collapsed folders cover. Built once for each state of the resources and of the settings the rows come from, not
-    /// in every frame: sorting or building the tree of every resource costs time in proportion to the group, while a
-    /// frame draws the few dozen rows in view.
-    pub(super) fn scm_rows(&self, provider: u64, group: &Group, root: &Path) -> Rc<Vec<TreeRow>> {
+    /// The view mode settings read once per frame so per-group row lookups do not re-lock storage and settings.
+    pub(super) fn scm_view_mode(&self) -> ScmViewMode {
         let tree = self.scm_tree_mode();
         // The sort key orders the list only, and the root and the compaction shape the tree only.
         let sort_key = if tree { String::new() } else { self.scm_sort_key() };
         let compact = tree && self.setting("scm.compactFolders") != json!(false);
-        let key = RowsKey { revision: group.revision, tree, sort_key: &sort_key, compact, root: if tree { root } else { Path::new("") } };
+        ScmViewMode { tree, sort_key, compact }
+    }
+
+    /// The rows of one group's resources in `mode`, every folder expanded; `visible_rows` hides what the
+    /// collapsed folders cover. Built once for each state of the resources and of the settings the rows come from, not
+    /// in every frame: sorting or building the tree of every resource costs time in proportion to the group, while a
+    /// frame draws the few dozen rows in view.
+    pub(super) fn scm_rows(&self, provider: u64, group: &Group, root: &Path, mode: &ScmViewMode) -> Rc<Vec<TreeRow>> {
+        let key = RowsKey { revision: group.revision, tree: mode.tree, sort_key: &mode.sort_key, compact: mode.compact, root: if mode.tree { root } else { Path::new("") } };
         self.scm.row_cache.borrow_mut().rows((provider, group.handle), &key, || {
-            if !tree {
-                return list_rows(&group.resources, &sort_key);
+            if !mode.tree {
+                return list_rows(&group.resources, &mode.sort_key);
             }
             let paths: Vec<PathBuf> = group.resources.iter().map(resource_path).collect();
-            tree_rows(root, &paths, compact, &|_| false)
+            tree_rows(root, &paths, mode.compact, &|_| false)
         })
     }
 }
@@ -435,43 +451,5 @@ mod tests {
         cache.retain(|_, group| group == 1);
         rows(&mut cache, (1, 2), &rows_key(1, false, "path", root));
         assert_eq!(builds.get(), 7);
-    }
-
-    /// Time per frame of the rows of 24 repositories with 60 changes each, built every frame as before and as the
-    /// cache serves them now. `cargo gc test -p app --release scm_tree::tests::bench -- --ignored --nocapture`.
-    #[test]
-    #[ignore = "a measurement, not a check"]
-    fn bench_rows_per_frame() {
-        let groups: Vec<Vec<Resource>> = (0..24)
-            .map(|repo| {
-                let names: Vec<String> = (0..60).map(|file| format!("pkg{}/src/mod{}/file{}.rs", file % 7, file % 5, (file * 7919 + repo) % 1000)).collect();
-                resources(&names.iter().map(String::as_str).collect::<Vec<_>>())
-            })
-            .collect();
-        let root = Path::new("/r");
-        let frames = 200;
-        let collapsed = |_: &Path| false;
-        for (label, tree) in [("list", false), ("tree", true)] {
-            let time = std::time::Instant::now();
-            let mut rows = 0;
-            for _ in 0..frames {
-                for group in &groups {
-                    let built = if tree { tree_rows(root, &group.iter().map(resource_path).collect::<Vec<_>>(), true, &collapsed) } else { list_rows(group, "path") };
-                    rows += built.len();
-                }
-            }
-            let before = time.elapsed() / frames;
-            let mut cache = RowCache::default();
-            let time = std::time::Instant::now();
-            for _ in 0..frames {
-                for (index, group) in groups.iter().enumerate() {
-                    let key = rows_key(1, tree, if tree { "" } else { "path" }, if tree { root } else { Path::new("") });
-                    let cached = cache.rows((1, index as u64), &key, || if tree { tree_rows(root, &group.iter().map(resource_path).collect::<Vec<_>>(), true, &collapsed) } else { list_rows(group, "path") });
-                    rows += visible_rows(&cached, &collapsed).count();
-                }
-            }
-            let after = time.elapsed() / frames;
-            println!("{label}: {before:?} per frame built every frame, {after:?} from the cache ({rows} rows counted)");
-        }
     }
 }

@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { displayVersion } from '../package/app-files.ts';
 import { vscodeSrc } from '../lib/vscode-src.ts';
-import { fill } from './system-files.ts';
+import { fill, openFolders } from './system-files.ts';
 
 if (!process.argv[2]) throw new Error('usage: port/tools/linux/store-packages <folder>');
 const folder = resolve(process.argv[2]);
@@ -36,7 +36,7 @@ try {
 	const gui = join(snap, 'meta/gui');
 	mkdirSync(gui, { recursive: true });
 	cpSync(icon, join(gui, 'icon.png'));
-	writeFileSync(join(gui, `${name}.desktop`), desktop('code.desktop', '${SNAP}/meta/gui/icon.png'));
+	writeFileSync(join(gui, `${name}.desktop`), openFolders(desktop('code.desktop', '${SNAP}/meta/gui/icon.png')));
 	writeFileSync(join(snap, 'meta/snap.yaml'), `name: ${name}
 version: '${version}'
 summary: Native code editor built with Rust and GPUI
@@ -60,7 +60,7 @@ apps:
 	for (const dir of [applications, icons, join(files, 'bin'), join(files, 'lib')]) mkdirSync(dir, { recursive: true });
 	product.linuxDesktopName = id;
 	writeFileSync(join(app, productFile), JSON.stringify(product, null, '\t'));
-	writeFileSync(join(applications, `${id}.desktop`), desktop('code.desktop', id));
+	writeFileSync(join(applications, `${id}.desktop`), openFolders(desktop('code.desktop', id)));
 	writeFileSync(join(applications, `${id}.UrlHandler.desktop`), desktop('code-url-handler.desktop', id));
 	cpSync(icon, join(icons, `${id}.png`));
 	renameSync(app, join(files, 'lib', name));

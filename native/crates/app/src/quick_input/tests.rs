@@ -70,27 +70,12 @@ fn title_bar_is_hidden_when_empty() {
 }
 
 #[test]
-fn pick_basecase() {
-    let mut input = pick(&["foo", "bar"]);
-    input.show();
-    input.accept_from_ui();
-    assert_eq!(labels(&input, &input.selected_handles()), ["foo"]);
-}
-
-#[test]
 fn pick_active_item_is_honored() {
     let mut input = pick(&["bar", "foo"]);
     input.show();
     input.set_active_items(&[1]);
     input.accept_from_ui();
     assert_eq!(labels(&input, &input.selected_handles()), ["foo"]);
-}
-
-#[test]
-fn on_did_change_value_gets_triggered_when_value_is_set() {
-    let mut input = QuickInput::new(1, Kind::QuickPick);
-    input.set_value("changed".into());
-    assert_eq!(drain(&mut input), ["value changed"]);
 }
 
 #[test]

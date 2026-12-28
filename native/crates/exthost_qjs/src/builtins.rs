@@ -171,7 +171,7 @@ macro_rules! deferred_builtin {
 /// as a named export — while its `declare` list is fixed. Our bootstrap augments that same global
 /// (`nextTick`, the EventEmitter surface, `stdout`/`stderr`), so the first bare
 /// `require('process')` after boot threw rquickjs's `InvalidExport` ("Tried to export a value
-/// which was not previously declared") — cfly.cfactory's bundle was the first guest to require it
+/// which was not previously declared") — port.anchor's bundle was the first guest to require it
 /// by name. Node's own contract is that `require('process')` returns the global process object,
 /// so this def exports exactly that object as `default` (llrt's CJS require hands the default
 /// export to the consumer when it is an object, identity included) plus the union of llrt's and
@@ -304,6 +304,8 @@ js_builtin!(
         "statSync",
         "symlink",
         "symlinkSync",
+        "unlink",
+        "unlinkSync",
         "writeFile",
         "writeFileSync"
     ]
@@ -384,7 +386,7 @@ js_builtin!(
 js_builtin!(
     AssertStrictBuiltin,
     "assert/strict",
-    "(function () { return require('assert'); })()",
+    "(function () { return require('assert').strict; })()",
     []
 );
 js_builtin!(
@@ -393,7 +395,7 @@ js_builtin!(
     "(function () { return require('util').types; })()",
     []
 );
-// FR-011's `http` decision, revisited at the cfly.cfactory smoke path (task 42): the CLIENT half
+// FR-011's `http` decision, revisited at the port.anchor smoke path (task 42): the CLIENT half
 // of `http`/`https` ships as a fetch-backed shim (see polyfills/http.js's header for the semantics
 // deltas); the SERVER half (`createServer`/`Server`/`ServerResponse`) throws the same named
 // UnsupportedBuiltin error the deferred registrations keep. `https` deliberately shadows llrt's
@@ -742,7 +744,7 @@ mod tests {
     if (!desc) throw new Error('no own descriptor for copyFile');
     // Reproduce the eager-path call exactly as repository.js does it: the specifier from a base
     // inside the extension tree, run through TS's __importStar key enumeration.
-    const req = require('module').createRequire('/Users/cristiano/Developer/vscode-ref-1.151.0/extensions/git/out/repository.js');
+    const req = require('module').createRequire('<vscode-ref>/extensions/git/out/repository.js');
     const viaStar = (function () {
         const mod = req('fs/promises');
         const result = {};
@@ -1248,8 +1250,14 @@ import('fs/promises').then(function (m) {
         function (error) { if (error.code === 'ERR_ASSERTION') globalThis.__assert_async.push('rejects-caught'); }
     );
 
-    if (require('assert/strict') !== assert) throw new Error('assert/strict alias mismatch');
-    if (assert.strict !== assert) throw new Error('assert.strict mismatch');
+    if (require('assert/strict') !== assert.strict) throw new Error('assert/strict alias mismatch');
+    if (assert.strict === assert) throw new Error('assert.strict mismatch');
+    // `assert.strict` uses the strict implementations under the loose names (Node 24); plain
+    // `assert.equal` stays loose.
+    var strictThrew = false;
+    try { assert.strict.equal(1, '1'); } catch (e) { strictThrew = true; }
+    if (!strictThrew) throw new Error('assert.strict.equal is not strict');
+    assert.equal(1, '1');
 
     globalThis.__assert_shim_ok = true;
 })()
@@ -1266,7 +1274,7 @@ import('fs/promises').then(function (m) {
     }
 
     /// `node:`-prefixed specifiers resolve identically to bare ones, for both require and import.
-        /// Regression for cfly.cfactory's `InvalidExport` activation failure: llrt's native `process`
+        /// Regression for port.anchor's `InvalidExport` activation failure: llrt's native `process`
     /// module exported every enumerable key of the bootstrap-augmented global process object
     /// against a fixed declare list, so the first bare `require('process')` threw "Tried to
     /// export a value which was not previously declared". The replacement `ProcessBuiltin` must
@@ -1298,7 +1306,7 @@ import('fs/promises').then(function (m) {
     }
 
     /// `stream/promises` (task 42): the promisified forms of the shim's `pipeline`/`finished`,
-    /// required by cfly.cfactory's activation path. Both surfaces must be functions and the
+    /// required by port.anchor's activation path. Both surfaces must be functions and the
     /// promise form of `pipeline` must resolve on clean completion.
     #[test]
     fn stream_promises_resolves_pipeline_and_finished() {        let engine = Engine::new("0.0.0-test");
@@ -1393,7 +1401,7 @@ import('fs/promises').then(function (m) {
     /// The server half end-to-end (task 42's second pass): `http.createServer` over llrt's
     /// `net.Server` parses the request head and Content-Length body, emits `connection` and
     /// `request`, and the shim's own `http.request` client reads the `writeHead`/`end` response —
-    /// the shape of an extension's loopback callback receiver (cfly.cfactory's localhost server).
+    /// the shape of an extension's loopback callback receiver (port.anchor's localhost server).
     #[test]
     fn http_server_round_trips_against_shim_client() {
         let engine = Engine::new("0.0.0-test");
@@ -1467,7 +1475,7 @@ if (globalThis.__http_srv.method !== 'POST'
     }
 
     /// The shim's request path end-to-end: `http.get` against a loopback server (a canned
-    /// HTTP/1.1 response over a raw TcpListener — the shape of cfly.cfactory's localhost HEAD
+    /// HTTP/1.1 response over a raw TcpListener — the shape of port.anchor's localhost HEAD
     /// probe) delivers status, headers, and the body through the IncomingMessage stream, and
     /// `res.setEncoding('utf8')` yields string chunks.
     #[test]
@@ -1592,7 +1600,7 @@ if (globalThis.__http_srv.method !== 'POST'
         assert!(received.ends_with("post"), "body: {received}");
     }
 
-    /// `class X extends require('events')` must work — the cfly.cfactory bundle subclasses
+    /// `class X extends require('events')` must work — the port.anchor bundle subclasses
     /// EventEmitter directly, and a CJS bridge that drops the function nature of the exports
     /// object surfaces here as QuickJS's "parent class must be constructor".
     #[test]
@@ -1675,7 +1683,7 @@ if (globalThis.__http_srv.method !== 'POST'
 
     /// The `tls` load-time surface (task 42): the module requires, the DEFAULT_* constants are
     /// Node 24's documented values, and every socket/context factory throws the named FR-011 gap
-    /// at call time — including `connect`, the one member the cfly.cfactory bundle's WebSocket
+    /// at call time — including `connect`, the one member the port.anchor bundle's WebSocket
     /// dependency invokes.
     #[test]
     fn tls_loads_with_constants_and_call_time_named_gaps() {
@@ -1751,10 +1759,10 @@ if (globalThis.__http_srv.method !== 'POST'
     assert.strictEqual(ch.hasSubscribers, false);
     ch.publish('two');
     assert.deepStrictEqual(seen, ['probe:one'], 'no delivery after unsubscribe');
-    assert.strictEqual(dc.hasSubscribers, false, 'module-level flag tracks all channels');
+    assert.strictEqual(dc.hasSubscribers('probe'), false, 'module-level query tracks the named channel');
     ch.subscribe(onMessage);
     ch.unsubscribe(onMessage);
-    assert.strictEqual(dc.hasSubscribers, false);
+    assert.strictEqual(dc.hasSubscribers('probe'), false);
 
     const tracing = dc.tracingChannel('probe-trace');
     assert.ok(tracing instanceof dc.TracingChannel);

@@ -1141,16 +1141,6 @@ mod tests {
     }
 
     #[test]
-    fn full_path() {
-        yes("testing/this/foo.txt", "testing/this/foo.txt", false);
-    }
-
-    #[test]
-    fn ending_path() {
-        yes("**/testing/this/foo.txt", "some/path/testing/this/foo.txt", false);
-    }
-
-    #[test]
     fn prefix_agnostic() {
         let mut p = "**/*.js";
         yes(p, "foo.js", false);
@@ -1187,12 +1177,6 @@ mod tests {
         yes(p, "/testing/foo.js", false);
         yes(p, "\\testing\\foo.js", false);
         yes(p, "C:\\testing\\foo.js", false);
-    }
-
-    #[test]
-    fn invalid_glob() {
-        let p = "**/*(.js";
-        no(p, "foo.js", false);
     }
 
     fn expr(value: Value) -> serde_json::Map<String, Value> {

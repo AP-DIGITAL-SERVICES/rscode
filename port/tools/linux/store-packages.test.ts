@@ -39,6 +39,7 @@ for (const insider of [false, true]) {
 			const desktop = await Bun.$`ostree --repo=${repo} cat ${ref} /files/share/applications/${id}.desktop`.text();
 			expect(desktop).toContain('Exec=rscode %F');
 			expect(desktop).toContain(`Icon=${id}`);
+			expect(desktop).toContain('MimeType=inode/directory;application/x-rscode-workspace;');
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}

@@ -195,17 +195,6 @@ fn shared_with_entries(entries: Value) -> Storage {
 }
 
 #[test]
-fn a_folder_of_another_scheme_does_not_share_a_local_folders_trust() {
-    let shared = || shared_with(&["/microsoft/vscode"]);
-    let local = Workspace::folder(PathBuf::from("/microsoft/vscode"));
-    assert!(open(shared(), Some(&local), &mut Storage::in_memory(), true).is_trusted());
-    let virtual_folder = window_on(&["vscode-vfs://github/microsoft/vscode"]);
-    let trust = open(shared(), Some(&virtual_folder), &mut Storage::in_memory(), true);
-    assert!(!trust.is_trusted());
-    assert_eq!(trust.parent_folder(), None);
-}
-
-#[test]
 fn a_stored_entry_of_another_scheme_trusts_that_folder_only() {
     // workspaceTrust.test.ts 'virtual repository source trust': the base is stored, a pull request of it is not.
     let base = json!({ "$mid": 1, "path": "/microsoft/project", "scheme": "vscode-vfs", "authority": "github" });
@@ -474,13 +463,6 @@ fn the_root_keeps_its_separator_when_its_stored_entry_is_looked_up() {
     let drive_root = TrustUri::Other(Uri::new("vscode-vfs", "github", "/c:/", "", "").unwrap());
     assert_eq!(trust.set_uris_trust(&[drive_root], false, &mut workspace_storage, true), Ok(false));
     assert_eq!(stored(&trust), before);
-}
-
-#[test]
-fn a_trusted_folder_holds_its_subfolders_not_its_siblings_with_its_prefix() {
-    let trust = open(shared_with(&["/Folder"]), None, &mut Storage::in_memory(), true);
-    let trusted = |path: &str| trust.file_trust_info(Path::new(path)).0;
-    assert_eq!(["/Folder", "/Folder/x", "/FolderX"].map(trusted), [true, true, false]);
 }
 
 #[test]

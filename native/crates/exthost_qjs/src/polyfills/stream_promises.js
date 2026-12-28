@@ -1,5 +1,5 @@
 // Node `stream/promises` builtin, v1 subset (design §6.3, FR-009): promise forms of the shim's
-// `pipeline` and `finished` (polyfills/stream.js), the two members the anchor `cfly.cfactory` and
+// `pipeline` and `finished` (polyfills/stream.js), the two members the anchor `port.anchor` and
 // the probe-27 language-server extensions call. Semantics match Node: `pipeline(...streams)`
 // resolves `undefined` on clean completion and rejects with the first stream error; `finished(stream)`
 // resolves `undefined` when the stream ends/closes cleanly and rejects on error. Evaluated as a

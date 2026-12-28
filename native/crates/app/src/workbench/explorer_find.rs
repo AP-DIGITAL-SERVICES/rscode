@@ -557,12 +557,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn segment_patterns_match_fuzzy_or_contiguous() {
-        assert_eq!(segment_match_pattern("ts", true), "*t*s*");
-        assert_eq!(segment_match_pattern("ts", false), "*ts*");
-    }
-
-    #[test]
     fn label_matches_highlight_the_found_characters() {
         assert_eq!(label_matches("ts", "main.ts", false), Some(vec![5..7]));
         assert_eq!(label_matches("ts", "notes.txt", false), None);

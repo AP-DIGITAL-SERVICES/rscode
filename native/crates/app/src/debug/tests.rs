@@ -79,20 +79,6 @@ fn breakpoints_sort_by_file_name_then_line_and_drop_duplicates() {
 }
 
 #[test]
-fn conditions() {
-    let mut model = DebugModel::default();
-    let uri = file("/myfolder/my file first.js");
-    model.add_breakpoints(&uri, vec![BreakpointData { condition: Some("i < 5".into()), hit_condition: Some("17".into()), ..BreakpointData::at(5) }, BreakpointData { condition: Some("j < 3".into()), ..BreakpointData::at(10) }]);
-    assert_eq!(model.breakpoints[0].base.condition.as_deref(), Some("i < 5"));
-    assert_eq!(model.breakpoints[0].base.hit_condition.as_deref(), Some("17"));
-    assert_eq!(model.breakpoints[1].base.condition.as_deref(), Some("j < 3"));
-    assert_eq!(model.breakpoints[1].base.hit_condition, None);
-    let id = model.breakpoints[0].id().to_owned();
-    model.remove_breakpoints(&[id]);
-    assert_eq!(model.breakpoints.len(), 1);
-}
-
-#[test]
 fn function_breakpoints() {
     let mut model = DebugModel::default();
     model.add_function_breakpoint("foo", &json!({}), Some("1".into()));

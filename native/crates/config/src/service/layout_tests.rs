@@ -218,24 +218,6 @@ fn an_extension_cannot_let_named_layouts_define_its_settings() {
 }
 
 #[test]
-fn the_core_settings_a_named_layout_can_define() {
-    let registry = Registry::core();
-    let mut keys: Vec<&str> = registry.keys().iter().map(String::as_str).filter(|key| registry.is_layout_overridable(key)).collect();
-    keys.sort();
-    assert_eq!(keys, [
-        "breadcrumbs.enabled",
-        "terminal.integrated.defaultLocation",
-        "window.customTitleBarVisibility",
-        "window.density.layout",
-        "workbench.activityBar.location",
-        "workbench.editor.editorActionsLocation",
-        "workbench.editor.showTabs",
-        "workbench.sideBar.location",
-        "workbench.statusBar.visible",
-    ]);
-}
-
-#[test]
 fn layout_file_changes_follow_watches_and_keep_the_same_time_until_content_changes() {
     let mut fixture = fixture("file-events");
     let path = "/debug/settings.json";

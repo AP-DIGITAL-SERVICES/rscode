@@ -55,12 +55,11 @@ fn cp_recursive<'a>(
 pub async fn realpath(ctx: Ctx<'_>, path: String) -> Result<String> {
     let message = &["Can't resolve realpath of \"", &path, "\""].concat();
     let resolved = tokio::fs::canonicalize(&path).await.or_throw_msg(&ctx, message)?;
-    let s = resolved.to_string_lossy().to_string();
-    // std::fs::canonicalize on macOS returns /private/… for paths under /tmp; Node's realpath
-    // reports the symlink-resolved path without that prefix. Strip it to match Node.
-    #[cfg(target_os = "macos")]
-    let s = s.strip_prefix("/private").map(str::to_string).unwrap_or(s);
-    Ok(s)
+    // The canonical path verbatim: Node's `fs.realpath` is `realpath(3)`, which on macOS resolves
+    // `/tmp` to `/private/tmp` and reports that. Stripping `/private` is not canonicalization — it
+    // would turn `/private` into an empty string and `/private/project` into `/project`, a different
+    // location — so the resolved path is returned unchanged.
+    Ok(resolved.to_string_lossy().to_string())
 }
 
 pub async fn readlink(ctx: Ctx<'_>, path: String) -> Result<String> {
@@ -74,10 +73,28 @@ pub async fn unlink(ctx: Ctx<'_>, path: String) -> Result<()> {
     tokio::fs::remove_file(&path).await.or_throw_msg(&ctx, message)
 }
 
+// Port addition (rscode): the public `fs` module (FsModule) declares the sync half of Node's fs
+// surface, and the vscode-api-tests tree calls `fs.unlinkSync`. Upstream llrt declares neither
+// `unlink` nor `unlinkSync` on FsModule, so the shim's `sync.unlinkSync` reference resolved to
+// undefined. `std::fs::remove_file` answers Node's semantics (ENOENT when missing, EISDIR/EPERM
+// on a directory).
+pub fn unlink_sync<'js>(ctx: Ctx<'js>, path: String) -> Result<()> {
+    let message = &["Can't unlink \"", &path, "\""].concat();
+    std::fs::remove_file(&path).or_throw_msg(&ctx, message)
+}
+
 pub async fn utimes(ctx: Ctx<'_>, path: String, _atime: f64, mtime: f64) -> Result<()> {
     // Node takes (atime, mtime); `tokio::fs::File::set_modified` covers mtime, which is all the
     // extension tree depends on (cp's timestamp restore). atime is left to the filesystem.
     let message = &["Can't set times on \"", &path, "\""].concat();
+    // `Duration::from_secs_f64` panics on a negative, non-finite or overflowing value; reject those
+    // as a JavaScript error instead of aborting the host.
+    if !mtime.is_finite() || !(0.0..=4.0e18).contains(&mtime) {
+        return Err(rquickjs::Exception::throw_range(
+            &ctx,
+            "mtime must be a finite, non-negative number of seconds",
+        ));
+    }
     let mtime = std::time::UNIX_EPOCH + std::time::Duration::from_secs_f64(mtime);
     let file = tokio::fs::OpenOptions::new()
         .write(true)

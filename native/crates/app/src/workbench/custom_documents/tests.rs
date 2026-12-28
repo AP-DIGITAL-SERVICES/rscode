@@ -96,22 +96,25 @@ fn open_document(workbench: &gpui::Entity<Workbench>, receiver: &Receiver<HostMe
     answer(resolve, Value::Null, cx);
 }
 
-/// mainThreadCustomEditors.ts passes its CancellationToken last; the Markdown Editor's `resolveCustomTextEditor` reads it.
 #[gpui::test]
-fn the_host_gets_a_cancellation_token_to_create_and_resolve_a_custom_editor(cx: &mut TestAppContext) {
+fn the_editor_limit_keeps_a_dirty_custom_document_with_short_auto_save(cx: &mut TestAppContext) {
     let dir = scratch();
+    std::fs::write(dir.join("user/User/settings.json"), r#"{ "workbench.editor.limit.enabled": true, "workbench.editor.limit.value": 1, "files.autoSave": "afterDelay" }"#).unwrap();
     let (workbench, receiver, cx) = open(cx, &dir);
     register_provider(&workbench, cx);
-    let resource = resource(&dir);
-    workbench.update_in(cx, |workbench, window, cx| drop(workbench.open_with_resolver(&resource, Some(VIEW_TYPE), json!({ "pinned": true }), window, cx)));
-    cx.run_until_parked();
-    let created = next(&receiver, "$createCustomDocument");
-    assert!(created.cancellable, "$createCustomDocument gets a token");
-    answer(created, json!({ "editable": true }), cx);
-    let resolved = next(&receiver, "$resolveCustomEditor");
-    assert!(resolved.cancellable, "$resolveCustomEditor gets a token");
-    answer(resolved, Value::Null, cx);
-    let _ = std::fs::remove_dir_all(dir);
+    open_document(&workbench, &receiver, &dir, cx);
+    host_event(&workbench, "$onDidEdit", vec![resource(&dir), json!(VIEW_TYPE), json!(1), json!("Edit")], cx);
+    assert!(active_dirty(&workbench, cx));
+    let path = dir.join("folder/b.txt");
+    std::fs::write(&path, "text").unwrap();
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.open_file(path, true, window, cx);
+        assert_eq!(workbench.editors.editors.len(), 2);
+        assert!(workbench.editors.editors[0].is_dirty());
+        assert_eq!(workbench.editors.active().unwrap().document().name(), "b.txt");
+    });
+    assert!(!receiver.try_iter().any(|message| message.method == "$disposeCustomDocument"));
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]

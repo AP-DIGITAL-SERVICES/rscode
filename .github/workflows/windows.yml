@@ -2,8 +2,7 @@ name: Windows
 
 # Builds the app on Windows x64, runs the app and exthost tests there, the ones that need Windows included
 # (port/tools/build/windows-build only cross-compiles them), smoke-runs the build and its package, then packages the zip
-# (port/tools/windows/package-windows) and the user setup (port/tools/windows/user-setup), installs the setup silently,
-# updates an installed lower release in place from a local feed and uploads both. Release tags also run the signed build; publishing a release stays a manual step (port/notes.md "Update feed").
+# and both setup scopes, checks install/uninstall and updates the user setup from a local feed. Release tags also run the signed build; publishing a release stays a manual step (port/notes.md "Update feed").
 on:
   push:
     tags: ['v[0-9]+.[0-9]+.[0-9]+.[0-9]+', 'v[0-9]+.[0-9]+.[0-9]+.[0-9]+-insider']
@@ -52,6 +51,8 @@ jobs:
           New-Item -ItemType Directory -Force $tmp | Out-Null
           $env:TMP = $tmp
           $env:TEMP = $tmp
+          rustup target add wasm32-wasip2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test -p app -p config -p diff -p exthost -p files -p search -p storage -p textmate --locked --no-fail-fast
         working-directory: native
       # The checks below run after a red test run too: one run shows every failure.
@@ -69,7 +70,7 @@ jobs:
       - name: packaged smoke
         if: ${{ !cancelled() }}
         run: APP=native/target/RSCode-win32-x64/rscode.exe port/tools/linux/smoke
-      - name: user setup
+      - name: build Windows setups
         if: ${{ !cancelled() }}
         run: |
           if ! command -v iscc > /dev/null; then
@@ -78,21 +79,47 @@ jobs:
             echo 'C:\Program Files (x86)\Inno Setup 6' >> "$GITHUB_PATH"
           fi
           bun port/tools/windows/user-setup
-      # The installed CLI from a new shell's PATH (the user PATH the setup wrote), then the uninstall.
-      - name: install the user setup
+          bun port/tools/windows/user-setup system
+      - name: install and remove both scopes independently
         if: ${{ !cancelled() }}
         shell: pwsh
         run: |
-          $setup = Get-Item native/target/RSCodeUserSetup-x64-*.exe
-          Start-Process $setup.FullName -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/MERGETASKS=!runcode' -Wait
+          $flags = '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/MERGETASKS=!runcode'
+          $user = "$env:LOCALAPPDATA\Programs\RSCode"
+          $system = "$env:ProgramFiles\RSCode"
+          $appKey = 'Software\Microsoft\Windows\CurrentVersion\App Paths\rscode.exe'
+          $machineEnv = Get-Item 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment'
+          $machinePath = { $machineEnv.GetValue('Path', $null, 'DoNotExpandEnvironmentNames') }
+          $type = $machineEnv.GetValueKind('Path')
+          $before = & $machinePath
+          function Install-Setup($scope, $directory = '') {
+            $setup = Get-Item "native/target/RSCode$($scope)Setup-x64-*.exe"
+            $options = if ($directory) { $flags + ('/DIR="{0}"' -f $directory) } else { $flags }
+            (Start-Process $setup.FullName -ArgumentList $options -PassThru -Wait).ExitCode
+          }
+          function Remove-Setup($directory) {
+            if ((Start-Process "$directory\unins000.exe" -ArgumentList $flags[0..2] -PassThru -Wait).ExitCode -or
+                (Test-Path "$directory\rscode.exe")) { throw "Uninstall failed in $directory" }
+          }
+          # Inno's exit code 7 means PrepareToInstall rejected the destination, before copying files.
+          if (Install-Setup User) { throw 'User setup failed' }
+          if ((Install-Setup System $user) -ne 7) { throw 'System setup did not reject the user installation folder' }
+          if (Install-Setup System) { throw 'System setup failed' }
+          $installed = & $machinePath
+          if ((Get-Item "HKLM:\$appKey").GetValue('') -ne "$system\rscode.exe" -or
+              ($installed -split ';') -notcontains "$system\bin" -or
+              $machineEnv.GetValueKind('Path') -ne $type) { throw 'Missing system registration or PATH type changed' }
+          Remove-Setup $user
+          if ((Install-Setup User $system) -ne 7 -or (& $machinePath) -cne $installed) { throw 'User setup touched the system installation' }
+          if (Install-Setup User) { throw 'User setup failed beside SystemSetup' }
+          Remove-Setup $system
+          if ((& $machinePath) -cne $before -or $machineEnv.GetValueKind('Path') -ne $type -or (Test-Path "HKLM:\$appKey") -or
+              (Get-Item "HKCU:\$appKey").GetValue('') -ne "$user\rscode.exe") { throw 'System uninstall changed the original PATH or user registration' }
           $env:Path = [Environment]::GetEnvironmentVariable('Path', 'User') + ';' + [Environment]::GetEnvironmentVariable('Path', 'Machine')
           $version = rscode --version
-          $version
           if ($LASTEXITCODE -ne 0 -or -not $version) { throw 'rscode --version failed' }
-          $uninstaller = "$env:LOCALAPPDATA\Programs\RSCode\unins000.exe"
-          Start-Process $uninstaller -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait
-          if (Test-Path "$env:LOCALAPPDATA\Programs\RSCode\rscode.exe") { throw 'the uninstall left rscode.exe' }
-          if ([Environment]::GetEnvironmentVariable('Path', 'User') -like '*RSCode\bin*') { throw 'the uninstall left the PATH entry' }
+          Remove-Setup $user
+          if ([Environment]::GetEnvironmentVariable('Path', 'User') -like '*RSCode\bin*') { throw 'the uninstall left the user PATH entry' }
       # updateService.win32.ts on the runner: the same build one release lower, installed and reading a local feed
       # that names the setup above, checks, downloads, restarts to update and comes back as the setup's release.
       - name: update the user setup in place
@@ -158,6 +185,7 @@ jobs:
           path: |
             native/target/RSCode-*-win32-x64.zip
             native/target/RSCodeUserSetup-x64-*.exe
+            native/target/RSCodeSystemSetup-x64-*.exe
             native/target/win32-x64*.json
           if-no-files-found: error
 
@@ -198,7 +226,7 @@ jobs:
           CERTUM_OTP: ${{ secrets.CERTUM_OTP }}
       - name: Build archives and installers with signed binaries
         run: bun port/tools/windows/release.ts package
-      - name: Sign the installer
+      - name: Sign the installers
         shell: pwsh
         run: ./port/tools/windows/sign.ps1 setup
         env: *certum
@@ -221,7 +249,7 @@ jobs:
     env:
       GIT_LFS_SKIP_SMUDGE: '1'
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: win32-x64

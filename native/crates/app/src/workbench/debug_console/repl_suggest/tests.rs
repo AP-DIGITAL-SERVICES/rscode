@@ -109,3 +109,56 @@ fn insert_snippet_writes_into_the_focused_console_input(cx: &mut TestAppContext)
     let (value, selected) = workbench.read_with(cx, |workbench, _| (workbench.debug_console.input.value.clone(), workbench.debug_console.input.selected_text()));
     assert_eq!((value.as_str(), selected.as_str()), ("x = print(value, 1)", "value"));
 }
+
+/// repl.ts: the input is a code editor of its own, so the keys bound under `textInputFocus` edit it and move its caret,
+/// and leave the editor with the open file as it is.
+#[gpui::test]
+fn the_inputs_keys_leave_the_open_file_alone(cx: &mut TestAppContext) {
+    let (workbench, _receiver, cx) = workbench(cx, json!({}));
+    let dir = std::env::temp_dir().join(format!("code-gpui-console-keys-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("notes.txt"), "file text").unwrap();
+    let selection = crate::editor::Selection { anchor: crate::editor::Position::new(0, 2), head: crate::editor::Position::new(0, 4) };
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"));
+        workbench.open_file(dir.join("notes.txt"), true, window, cx);
+        workbench.editors.active_mut().unwrap().set_selections(vec![selection]);
+        window.focus(&workbench.debug_console.input_focus, cx);
+    });
+    cx.run_until_parked();
+    let console = |keys: &str, cx: &mut VisualTestContext| {
+        cx.simulate_keystrokes(keys);
+        cx.run_until_parked();
+        workbench.read_with(cx, |workbench, _| {
+            let editor = workbench.editors.active().unwrap();
+            assert_eq!((editor.document().lines.as_slice(), editor.selection()), (["file text".to_owned()].as_slice(), selection), "after {keys}");
+            (workbench.debug_console.input.value.clone(), workbench.debug_console.input.selection)
+        })
+    };
+    cx.simulate_input("one two");
+    assert_eq!(console("backspace", cx), ("one tw".into(), (6, 6)));
+    assert_eq!(console("left shift-left", cx), ("one tw".into(), (5, 4)));
+    assert_eq!(console("delete", cx), ("one w".into(), (4, 4)));
+    assert_eq!(console("home", cx), ("one w".into(), (0, 0)));
+    assert_eq!(console("shift-end", cx), ("one w".into(), (0, 5)));
+    console("escape", cx);
+    let word_left = if cfg!(target_os = "macos") { "alt-backspace" } else { "ctrl-backspace" };
+    assert_eq!(console(&format!("end {word_left}"), cx).0, "one ");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// repl.ts: a snippet in the console input runs its session there, beside the one of the active editor.
+#[gpui::test]
+fn a_snippet_in_the_console_input_runs_a_session(cx: &mut TestAppContext) {
+    let (workbench, _receiver, cx) = workbench(cx, json!({}));
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), std::env::temp_dir().join(format!("code-gpui-console-snippet-keybindings-{}.json", std::process::id())));
+        drop(workbench.execute_command("editor.action.insertSnippet", vec![json!({ "snippet": "print(${1:a}, ${2:b}) $TM_FILENAME" })], window, cx));
+    });
+    cx.run_until_parked();
+    cx.simulate_input("x");
+    cx.simulate_keystrokes("tab");
+    cx.simulate_input("y");
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.debug_console.input.value.clone()), "print(x, y) replinput");
+}

@@ -3,7 +3,8 @@
 use onig::{Regex, RegexOptions, Region, SearchOptions, Syntax};
 
 use super::Position;
-use super::folding::FoldingMarkers;
+use super::TextModel;
+use super::folding::{FoldingMarkers, tracked};
 
 /// findSectionHeaders.ts `CHUNK_SIZE` and `MAX_SECTION_LINES`: mark headers are matched over chunks of lines that
 /// overlap by the most lines a header may span.
@@ -196,6 +197,24 @@ fn strip_block_comment_end(label: &str, separator: &str, end_token: &str, contig
 fn header_text(text: &str) -> (String, bool) {
     let text = text.trim();
     (text.trim_matches('-').to_string(), text.starts_with('-'))
+}
+
+/// `headers` shown at model version `version` moved through the model's edits since, as sectionHeaders.ts decorations
+/// of stickiness `GrowsOnlyWhenTypingAfter` with `collapseOnReplaceEdit` move; `None` when the log no longer holds
+/// those edits.
+pub fn moved_section_headers(headers: &[SectionHeader], model: &TextModel, version: u32) -> Option<Vec<SectionHeader>> {
+    let mut headers = headers.to_vec();
+    for (start, end, new_end) in model.edits_since(version)? {
+        for header in &mut headers {
+            // intervalTree.ts `nodeAcceptEdit`: an edit over the whole range collapses it to the edit's start.
+            (header.start, header.end) = if start <= header.start && header.end <= end {
+                (start, start)
+            } else {
+                (tracked(header.start, start, end, new_end, false), tracked(header.end, start, end, new_end, false))
+            };
+        }
+    }
+    Some(headers)
 }
 
 /// minimap.ts `_fitSectionHeader`: a label wider than `max_width` keeps its start and end around an ellipsis.

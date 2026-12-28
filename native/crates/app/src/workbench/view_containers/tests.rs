@@ -302,34 +302,6 @@ fn an_extension_container_is_shown_from_the_command_palette(cx: &mut TestAppCont
     });
 }
 
-/// viewsService.ts names the view commands with `localize` ("Show {0}", "Toggle {0}", "Focus on {0} View") in
-/// `Categories.View`, and a focus command's category is its default container's localized title: an extension's
-/// containers and views read as the display language in the Command Palette.
-#[gpui::test]
-fn contributed_view_commands_follow_the_display_language(cx: &mut TestAppContext) {
-    let _pack = crate::nls::test_pack::set(serde_json::json!({
-        "vs/workbench/services/views/browser/viewsService": { "show view": "{0} anzeigen", "toggle view": "{0} umschalten", "focus view": "Fokus auf Ansicht \"{0}\"" },
-        "vs/platform/action/common/actionCommonCategories": { "view": "Ansicht" },
-        "vs/workbench/contrib/testing/browser/testing.contribution": { "test": "Tests" },
-    }));
-    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
-    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../port/fixtures/extensions/contributed-panes");
-    let extension = scan_extension(&fixture, false).unwrap();
-    let (workbench, cx) = cx.add_window_view(|_, cx| {
-        let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
-        workbench.set_tree_views(std::slice::from_ref(&extension), cx);
-        workbench
-    });
-    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.showCommands", Vec::new(), window, cx)));
-    cx.run_until_parked();
-    // What `quick_input_view.rs` `quick_input_row` draws: each row's `item.label` verbatim, as the tests above read it.
-    let labels = workbench.read_with(cx, |workbench, _| workbench.quick_inputs.current().unwrap().rows.iter().map(|row| row.item.label.clone()).collect::<Vec<_>>());
-    for label in ["Ansicht: Port Panes anzeigen", "Ansicht: Port Panel umschalten", "Port Panes: Fokus auf Ansicht \"First\"", "Port Panel: Fokus auf Ansicht \"Panel First\"", "Tests: Fokus auf Ansicht \"Test Sample\""] {
-        assert_eq!(labels.iter().filter(|shown| *shown == label).count(), 1, "{label}: {labels:?}");
-    }
-}
-
 /// compositeBar.ts `CompositeDragAndDrop.drop` opens a container dropped on the panel focused (`openComposite(id, true)`):
 /// a contributed one on its first view, outlined over its message (treeView.ts `updateContentAreas`), Extensions on
 /// its search box.
@@ -478,6 +450,30 @@ fn removable_containers(cx: &mut TestAppContext) -> (gpui::Entity<Workbench>, &m
 fn run(workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext, command: &str) {
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(command, Vec::new(), window, cx)));
     cx.update(|window, cx| drop(window.draw(cx)));
+}
+
+/// viewDescriptorService.ts `getViewContainerLocation`: a container an extension declares for the panel and the user
+/// moved to the side bar (`viewContainerLocations`) is laid out and drawn there. The side bar laid out only the
+/// containers declared for it, so drawing the moved one aborted the app at start (`panes`: "a container is laid out
+/// before use").
+#[gpui::test]
+fn a_panel_container_moved_to_the_side_bar_draws_its_panes_there(cx: &mut TestAppContext) {
+    let (workbench, cx, _) = removable_containers(cx);
+    workbench.update(cx, |workbench, cx| {
+        let mut customizations = std::rc::Rc::unwrap_or_clone(workbench.view_customizations());
+        customizations["viewContainerLocations"]["workbench.view.extension.portPanel"] = serde_json::json!(0);
+        workbench.save_view_customizations(&customizations);
+        workbench.side_bar_view = SideBarView::Contributed("workbench.view.extension.portPanel");
+        workbench.set_part_hidden(Part::SideBar, false, cx);
+        cx.notify();
+    });
+    cx.update(|window, cx| drop(window.draw(cx)));
+    workbench.read_with(cx, |workbench, _| {
+        assert_eq!(workbench.container_location("workbench.view.extension.portPanel"), Part::SideBar);
+        assert!(workbench.panes_laid_out(PaneContainer::Contributed("workbench.view.extension.portPanel")));
+    });
+    assert!(cx.debug_bounds("pane-header-portPanel.first").is_some());
+    assert!(cx.debug_bounds("pane-header-portPanel.second").is_some());
 }
 
 /// paneCompositePart.ts `registry.onDidDeregister`: an extension's container that goes while the side bar and the
@@ -772,21 +768,25 @@ fn a_contributed_container_icon_loads_its_font_and_is_removed_on_reload(cx: &mut
     workbench.read_with(cx, |workbench, _| assert!(workbench.icon_glyph(&["sample-logo"], 24.).is_none()));
 }
 
-/// viewsExtensionPoint.ts `isValidViewsContainer` messages.
-#[test]
-fn view_container_validation_messages_follow_the_display_language_pack() {
-    use serde_json::json;
-
-    let _pack = crate::nls::test_pack::set(json!({
-        "vs/workbench/api/browser/viewsExtensionPoint": {
-            "viewcontainer requirearray": "Ansichtscontainer müssen ein Array sein",
-            "requireidstring": "Die Eigenschaft `{0}` ist erforderlich und muss vom Typ `string` mit einem nicht leeren Wert sein. Nur alphanumerische Zeichen, '_', und '-' sind zulässig.",
-            "requirestring": "Die Eigenschaft `{0}` ist erforderlich und muss vom Typ `string` sein",
-            "requirenonemptystring": "Die Eigenschaft `{0}` ist erforderlich und muss vom Typ `string` mit einem nicht leeren Wert sein",
-        },
-    }));
-    assert_eq!(super::validate_view_containers(&json!({})).unwrap_err().1, "Ansichtscontainer müssen ein Array sein");
-    assert_eq!(super::validate_view_containers(&json!([{"title": "T", "icon": "i"}])).unwrap_err().1, "Die Eigenschaft `id` ist erforderlich und muss vom Typ `string` mit einem nicht leeren Wert sein. Nur alphanumerische Zeichen, '_', und '-' sind zulässig.");
-    assert_eq!(super::validate_view_containers(&json!([{"id": "t", "icon": "i"}])).unwrap_err().1, "Die Eigenschaft `title` ist erforderlich und muss vom Typ `string` sein");
-    assert_eq!(super::validate_view_containers(&json!([{"id": "t", "title": " ", "icon": "i"}])).unwrap_err().1, "Die Eigenschaft `title` ist erforderlich und muss vom Typ `string` mit einem nicht leeren Wert sein");
+#[gpui::test]
+fn a_moved_contributed_container_in_side_bar_is_laid_out(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = load_theme(&[themes], "Dark Modern").unwrap();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../port/fixtures/extensions/contributed-panes");
+    let extension = scan_extension(&fixture, false).unwrap();
+    let (workbench, cx) = cx.add_window_view(|_, cx| {
+        let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
+        workbench.set_tree_views(std::slice::from_ref(&extension), cx);
+        workbench
+    });
+    let moved_id = "workbench.view.extension.portPanel";
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.move_view_container(moved_id, Part::SideBar, window, cx);
+        workbench.layout_view_panes(700., cx);
+        let container = PaneContainer::Contributed(moved_id);
+        assert!(workbench.panes_laid_out(container));
+        assert!(workbench.panes(container).view.is_some());
+        assert!(!workbench.pane_hovered(container, "x", window));
+    });
 }

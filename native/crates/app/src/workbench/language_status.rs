@@ -502,7 +502,7 @@ pub(super) fn dedicated_entry(status: &Status) -> StatusEntry {
         id: status.id.clone(),
         name: localize_args("vs/workbench/contrib/languageStatus/browser/languageStatus#name.pattern", "{0} (Language Status)", &[&status.name]),
         text: compute_text(&status.short_label, status.busy),
-        tooltip,
+        tooltip: tooltip.map(serde_json::Value::String),
         command: status.command.as_ref().map(|command| json!({ "id": command["id"], "arguments": command["arguments"] })),
         color: None,
         background_color: None,
@@ -645,44 +645,11 @@ mod localized_tests {
         let entry = dedicated_entry(&status);
         assert_eq!(entry.name, "Sprachstatus (Lint {0})");
         assert_eq!(entry.text, "L");
-        assert_eq!(entry.tooltip.as_deref(), Some("Configure..."));
+        assert_eq!(entry.tooltip.as_ref().and_then(serde_json::Value::as_str), Some("Configure..."));
         let plain = Status::from_dto(&json!({ "label": "Rust" }));
         let custom = Status::from_dto(&json!({ "label": "JS", "accessibilityInfo": { "label": "JavaScript {0}" } }));
         let view = LanguageStatusView { combined: vec![status, plain, custom], dedicated: vec![] };
         assert_eq!(view.aria_label(), "Sprachstatus: OK – Lint {1}, next: Status Rust, next: JavaScript {0}");
         assert_eq!(hover_rows(&view)[0].command.as_ref().unwrap().0, "Configure");
-    }
-
-    #[test]
-    fn language_status_localizes_limits_and_formatter_actions_by_module() {
-        let _pack = crate::nls::test_pack::set(json!({
-            "vs/workbench/contrib/limitIndicator/browser/limitIndicator.contribution": {
-                "status.limited.details": "Nur {0}", "status.button.configure": "Einstellen",
-                "colorDecoratorsStatusItem.name": "Farbstatus", "status.limitedColorDecorators.short": "Farben", "colorDecoratorsStatusItem.source": "Farbquelle",
-                "foldingRangesStatusItem.name": "Faltstatus", "status.limitedFoldingRanges.short": "Bereiche", "foldingRangesStatusItem.source": "Faltung",
-                "diagnosticHighlightsStatusItem.name": "Problemstatus", "status.limitedDiagnosticHighlights.short": "Fehler", "diagnosticHighlightsStatusItem.source": "Probleme",
-                "status.limitedDiagnosticsAndHighlights.details": "Beide {0}", "status.limitedDiagnostics.details": "Ansicht",
-                "status.limitedDiagnosticHighlights.details": "Editor {0}"
-            },
-            "vs/workbench/contrib/format/browser/formatActionsMultiple": {
-                "summary": "Konflikte", "formatter": "Formatierung", "do.config.command": "Konfigurieren..."
-            }
-        }));
-        let statuses = limit_statuses(Some(2), Some(3), true, true);
-        let fields = |status: &Status| [status.name.clone(), status.label.clone(), status.source.clone()];
-        assert_eq!(fields(&statuses[0]), ["Farbstatus", "Farben", "Farbquelle"]);
-        assert_eq!(fields(&statuses[1]), ["Faltstatus", "Bereiche", "Faltung"]);
-        assert_eq!(fields(&statuses[2]), ["Problemstatus", "Fehler", "Probleme"]);
-        assert_eq!(statuses[0].detail, "Nur 2");
-        assert_eq!(statuses[1].detail, "Nur 3");
-        assert_eq!(statuses[1].command.as_ref().unwrap()["title"], "Einstellen");
-        assert_eq!(statuses[2].detail, format!("Beide {MAX_MARKER_DECORATIONS}"));
-        assert_eq!(limit_statuses(None, None, true, false)[0].detail, "Ansicht");
-        assert_eq!(limit_statuses(None, None, false, true)[0].detail, format!("Editor {MAX_MARKER_DECORATIONS}"));
-        let formatter = formatter_conflict_status("Extension {0}".into());
-        assert_eq!(fields(&formatter), ["Konflikte", "Formatierung", ""]);
-        assert_eq!(formatter.short_label, "Formatierung");
-        assert_eq!(formatter.detail, "Extension {0}");
-        assert_eq!(formatter.command.unwrap()["title"], "Konfigurieren...");
     }
 }

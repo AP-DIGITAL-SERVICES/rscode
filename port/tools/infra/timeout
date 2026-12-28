@@ -8,8 +8,10 @@ my $secs = shift @ARGV or die "usage: timeout <seconds> <cmd...>\n";
 die "usage: timeout <seconds> <cmd...>\n" unless @ARGV;
 my $timed_out = 0;
 my $pid = fork // die "fork: $!";
-if ($pid == 0) { exec @ARGV or die "exec: $!" }
-local $SIG{ALRM} = sub { $timed_out = 1; kill 'TERM', $pid; sleep 2; kill 'KILL', $pid; };
+# The child leads its own process group so the deadline reaches its descendants too; a bare
+# `kill $pid` left a spawned grandchild running past the timeout.
+if ($pid == 0) { setpgrp(0, 0); exec @ARGV or die "exec: $!" }
+local $SIG{ALRM} = sub { $timed_out = 1; kill 'TERM', -$pid; sleep 2; kill 'KILL', -$pid; };
 alarm $secs;
 waitpid $pid, 0;
 alarm 0;

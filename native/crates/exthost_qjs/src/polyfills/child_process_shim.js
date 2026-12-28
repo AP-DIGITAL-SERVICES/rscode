@@ -26,7 +26,7 @@
 // Surface parity: llrt's native module exports only `spawn` (+ default). This shim widens the
 // surface with `exec`/`execFile` implemented on top of the attributed `spawn` (collecting
 // stdout/stderr and delivering Node's callback(err, stdout, stderr) contract) because real
-// extensions promisify them (cfly.cfactory's activation failed on promisify(execFile)); the
+// extensions promisify them (port.anchor's activation failed on promisify(execFile)); the
 // widening is recorded in port/notes.md. The synchronous family (execSync/spawnSync/execFileSync)
 // and `fork` stay named gaps — llrt has no synchronous spawn — and throw the FR-006
 // `UnsupportedBuiltin` error. The default export mirrors the named exports so CJS destructuring
@@ -61,12 +61,16 @@ export function spawn(command, args, options) {
 function normalizeExecArgs(args) {
     const list = Array.prototype.slice.call(args);
     let options = {};
+    // The callback is last, so it must come off before the options are read: checking options first
+    // saw the callback (not an object) and left the options object in `list`, discarded.
+    const callback = typeof list[list.length - 1] === 'function' ? list.pop() : null;
     if (list.length > 0 && typeof list[list.length - 1] === 'object' && list[list.length - 1] !== null && !Array.isArray(list[list.length - 1])) {
         options = list.pop();
     }
-    const callback = typeof list[list.length - 1] === 'function' ? list.pop() : null;
     return { list, options, callback };
 }
+
+const kCustomPromisifySymbol = Symbol.for('nodejs.util.promisify.custom');
 
 export function execFile(file, args, options, callback) {
     const normalized = normalizeExecArgs(Array.prototype.slice.call(arguments, 1));
@@ -80,8 +84,20 @@ export function execFile(file, args, options, callback) {
 
 export function exec(command, options, callback) {
     const normalized = normalizeExecArgs(Array.prototype.slice.call(arguments, 1));
-    const shell = normalized.options.shell || '/bin/sh';
-    const child = spawn(shell, ['-c', command], normalized.options);
+    // Node's default shell is `/bin/sh -c` on Unix and `%ComSpec% /d /s /c` on Windows; the
+    // Windows default fails on any install without `/bin/sh`.
+    let shell = normalized.options.shell;
+    let shellArgs;
+    if (typeof shell === 'string') {
+        shellArgs = ['-c', command];
+    } else if (process.platform === 'win32') {
+        shell = process.env.ComSpec || process.env.COMSPEC || 'cmd.exe';
+        shellArgs = ['/d', '/s', '/c', command];
+    } else {
+        shell = '/bin/sh';
+        shellArgs = ['-c', command];
+    }
+    const child = spawn(shell, shellArgs, normalized.options);
     return runCollected(child, normalized.callback);
 }
 
@@ -110,7 +126,8 @@ function runCollected(child, callback) {
         if (err) {
             err.stdout = stdout;
             err.stderr = stderr;
-            callback(err);
+            // Node passes (error, stdout, stderr) on every failure path, not just the error.
+            callback(err, stdout, stderr);
             return;
         }
         if (code !== 0) {
@@ -119,7 +136,7 @@ function runCollected(child, callback) {
             error.signal = signal || null;
             error.stdout = stdout;
             error.stderr = stderr;
-            callback(error);
+            callback(error, stdout, stderr);
             return;
         }
         callback(null, stdout, stderr);
@@ -132,6 +149,31 @@ function runCollected(child, callback) {
     });
     return child;
 }
+
+// Node gives `exec`/`execFile` a custom promisify so the promise resolves to `{ stdout, stderr }`
+// rather than only the stdout string; the port's `util.promisify` honors this symbol (bootstrap.js).
+exec[kCustomPromisifySymbol] = function (command, options) {
+    return new Promise(function (resolve, reject) {
+        exec(command, options, function (error, stdout, stderr) {
+            if (error) {
+                reject(error);
+            } else {
+                resolve({ stdout: stdout, stderr: stderr });
+            }
+        });
+    });
+};
+execFile[kCustomPromisifySymbol] = function (file, args, options) {
+    return new Promise(function (resolve, reject) {
+        execFile(file, args, options, function (error, stdout, stderr) {
+            if (error) {
+                reject(error);
+            } else {
+                resolve({ stdout: stdout, stderr: stderr });
+            }
+        });
+    });
+};
 
 export function execSync() {
     const error = new Error('child_process.execSync is not implemented in the Rust extension host (llrt has no synchronous spawn; named gap)');

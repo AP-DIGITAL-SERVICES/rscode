@@ -19,7 +19,7 @@ pub async fn open(
         // We are not supporting the sync modes
         "a" => options.append(true).create(true),
         "ax" => options.append(true).create_new(true),
-        "a+" => options.append(true).read(true),
+        "a+" => options.append(true).read(true).create(true),
         "r" => options.read(true),
         "r+" => options.read(true).write(true),
         "w" => options.write(true).create(true).truncate(true),

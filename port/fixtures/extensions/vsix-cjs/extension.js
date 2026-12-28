@@ -1,1 +1,1 @@
-exports.activate = () => {};
+exports.activate = () => require('./extension') === exports;

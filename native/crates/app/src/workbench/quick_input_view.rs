@@ -142,6 +142,11 @@ impl QuickInputs {
         self.get(self.visible?)
     }
 
+    /// A deferred picker may open only if no intervening picker was shown.
+    pub(super) fn idle_generation(&self) -> Option<usize> {
+        self.visible.is_none().then_some(self.opened)
+    }
+
     pub(super) fn current_mut(&mut self) -> Option<&mut QuickInput> {
         self.get_mut(self.visible?)
     }
@@ -296,6 +301,14 @@ impl Workbench {
         {
             context.insert("inViewsPicker".into(), true.into());
         }
+        if let Some(Owner::QuickAccess(_)) = self.quick_inputs.owner(input.id)
+            && super::quick_access::is_editors_picker(&input.input_box.value)
+        {
+            context.insert("inEditorsPicker".into(), true.into());
+        }
+        if let Some(key) = input.context_key {
+            context.insert(key.into(), true.into());
+        }
         if !self.quick_inputs.focus.is_focused(window) {
             return;
         }
@@ -322,22 +335,49 @@ impl Workbench {
             ("quickInput.pagePrevious", Focus::PreviousPage),
             ("quickInput.nextSeparator", Focus::NextSeparator),
             ("quickInput.previousSeparator", Focus::PreviousSeparator),
-            // The quick access fallback applies to quick navigation (Ctrl+Tab style pickers), which the port has none of.
-            ("quickInput.nextSeparatorWithQuickAccessFallback", Focus::NextSeparator),
-            ("quickInput.previousSeparatorWithQuickAccessFallback", Focus::PreviousSeparator),
             ("workbench.action.quickOpenSelectNext", Focus::Next),
             ("workbench.action.quickOpenSelectPrevious", Focus::Previous),
-            ("workbench.action.quickOpenNavigateNext", Focus::Next),
-            ("workbench.action.quickOpenNavigatePrevious", Focus::Previous),
-            ("workbench.action.quickOpenNavigateNextInFilePicker", Focus::Next),
-            ("workbench.action.quickOpenNavigatePreviousInFilePicker", Focus::Previous),
-            ("workbench.action.quickOpenNavigateNextInViewPicker", Focus::Next),
-            ("workbench.action.quickOpenNavigatePreviousInViewPicker", Focus::Previous),
         ];
         for (id, focus) in focus_commands {
             self.commands.register(id, move |workbench, _, window, cx| {
                 let page = workbench.quick_input_page_size(window);
                 workbench.with_current_quick_input(window, cx, |input| input.focus(focus, page))
+            });
+        }
+        // quickInputActions.ts `focusHandler(separator, item)`: a picker in quick navigation moves by item.
+        let fallbacks = [("quickInput.nextSeparatorWithQuickAccessFallback", Focus::NextSeparator, Focus::Next), ("quickInput.previousSeparatorWithQuickAccessFallback", Focus::PreviousSeparator, Focus::Previous)];
+        for (id, separator, item) in fallbacks {
+            self.commands.register(id, move |workbench, _, window, cx| {
+                workbench.with_current_quick_input(window, cx, |input| input.focus(if input.quick_navigate.is_empty() { separator } else { item }, 0))
+            });
+        }
+        // quickaccess.ts `getQuickNavigateHandler` and quickAccessActions.ts `BaseQuickAccessNavigateAction`
+        // (`quickInputService.navigate(next, { keybindings })`): the list moves, and the picker turns to quick
+        // navigation with the command's keys, so releasing their modifier opens the item (Ctrl+P P, Ctrl+Tab Tab).
+        let navigate_commands = [
+            ("workbench.action.quickOpenNavigateNext", true),
+            ("workbench.action.quickOpenNavigatePrevious", false),
+            ("workbench.action.quickOpenNavigateNextInFilePicker", true),
+            ("workbench.action.quickOpenNavigatePreviousInFilePicker", false),
+            ("workbench.action.quickOpenNavigateNextInViewPicker", true),
+            ("workbench.action.quickOpenNavigatePreviousInViewPicker", false),
+            ("workbench.action.quickOpenNavigateNextInEditorPicker", true),
+            ("workbench.action.quickOpenNavigatePreviousInEditorPicker", false),
+            ("workbench.action.quickOpenNavigateNextInRecentFilesPicker", true),
+            ("workbench.action.quickOpenNavigatePreviousInRecentFilesPicker", false),
+        ];
+        for (id, next) in navigate_commands {
+            self.commands.register(id, move |workbench, _, window, cx| {
+                let keys = workbench.quick_navigate_keys(id);
+                let held = window.modifiers();
+                workbench.with_current_quick_input(window, cx, |input| {
+                    if input.kind != Kind::QuickPick {
+                        return;
+                    }
+                    input.focus(if next { Focus::Next } else { Focus::Previous }, 0);
+                    input.quick_navigate = keys;
+                    input.held_modifiers = held;
+                })
             });
         }
         self.commands.register("quickInput.accept", |workbench, _, window, cx| workbench.with_current_quick_input(window, cx, |input| input.accept(false)));
@@ -428,6 +468,9 @@ impl Workbench {
             // quickInput.ts `QuickPick.update`: no progress bar with a hidden input and no description; `QuickWidget.update` has none.
             .when(input.kind == Kind::InputBox || input.kind == Kind::QuickPick && (!input.hide_input || input.description.as_ref().is_some_and(|description| !description.is_empty())), |widget| widget.child(self.quick_input_progress(&input)))
             .when(input.kind == Kind::QuickPick, |widget| widget.child(self.quick_input_list(&input, interactive, window, cx)))
+            // quickInput.ts `update`: with the input box hidden the list holds the focus. The widget tracks the handle
+            // the box would, so key and modifier events (a quick navigation's release) still reach the workbench.
+            .when(input.kind == Kind::QuickPick && input.hide_input, |widget| widget.track_focus(&self.quick_inputs.focus))
             // The quick widget's element takes the focus from the widget's own handle, so focus inside it keeps it shown.
             .when(input.kind == Kind::Widget, |widget| widget.track_focus(&self.quick_inputs.focus).children(self.icon_picker_quick_widget(width, window, cx)));
         // quickInput.css: the open and close animations are `.modern-ui.monaco-enable-motion` ones.
@@ -1270,14 +1313,25 @@ fn item_height(row: &Row) -> f32 {
 
 /// `$(name)` or `$(name~spin)` at the start of `chars`: the codicon name and the chars it spans.
 pub(super) fn icon_at(chars: &[char]) -> Option<(String, usize)> {
+    let (name, _, length) = icon_spec_at(chars)?;
+    Some((name, length))
+}
+
+/// `$(name)` or `$(name~modifier)` at the start of `chars`: the codicon name, whether it spins (`~spin`),
+/// and the chars it spans (themables.ts `ThemeIcon`).
+pub(super) fn icon_spec_at(chars: &[char]) -> Option<(String, bool, usize)> {
     if chars.len() < 4 || chars[0] != '$' || chars[1] != '(' {
         return None;
     }
     let close = chars.iter().position(|c| *c == ')')?;
     let inner: String = chars[2..close].iter().collect();
-    let name = inner.split('~').next().unwrap_or_default();
-    let valid = !name.is_empty() && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
-    valid.then(|| (name.to_owned(), close + 1))
+    let (name, modifier) = match inner.split_once('~') {
+        Some((name, modifier)) => (name, Some(modifier)),
+        None => (inner.as_str(), None),
+    };
+    let valid_name = !name.is_empty() && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+    let valid_modifier = modifier.is_none_or(|modifier| !modifier.is_empty() && modifier.chars().all(|c| c.is_ascii_alphabetic()));
+    (valid_name && valid_modifier).then(|| (name.to_owned(), modifier == Some("spin"), close + 1))
 }
 
 /// Chromium's `prefers-reduced-transparency: reduce`: the macOS Reduce Transparency setting, read on each call.

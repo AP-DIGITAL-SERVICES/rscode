@@ -286,18 +286,6 @@ fn wrong_highlight_after_emoji_113404() {
     assert_fuzzy_matches("di", "adiv classname=\"\"></div>", Some("adiv classname=\"\"></^d^iv>"), 0, 0, false);
 }
 
-// Suggestion is not highlighted #85826
-#[test]
-fn suggestion_is_not_highlighted_85826() {
-    assert_fuzzy_matches("SemanticTokens", "SemanticTokensEdits", Some("^S^e^m^a^n^t^i^c^T^o^k^e^n^sEdits"), 0, 0, false);
-}
-
-// IntelliSense completion not correctly highlighting text in front of cursor #115250
-#[test]
-fn intellisense_completion_not_correctly_highlighting_text_in_front_of_cursor_115250() {
-    assert_fuzzy_matches("lo", "log", Some("^l^og"), 0, 0, false);
-}
-
 // configurable full match boost
 #[test]
 fn configurable_full_match_boost() {

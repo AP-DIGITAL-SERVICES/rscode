@@ -1,13 +1,14 @@
 diff --git a/src/vs/workbench/api/node/extHostExtensionService.ts b/src/vs/workbench/api/node/extHostExtensionService.ts
-index bda1104..1d3b459 100644
+index bda1104..7845c49 100644
 --- a/src/vs/workbench/api/node/extHostExtensionService.ts
 +++ b/src/vs/workbench/api/node/extHostExtensionService.ts
-@@ -20,11 +20,16 @@ import { realpathSync } from '../../../base/node/pfs.js';
+@@ -20,11 +20,17 @@ import { realpathSync } from '../../../base/node/pfs.js';
  import { ExtHostConsoleForwarder } from './extHostConsoleForwarder.js';
  import { ExtHostDiskFileSystemProvider } from './extHostDiskFileSystemProvider.js';
  import nodeModule from 'node:module';
 +import { readFileSync, realpathSync as fsRealpathSync } from 'node:fs';
 +import { join } from 'node:path';
++import { normalizeDriveLetter } from '../../../base/common/labels.js';
 +import { escapeRegExpCharacters } from '../../../base/common/strings.js';
  import { assertType } from '../../../base/common/types.js';
  import { generateUuid } from '../../../base/common/uuid.js';
@@ -20,7 +21,7 @@ index bda1104..1d3b459 100644
  const require = nodeModule.createRequire(import.meta.url);
  
  class NodeModuleRequireInterceptor extends RequireInterceptor {
-@@ -34,6 +39,7 @@ class NodeModuleRequireInterceptor extends RequireInterceptor {
+@@ -34,6 +40,7 @@ class NodeModuleRequireInterceptor extends RequireInterceptor {
  	}
  
  	private static _vscodeImportFnName = `_VSCODE_IMPORT_VSCODE_API`;
@@ -28,7 +29,7 @@ index bda1104..1d3b459 100644
  
  	private readonly _store = new DisposableStore();
  
-@@ -62,8 +68,24 @@ class NodeModuleRequireInterceptor extends RequireInterceptor {
+@@ -62,8 +69,24 @@ class NodeModuleRequireInterceptor extends RequireInterceptor {
  			return originalLookup.call(this, applyAlternatives(request), parent);
  		};
  
@@ -54,7 +55,7 @@ index bda1104..1d3b459 100644
  			if (request === 'vsda' && Array.isArray(options?.paths) && options.paths.length === 0) {
  				// ESM: ever since we moved to ESM, `require.main` will be `undefined` for extensions
  				// Some extensions have been using `require.resolve('vsda', { paths: require.main.paths })`
-@@ -128,12 +150,26 @@ class NodeModuleRequireInterceptor extends RequireInterceptor {
+@@ -128,12 +151,26 @@ class NodeModuleRequireInterceptor extends RequireInterceptor {
  			}
  			return scriptDataUrlSrc;
  		};
@@ -83,7 +84,7 @@ index bda1104..1d3b459 100644
  				return {
  					url: otherUrl,
  					shortCircuit: true,
-@@ -144,6 +180,75 @@ class NodeModuleRequireInterceptor extends RequireInterceptor {
+@@ -144,6 +181,75 @@ class NodeModuleRequireInterceptor extends RequireInterceptor {
  	}
  }
  
@@ -159,3 +160,13 @@ index bda1104..1d3b459 100644
  export class ExtHostExtensionService extends AbstractExtHostExtensionService {
  
  	readonly extensionRuntime = ExtensionRuntime.Node;
+@@ -205,7 +311,8 @@ export class ExtHostExtensionService extends AbstractExtHostExtensionService {
+ 			if (mode === 'esm') {
+ 				r = <T>await import(module.toString(true));
+ 			} else {
+-				r = <T>require(module.fsPath);
++				// Bun caches extensionless Windows entries under their URI's lower-case drive, unlike relative imports.
++				r = <T>require(process.versions.bun ? normalizeDriveLetter(module.fsPath) : module.fsPath);
+ 			}
+ 		} finally {
+ 			if (extensionId) {

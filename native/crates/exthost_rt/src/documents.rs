@@ -57,6 +57,23 @@ fn byte_of_char(text: &str, char_index: usize) -> usize {
         .map_or(text.len(), |(index, _)| index)
 }
 
+/// Percent-escape the characters that also delimit the key's own syntax, so a `?` or `#` inside a
+/// path segment cannot be confused with the query/fragment separators. Upstream escapes the path and
+/// query separately for the same reason (`uri.ts::_asFormatted`); without this, `scheme:virtual`,
+/// path `/a?b` and path `/a`, query `b` both keyed as `virtual:///a?b` and shadowed each other.
+fn escape_component(component: &str) -> String {
+    let mut out = String::with_capacity(component.len());
+    for c in component.chars() {
+        match c {
+            '%' => out.push_str("%25"),
+            '?' => out.push_str("%3F"),
+            '#' => out.push_str("%23"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
 /// The key one `UriComponents` maps documents and tab resources by: upstream revives the components and
 /// keys its maps by `uri.toString()`; this is the same shape (`scheme://authority/path?query#fragment`)
 /// built straight from the JSON, so no revive round trip can drift the two sides apart.
@@ -66,14 +83,14 @@ fn uri_key(uri: &Value) -> String {
     let path = uri["path"].as_str().unwrap_or_default();
     let query = uri["query"].as_str().unwrap_or_default();
     let fragment = uri["fragment"].as_str().unwrap_or_default();
-    let mut key = format!("{scheme}://{authority}{path}");
+    let mut key = format!("{scheme}://{authority}{}", escape_component(path));
     if !query.is_empty() {
         key.push('?');
-        key.push_str(query);
+        key.push_str(&escape_component(query));
     }
     if !fragment.is_empty() {
         key.push('#');
-        key.push_str(fragment);
+        key.push_str(&escape_component(fragment));
     }
     key
 }
@@ -581,6 +598,22 @@ mod tests {
                 .document(&json!({ "scheme": "file", "path": "/w/a.rs" }))
                 .is_none()
         );
+    }
+
+    /// Distinct `UriComponents` whose concatenation would collide must key distinctly: a `?` in the
+    /// path and a query both rendering as `...?b` are two documents, not one.
+    #[test]
+    fn uris_that_would_collide_keep_distinct_keys() {
+        let mut mirror = Mirror::default();
+        let path_query = json!({ "$mid": 1, "scheme": "virtual", "authority": "", "path": "/a?b", "query": "", "fragment": "" });
+        let query_only = json!({ "$mid": 1, "scheme": "virtual", "authority": "", "path": "/a", "query": "b", "fragment": "" });
+        mirror.accept_documents_and_editors_delta(&json!({ "addedDocuments": [
+            { "uri": path_query, "versionId": 1, "lines": ["first"], "EOL": "\n", "languageId": "plaintext", "isDirty": false },
+            { "uri": query_only, "versionId": 1, "lines": ["second"], "EOL": "\n", "languageId": "plaintext", "isDirty": false },
+        ] }));
+        assert_eq!(mirror.documents().count(), 2, "the two URIs are distinct documents");
+        assert_eq!(mirror.document(&path_query).unwrap().text(), "first");
+        assert_eq!(mirror.document(&query_only).unwrap().text(), "second");
     }
 
     /// `$acceptModelChanged` applies an event: UTF-16 range columns resolve through astral text, the

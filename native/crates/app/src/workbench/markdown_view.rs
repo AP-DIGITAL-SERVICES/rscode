@@ -1,13 +1,15 @@
 //! markdownRenderer.ts and editorMarkdownCodeBlockRenderer.ts from the parsed blocks: paragraphs, headings and
 //! lists in the UI font, code blocks tokenized in the editor font, links that open or run their command.
 
-use gpui::{prelude::FluentBuilder as _, AnyElement, BorderStyle, Context, Div, FontStyle, FontWeight, InteractiveElement, InteractiveText, IntoElement, MouseButton, ParentElement, Rgba, StrikethroughStyle, Styled, StyledText, TextRun, Window, canvas, div, px};
+use std::ops::Range;
+
+use gpui::{prelude::FluentBuilder as _, AnyElement, BorderStyle, ClickEvent, Context, Div, FontStyle, FontWeight, InteractiveElement, InteractiveText, IntoElement, MouseButton, ParentElement, Rgba, StatefulInteractiveElement, StrikethroughStyle, Styled, StyledText, TextRun, Window, canvas, div, px};
 use serde_json::Value;
 
 use super::Workbench;
 use super::editor_view::font_info::EditorFont;
 use super::text_selection::{TextSurface, text_rows};
-use crate::markdown::{Block, Inline};
+use crate::markdown::{Block, HtmlStyle, Inline};
 
 const UI_FONT: &str = ".SystemUIFont";
 const EDITOR_FONT: &str = "Menlo";
@@ -35,7 +37,7 @@ pub(super) struct MarkdownStyle {
 }
 
 /// The selectable markdown's texts in the window's `TextSelection`.
-pub(super) const MARKDOWN_TEXTS: TextSurface = "markdown";
+pub(super) const MARKDOWN_TEXTS: TextSurface = TextSurface::TestResults;
 impl Workbench {
     /// The blocks stacked with `p, .code, ul` 8px apart (hoverWidget.css `margin: 8px 0`, none at the ends); a code
     /// block without a language takes `model_language` (`editor.getModel().getLanguageId()`).
@@ -139,41 +141,133 @@ impl Workbench {
         self.languages.sorted_names().into_iter().find(|(name, _)| name.to_lowercase() == alias).map(|(_, id)| id.to_owned())
     }
 
-    /// A paragraph's text with its `$(icon)`s (`supportThemeIcons`) drawn as 16px codicons; the text goes word by word
-    /// so the row wraps between words as the browser's inline flow does.
+    /// A paragraph's text with its `$(icon)`s (`supportThemeIcons`) drawn as 16px codicons and the text of each
+    /// `<span>` with a background as one box (`markdown_box`); the rest goes word by word so the row wraps between words
+    /// as the browser's inline flow does. A references paragraph sets its items 4px apart (scm.css
+    /// `.history-item-hover-references > p`: `display: flex; flex-wrap: wrap; gap: 4px`).
     pub(super) fn markdown_inline(&self, id: &str, inline: &Inline, style: MarkdownStyle, cx: &mut Context<Self>) -> gpui::AnyElement {
-        if inline.icons.is_empty() {
+        let boxes = html_boxes(inline);
+        if inline.icons.is_empty() && boxes.is_empty() {
             return self.markdown_text(id, inline, style, false, cx).into_any_element();
         }
-        let mut row = div().flex().flex_wrap().items_center();
-        let mut icons = inline.icons.iter().peekable();
+        let mut row = div().flex().flex_wrap().items_center().when(inline.labels, |row| row.gap(px(4.)));
         let mut start = 0;
-        for (index, char) in inline.text.char_indices() {
-            let icon_here = icons.peek().is_some_and(|(at, _)| *at == index);
+        for (index, (range, html)) in boxes.into_iter().enumerate() {
+            row = self.markdown_flow(row, id, inline, start..range.start, style, cx);
+            let selector = format!("{id}-box-{index}");
+            row = row.child(self.markdown_box(id, inline, range.clone(), html, style, cx).debug_selector(move || selector.clone()));
+            start = range.end;
+        }
+        self.markdown_flow(row, id, inline, start..inline.text.len(), style, cx).into_any_element()
+    }
+
+    /// The text of `range` word by word, with the icons that sit in it (and those at the end of the paragraph when it
+    /// ends there).
+    fn markdown_flow(&self, mut row: Div, id: &str, inline: &Inline, range: Range<usize>, style: MarkdownStyle, cx: &mut Context<Self>) -> Div {
+        let end = inline.text.len();
+        let mut icons = inline.icons.iter().enumerate().filter(|(_, (at, _))| range.contains(at) || (*at == end && range.end == end)).peekable();
+        let text = |workbench: &Self, range: Range<usize>, cx: &mut Context<Self>| {
+            workbench.markdown_text(&format!("{id}-{}", range.start), &inline_slice(inline, range.clone()), style, range.start > 0, cx)
+        };
+        let mut start = range.start;
+        for (index, char) in inline.text[range.clone()].char_indices().map(|(index, char)| (range.start + index, char)) {
+            let icon_here = icons.peek().is_some_and(|(_, (at, _))| *at == index);
             if icon_here && index > start {
-                row = row.child(self.markdown_text(&format!("{id}-{start}"), &inline_slice(inline, start..index), style, start > 0, cx));
+                row = row.child(text(self, start..index, cx));
                 start = index;
             }
-            // shortcut: an icon is not part of its link, so `[$(copy)](command:…)` cannot be clicked; upgrade with ledger.md Later "markdown icon links and images".
-            while let Some((_, icon)) = icons.next_if(|(at, _)| *at == index) {
-                row = row.child(self.icon(icon, 16., 16., style.foreground));
+            while let Some((icon, _)) = icons.next_if(|(_, (at, _))| *at == index) {
+                row = row.child(self.markdown_icon(id, inline, icon, 16., style.foreground, style, cx));
             }
             if char == ' ' {
-                row = row.child(self.markdown_text(&format!("{id}-{start}"), &inline_slice(inline, start..index + 1), style, start > 0, cx));
+                row = row.child(text(self, start..index + 1, cx));
                 start = index + 1;
             }
         }
-        if inline.text.len() > start {
-            row = row.child(self.markdown_text(&format!("{id}-{start}"), &inline_slice(inline, start..inline.text.len()), style, start > 0, cx));
+        if range.end > start {
+            row = row.child(text(self, start..range.end, cx));
         }
-        for (_, icon) in icons {
-            row = row.child(self.icon(icon, 16., 16., style.foreground));
+        for (icon, _) in icons {
+            row = row.child(self.markdown_icon(id, inline, icon, 16., style.foreground, style, cx));
         }
-        row.into_any_element()
+        row
     }
 
-    /// A paragraph's runs: bold, italic, strikethrough, `code` in the editor font with the style's code colors,
-    /// links in the style's link color that open on click, a focused one in a 1px `focusBorder` outline.
+    /// The icon `inline.icons[index]` in `foreground`. In a link it is part of the `<a>`: it takes the link's color
+    /// (hoverWidget.css `.codicon { color: inherit }`), opens the link on a click and shows its focus outline.
+    fn markdown_icon(&self, id: &str, inline: &Inline, index: usize, size: f32, foreground: Rgba, style: MarkdownStyle, cx: &mut Context<Self>) -> AnyElement {
+        let name = &inline.icons[index].1;
+        // `icon_links` is in the order of `icons`.
+        let link = inline.icon_links.binary_search_by_key(&index, |(icon, _)| *icon).ok().and_then(|at| {
+            let span = &inline.icon_links[at].1;
+            Some((span.link.clone()?, span.focused))
+        });
+        let Some((target, focused)) = link else { return self.icon(name, size, size, foreground).into_any_element() };
+        let handler = style.action_handler;
+        let open = move |workbench: &mut Workbench, middle: bool, window: &mut Window, cx: &mut Context<Self>| match handler {
+            Some(open) => open(workbench, &target, window, cx),
+            None => workbench.open_markdown_link_with(&target, middle, window, cx),
+        };
+        let open_aux = open.clone();
+        self.icon(name, size, size, style.link_foreground)
+            .id(gpui::SharedString::from(format!("{id}-icon-{index}")))
+            .relative()
+            .cursor_pointer()
+            .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| open(workbench, false, window, cx)))
+            // markdownRenderer.ts `clickCb`: `auxclick` opens it too, for the middle button alone.
+            .on_aux_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| {
+                if event.is_middle_click() {
+                    open_aux(workbench, true, window, cx);
+                }
+            }))
+            .when(focused, |icon| icon.child(div().absolute().inset_0().border_1().border_color(self.color("focusBorder"))))
+            .into_any_element()
+    }
+
+    /// A `<span>` with a background (scmHistory.ts' reference labels) as one box, as scm.css makes the labels flex
+    /// items: the background with the span's border radius behind its text and icons, one line at most the row's width,
+    /// the text after the last icon cut with an ellipsis (`max-width: 100%; overflow: hidden; text-overflow: ellipsis;
+    /// white-space: nowrap`). Its icons take the span's color (hoverWidget.css `.codicon { color: inherit }`); in a
+    /// references paragraph at scm.css' sizes, 12px `git-branch` and 14px `tag`, `target` and `cloud`.
+    /// shortcut: the span's `title` (the full name of a cut label) shows no tooltip.
+    fn markdown_box(&self, id: &str, inline: &Inline, range: Range<usize>, html: &HtmlStyle, style: MarkdownStyle, cx: &mut Context<Self>) -> Div {
+        let resolve = |color: &Option<String>| color.as_deref().and_then(|color| self.css_value_color(color));
+        let foreground = resolve(&html.color).unwrap_or(style.foreground);
+        let icon_size = |icon: &str| match icon {
+            "git-branch" if inline.labels => 12.,
+            "tag" | "target" | "cloud" if inline.labels => 14.,
+            _ => 16.,
+        };
+        let mut label = div()
+            .flex()
+            .items_center()
+            .max_w_full()
+            .min_w_0()
+            .h(px(style.line_height))
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .rounded(px(html.border_radius.unwrap_or(0.)))
+            .when_some(resolve(&html.background_color), |label, background| label.bg(background));
+        let icons = inline.icons.iter().enumerate().filter(|(_, (at, _))| range.contains(at));
+        let mut start = range.start;
+        for (index, (at, icon)) in icons {
+            if *at > start {
+                label = label.child(div().flex_none().child(self.markdown_text(&format!("{id}-{start}"), &inline_slice(inline, start..*at), style, start > 0, cx)));
+                start = *at;
+            }
+            let size = icon_size(icon);
+            label = label.child(self.markdown_icon(id, inline, index, size, foreground, style, cx));
+        }
+        if range.end > start {
+            let text = self.markdown_text(&format!("{id}-{start}"), &inline_slice(inline, start..range.end), style, start > 0, cx);
+            label = label.child(div().min_w_0().overflow_hidden().text_ellipsis().child(text));
+        }
+        label
+    }
+
+    /// A paragraph's runs: bold, italic, strikethrough, the color of a `<span style>`, `code` in the editor font with the
+    /// style's code colors, links in the style's link color that open on click, a focused one in a 1px `focusBorder`
+    /// outline.
     /// `joined`: the text goes on in the row of the one before it.
     fn markdown_text(&self, id: &str, inline: &Inline, style: MarkdownStyle, joined: bool, cx: &mut Context<Self>) -> AnyElement {
         let link_color = style.link_foreground;
@@ -184,6 +278,10 @@ impl Workbench {
             let mut font = gpui::font(UI_FONT);
             let mut run = TextRun { len, font: font.clone(), color: style.foreground.into(), background_color: None, underline: None, strikethrough: None };
             let Some(span) = span else { return run };
+            // A kept `<span style="color:…">`; a value the browser cannot parse leaves the inherited color.
+            if let Some(color) = span.html.color.as_deref().and_then(|color| self.css_value_color(color)) {
+                run.color = color.into();
+            }
             if span.code {
                 font = gpui::font(EDITOR_FONT);
                 if let Some(color) = style.code_foreground {
@@ -220,7 +318,7 @@ impl Workbench {
             runs.push(run(inline.text.len() - offset, None));
         }
         let ranges: Vec<_> = links.iter().map(|(range, _)| range.clone()).collect();
-        let targets: Vec<String> = links.into_iter().map(|(_, target)| target).collect();
+        let targets: Vec<_> = links.into_iter().map(|(_, target)| target).collect();
         let text = StyledText::new(inline.text.clone()).with_runs(runs);
         let layout = text.layout().clone();
         let selection = style.selectable.then(|| self.selectable_text(MARKDOWN_TEXTS, &layout, inline.text.clone().into(), if joined { "" } else { "\n\n" }));
@@ -277,7 +375,7 @@ impl Workbench {
     }
 
     /// `openerService.open` of a rendered link: `command:` runs the command with the JSON arguments of its query,
-    /// `file:` opens the file, anything else goes to the system.
+    /// `file:` opens the file at the position of its fragment, anything else goes to the system.
     pub(super) fn open_markdown_link(&mut self, target: &str, window: &mut gpui::Window, cx: &mut Context<Self>) {
         self.open_markdown_link_with(target, false, window, cx);
     }
@@ -304,18 +402,41 @@ impl Workbench {
             drop(self.open_link(Target::Text(target.to_owned()), options, window, cx));
             return;
         }
+        // `Uri::parse` gives a target without a scheme (`#heading`) the `file` one.
         if target.starts_with("file:")
-            && let Some(path) = crate::editor_history::file_path(target)
+            && let Ok(uri) = config::uri::Uri::parse(target)
         {
-            self.open_file(path, true, window, cx);
+            let (selection, uri) = super::opener::extract_selection(uri);
+            let path = std::path::PathBuf::from(uri.fs_path());
+            self.open_file(path.clone(), true, window, cx);
+            // The open file can have another casing. A search or custom editor has no lines to select.
+            let shown = self.editors.active().map(|editor| editor.document()).filter(|document| document.is_on_disk("file", &path)).map(|document| document.path.clone());
+            if let (Some(selection), Some(shown)) = (selection, shown) {
+                let number = |key: &str| selection[key].as_u64().unwrap_or(1) as usize;
+                let range = crate::anything_quick_access::TextRange { start_line_number: number("startLineNumber"), start_column: number("startColumn"), end_line_number: number("endLineNumber"), end_column: number("endColumn") };
+                self.select_range(&shown, range, cx);
+            }
             return;
         }
         cx.open_url(target);
     }
 }
 
+/// The ranges of `inline` in a `<span>` with a background, one per span (`Span::html_box`), with the style of its first
+/// text (whose radius is the innermost span's there: a span nested at the start of a label would lend it its own).
+fn html_boxes(inline: &Inline) -> Vec<(Range<usize>, &HtmlStyle)> {
+    let mut boxes: Vec<(usize, Range<usize>, &HtmlStyle)> = Vec::new();
+    for span in inline.spans.iter().filter(|span| span.html_box > 0) {
+        match boxes.last_mut().filter(|(number, ..)| *number == span.html_box) {
+            Some((_, range, _)) => range.end = span.range.end,
+            None => boxes.push((span.html_box, span.range.clone(), &span.html)),
+        }
+    }
+    boxes.into_iter().map(|(_, range, html)| (range, html)).collect()
+}
+
 /// The text and spans of `inline` within `range`, shifted to start at 0.
-fn inline_slice(inline: &Inline, range: std::ops::Range<usize>) -> Inline {
+fn inline_slice(inline: &Inline, range: Range<usize>) -> Inline {
     let mut spans = Vec::new();
     for span in &inline.spans {
         let start = span.range.start.max(range.start);
@@ -324,5 +445,5 @@ fn inline_slice(inline: &Inline, range: std::ops::Range<usize>) -> Inline {
             spans.push(crate::markdown::Span { range: start - range.start..end - range.start, ..span.clone() });
         }
     }
-    Inline { text: inline.text[range].to_owned(), spans, icons: Vec::new() }
+    Inline { text: inline.text[range].to_owned(), spans, icons: Vec::new(), icon_links: Vec::new(), labels: inline.labels }
 }

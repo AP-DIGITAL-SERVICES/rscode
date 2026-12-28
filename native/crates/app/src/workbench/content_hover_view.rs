@@ -86,19 +86,22 @@ impl Workbench {
         let anchor_top = editor.line_top(view_line, self.editors.viewport) - editor.scroll.top;
         let space_above = editor_bounds.origin.y + anchor_top - TOP_HEIGHT;
         let space_below = window_size.height - (editor_bounds.origin.y + anchor_top + font.line_height) - BOTTOM_HEIGHT;
-        let height = size.height.min(space_above.max(space_below).min(size.height));
-        let above = match self.hover_settings(editor).above {
-            true => height <= space_above.min(size.height),
-            false => height > space_below.min(size.height),
-        };
-        let top = if above { anchor_top - size.height } else { anchor_top + font.line_height };
         // contentHoverWidget.ts `_updateMaxDimensions` and `_findMaximumRenderingHeight`.
         let last_size = self.content_hover.last_size;
         // contentWidgets.ts `_getMaxWidth`: an overflowing widget keeps OVERFLOWING_WIDGET_WINDOW_PADDING from both window edges.
         let page_max_width = (window_size.width - 2. * 15.).max(0.);
         let max_width = (editor_bounds.size.width * 0.66).max(750.).max(last_size.0).min(page_max_width);
+        let base_max_height = (editor_bounds.size.height / 4.).max(250.).max(last_size.1);
+        let desired_height = if user_size.is_some() { size.height } else { size.height.min(base_max_height + 2.) };
+        let height = desired_height.min(space_above.max(space_below).min(desired_height));
+        let above = match self.hover_settings(editor).above {
+            true => height <= space_above.min(desired_height),
+            false => height > space_below.min(desired_height),
+        };
         let space = if above { space_above } else { space_below };
-        let max_height = (editor_bounds.size.height / 4.).max(250.).max(last_size.1).min(space);
+        let max_height = base_max_height.min(space).max(0.);
+        let rendered_height = if user_size.is_some() { size.height } else { size.height.min(max_height + 2.) };
+        let top = if above { anchor_top - rendered_height } else { anchor_top + font.line_height };
         let limits = ResizeLimits {
             min: (self.content_hover.natural_width.get().map_or(MIN_WIDTH, |width| (width + 2.).min(MIN_WIDTH)), font.line_height + 8.),
             max: (max_width, max_height + 2.),

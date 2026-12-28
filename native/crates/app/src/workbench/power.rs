@@ -99,7 +99,7 @@ impl Workbench {
                 id: METERED_STATUS_ID.into(),
                 name: crate::nls::localize_key(Some("vs/workbench/contrib/meteredConnection/browser/meteredConnectionStatus#status.meteredConnection"), "Metered Connection").into(),
                 text: "$(radio-tower)".into(),
-                tooltip: Some(crate::nls::localize_key(Some("vs/workbench/contrib/meteredConnection/browser/meteredConnectionStatus#status.meteredConnection.tooltip"), "Metered connection enabled. Some background network activity, including updates, Settings Sync, inline completions, telemetry, and automatic Git operations, is paused to reduce data usage.").into()),
+                tooltip: Some(serde_json::Value::String(crate::nls::localize_key(Some("vs/workbench/contrib/meteredConnection/browser/meteredConnectionStatus#status.meteredConnection.tooltip"), "Metered connection enabled. Some background network activity, including updates, Settings Sync, inline completions, telemetry, and automatic Git operations, is paused to reduce data usage.").into_owned())),
                 command: Some(json!({ "id": "workbench.action.configureMeteredConnection", "title": crate::nls::localize_key(Some("vs/workbench/contrib/meteredConnection/browser/meteredConnectionStatus#status.meteredConnection.configure"), "Configure") })),
                 color: None,
                 background_color: None,

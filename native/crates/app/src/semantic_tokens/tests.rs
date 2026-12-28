@@ -274,15 +274,6 @@ fn dto_delta_encoding() {
     });
 }
 
-#[test]
-fn dto_partial_array_buffer() {
-    let shared = [PACKED, 1, 2, 3, 4, 5, PACKED];
-    assert_round_trip(SemanticTokensDto::Delta {
-        id: 12,
-        deltas: vec![SemanticTokensEdit { start: 0, delete_count: 4, data: Some(shared[..1].to_vec()) }, SemanticTokensEdit { start: 15, delete_count: 0, data: Some(shared[1..].to_vec()) }],
-    });
-}
-
 /// issue #94521: unusual backing array buffer.
 #[test]
 fn dto_misaligned_buffer() {

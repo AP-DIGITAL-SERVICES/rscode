@@ -240,21 +240,69 @@ fn open_contents_json_asks_for_the_json_and_the_result(cx: &mut TestAppContext) 
 fn toggle_between_inputs_moves_the_keyboard_focus(cx: &mut TestAppContext) {
     let (dir, workbench, _receiver, cx) = workbench_in("merge-toggle-inputs", cx);
     open_with_keybindings(&workbench, &dir, cx);
+    cx.update(|window, _| window.activate_window());
     let focus = |cx: &mut VisualTestContext| workbench.update_in(cx, |workbench, window, _| (workbench.editors.active_merge().unwrap().focused_input, workbench.key_context(window)["isMergeResultEditor"].clone()));
     assert_eq!(focus(cx), (None, json!(true)));
     cx.simulate_keystrokes(&crate::keybindings::primary_keys("shift-secondary-t"));
     assert_eq!(focus(cx), (Some(Input::One), json!(false)));
     cx.simulate_keystrokes("x");
-    let texts = workbench.read_with(cx, |workbench, _| {
+    let texts = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| {
         let merge = workbench.editors.active_merge().unwrap();
         let text = |side: &crate::diff_editor::Side| workbench.editors.model(&side.scheme, &side.path).unwrap().document().lines.join("\n");
         (text(&merge.input1.side), text(&merge.result))
     });
-    assert_eq!(texts, ("one\nTWO incoming\nthree".to_string(), "one\ntwo\nthree".to_string()), "a focused input takes no typing");
+    let before = texts(cx);
+    assert_eq!(before, ("one\nTWO incoming\nthree".to_string(), "one\ntwo\nthree".to_string()), "a focused input takes no typing");
     cx.simulate_keystrokes(&crate::keybindings::primary_keys("shift-secondary-t"));
     assert_eq!(focus(cx), (Some(Input::Two), json!(false)));
     cx.simulate_keystrokes(&crate::keybindings::primary_keys("shift-secondary-t"));
     assert_eq!(focus(cx), (Some(Input::One), json!(false)));
+    let file = dir.join("result.txt");
+    let bytes = std::fs::read(&file).unwrap();
+    let _pack = crate::nls::test_pack::set(json!({
+        "vs/workbench/contrib/mergeEditor/browser/mergeEditorAccessibilityHelp": { "msg5": "Basculer les sources{0}." }
+    }));
+    run(&workbench, cx, "actions.find", Vec::new());
+    let binding = workbench.update_in(cx, |workbench, window, _| {
+        let context = workbench.key_context(window);
+        assert_eq!(context["findInputFocussed"], true);
+        let item = workbench.keybindings.resolver.lookup_primary_keybinding("mergeEditor.toggleBetweenInputs", &context).unwrap();
+        crate::keybindings::aria_label(&item.keybinding)
+    });
+    workbench.update(cx, |workbench, _| workbench.commands.register("mergeEditor.acceptMerge", |_, _, _, _| panic!("merge help is read-only")));
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("alt-f1 secondary-enter secondary-a secondary-c escape"));
+    let help = cx.read_from_clipboard().and_then(|item| item.text()).unwrap();
+    assert!(help.contains(&format!("Basculer les sources ({binding}).")), "{help}");
+    assert_eq!(focus(cx), (None, json!(true)), "Escape focuses the result editor");
+    let help_provider = |cx: &mut VisualTestContext| workbench.update_in(cx, |workbench, window, _| workbench.key_context(window).get("accessibleViewCurrentProviderId").cloned().unwrap_or_default());
+    for (command, provider) in [("breadcrumbs.focusAndSelect", "editor"), ("breadcrumbs.focus", "mergeEditor")] {
+        run(&workbench, cx, command, Vec::new());
+        workbench.update_in(cx, |workbench, window, _| assert_eq!(workbench.breadcrumbs.picker.as_ref().is_some_and(|picker| picker.focus.is_focused(window)), provider == "editor"));
+        cx.simulate_keystrokes("alt-f1");
+        assert_eq!(help_provider(cx), provider);
+        cx.simulate_keystrokes("escape");
+    }
+
+    // The same result code model can serve two different merge tabs.
+    let ids = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| (workbench.editors.active_tab().unwrap().model_id, workbench.active_text_editor_control().unwrap().model_id));
+    let (origin, result) = ids(cx);
+    workbench.update_in(cx, |workbench, window, cx| window.focus(&workbench.editor_tab_focus, cx));
+    cx.simulate_keystrokes("alt-f1");
+    assert_eq!(help_provider(cx), "mergeEditor");
+    run(&workbench, cx, "workbench.action.focusSecondEditorGroup", Vec::new());
+    open_with_keybindings(&workbench, &dir, cx);
+    let (other, shared) = ids(cx);
+    assert_ne!(origin, other);
+    assert_eq!(result, shared);
+    run(&workbench, cx, "mergeEditor.toggleBetweenInputs", Vec::new());
+    assert_eq!(help_provider(cx), "mergeEditor");
+    workbench.update_in(cx, |workbench, window, cx| window.focus(&workbench.accessibility.view.focus, cx));
+    cx.simulate_keystrokes("escape");
+    assert!(help_provider(cx).is_null());
+    workbench.update_in(cx, |workbench, window, _| assert!(workbench.editor_focus.is_focused(window)));
+    assert_eq!(focus(cx).0, Some(Input::One), "closing stale help focuses the other merge tab without switching its pane");
+    assert_eq!(texts(cx), before);
+    assert_eq!(std::fs::read(file).unwrap(), bytes);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -391,6 +439,77 @@ fn the_result_and_base_mark_their_diffs(cx: &mut TestAppContext) {
     cx.executor().advance_clock(std::time::Duration::from_millis(1000));
     cx.run_until_parked();
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.editors.len()), 1, "the dirty result opens no tab of its own");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The action rows and range blocks are part of their code editor: under its sticky scroll, cut at its edges and, as
+/// blockDecorations.ts lays them out, short of its vertical scrollbar.
+#[gpui::test]
+fn the_overlays_stay_inside_their_code_editor(cx: &mut TestAppContext) {
+    let (dir, workbench, _receiver, cx) = workbench_in("merge-overlays", cx);
+    let base: Vec<String> = std::iter::once("top".to_string()).chain((1..200).map(|line| format!("    line {line}"))).chain(["end".to_string()]).collect();
+    for (file, changed) in [("base.txt", None), ("incoming.txt", Some("    incoming")), ("current.txt", Some("    current")), ("result.txt", None)] {
+        let mut lines = base.clone();
+        if let Some(changed) = changed {
+            lines[60] = changed.to_string();
+        }
+        std::fs::write(dir.join(file), lines.join("\n")).unwrap();
+    }
+    open_with_keybindings(&workbench, &dir, cx);
+    // The focused editor folds, and its folding regions are what sticks.
+    workbench.update_in(cx, |workbench, window, cx| {
+        let input1 = workbench.editors.active_merge().unwrap().input_editors[0].as_ref().unwrap().model_id;
+        workbench.focus_code_editor(input1, window, cx);
+    });
+    cx.executor().advance_clock(std::time::Duration::from_millis(1000));
+    cx.run_until_parked();
+    let click_link_at = |cx: &mut VisualTestContext, y: gpui::Pixels| {
+        let row = cx.debug_bounds("merge-input1-action-row-0").unwrap();
+        workbench.update(cx, |workbench, cx| {
+            let viewport = workbench.editors.viewport;
+            let input = workbench.editors.active_merge_mut().unwrap().input_editors[0].as_mut().unwrap();
+            input.set_scroll(input.scroll.top + f32::from(row.origin.y - y), 0., viewport);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let row = cx.debug_bounds("merge-input1-action-row-0").unwrap();
+        let stuck = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().sticky_scroll_state(workbench.editors.viewport).start_line_numbers);
+        assert_eq!(stuck, [1], "the line above the conflict sticks");
+        cx.simulate_click(gpui::point(row.origin.x + gpui::px(10.), row.center().y), gpui::Modifiers::default());
+        cx.run_until_parked();
+        unhandled_after_frame(&workbench, cx)
+    };
+
+    let block = cx.debug_bounds("merge-result-action-block-0").unwrap();
+    let model_id = workbench.read_with(cx, |workbench, _| workbench.merge_result().unwrap().model_id);
+    let ruler = cx.debug_bounds(format!("overview-ruler-{model_id}").leak()).unwrap();
+    assert!(block.right() <= ruler.left(), "the block ends before the scrollbar: {block:?} {ruler:?}");
+
+    let pane = cx.debug_bounds("merge-input1-gutter").unwrap();
+    assert_eq!(click_link_at(cx, pane.bottom() + gpui::px(4.)), 1, "a row below its editor takes no click");
+    assert_eq!(click_link_at(cx, pane.top()), 1, "a row under the sticky scroll takes no click");
+    assert_eq!(click_link_at(cx, pane.top() + gpui::px(100.)), 0, "a row in view accepts its input");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Every pane draws the conflict at the last focused editor's cursor as the focused one.
+#[gpui::test]
+fn each_pane_draws_the_last_focused_editors_conflict(cx: &mut TestAppContext) {
+    let (dir, workbench, _receiver, cx) = workbench_in("merge-active-range", cx);
+    for (file, changed) in [("base.txt", "base"), ("incoming.txt", "incoming"), ("current.txt", "current"), ("result.txt", "base")] {
+        std::fs::write(dir.join(file), format!("{changed}\nsame\nsame\nsame\n{changed}")).unwrap();
+    }
+    open_with_keybindings(&workbench, &dir, cx);
+    let ids = workbench.update_in(cx, |workbench, window, cx| {
+        let [input1, input2] = workbench.editors.active_merge().unwrap().input_editors.each_ref().map(|editor| editor.as_ref().unwrap().model_id);
+        let result = workbench.merge_result().unwrap().model_id;
+        workbench.focus_code_editor(input1, window, cx);
+        [input1, input2, result]
+    });
+    cx.run_until_parked();
+    run(&workbench, cx, "cursorBottom", Vec::new());
+    let ranges = workbench.update(cx, |workbench, _| ids.map(|id| workbench.with_code_editor(id, |workbench| workbench.active_merge_range())));
+    assert_eq!(ranges, [Some(1); 3]);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

@@ -26,20 +26,38 @@ pub(super) struct SnippetInsert<'a> {
 
 impl Workbench {
     pub(super) fn register_snippet_commands(&mut self) {
-        self.commands.register("jumpToNextSnippetPlaceholder", |workbench, _, _, cx| {
-            workbench.move_snippet(true, cx);
+        self.commands.register("jumpToNextSnippetPlaceholder", |workbench, _, window, cx| {
+            match workbench.focused_snippet_input(window) {
+                Some(id) => workbench.move_input_snippet(id, true, window, cx),
+                None => workbench.move_snippet(true, cx),
+            }
             Outcome::done()
         });
-        self.commands.register("jumpToPrevSnippetPlaceholder", |workbench, _, _, cx| {
-            workbench.move_snippet(false, cx);
+        self.commands.register("jumpToPrevSnippetPlaceholder", |workbench, _, window, cx| {
+            match workbench.focused_snippet_input(window) {
+                Some(id) => workbench.move_input_snippet(id, false, window, cx),
+                None => workbench.move_snippet(false, cx),
+            }
             Outcome::done()
         });
-        self.commands.register("leaveSnippet", |workbench, _, _, cx| {
-            workbench.cancel_snippet(true, cx);
+        self.commands.register("leaveSnippet", |workbench, _, window, cx| {
+            match workbench.focused_snippet_input(window) {
+                Some(id) => {
+                    workbench.input_view_mut(id).snippet = None;
+                    cx.notify();
+                }
+                None => workbench.cancel_snippet(true, cx),
+            }
             Outcome::done()
         });
-        self.commands.register("acceptSnippet", |workbench, _, _, cx| {
+        self.commands.register("acceptSnippet", |workbench, _, window, cx| {
             // `finish`: next until the session ends.
+            if let Some(id) = workbench.focused_snippet_input(window) {
+                while workbench.input_snippet(id).is_some() {
+                    workbench.move_input_snippet(id, true, window, cx);
+                }
+                return Outcome::done();
+            }
             while workbench.editors.active().is_some_and(|editor| editor.snippet_session.is_some()) {
                 workbench.move_snippet(true, cx);
             }
@@ -181,11 +199,7 @@ impl Workbench {
 
     /// The context keys of the controller.
     pub(super) fn snippet_context(&self, context: &mut crate::contextkey::KeyContext) {
-        let session = self.editors.active().and_then(|editor| editor.snippet_session.as_ref());
-        context.insert("inSnippetMode".into(), json!(session.is_some()));
-        context.insert("hasNextTabstop".into(), json!(session.is_some_and(|session| !session.is_at_last())));
-        context.insert("hasPrevTabstop".into(), json!(session.is_some_and(|session| !session.is_at_first())));
-        context.insert("inSnippetChoice".into(), json!(session.is_some_and(|session| session.active_choice().is_some())));
+        insert_snippet_keys(context, self.editors.active().and_then(|editor| editor.snippet_session.as_ref()));
     }
 
     /// snippetSession.css `.snippet-placeholder` and `.finish-snippet-placeholder` on model line `index`: the
@@ -214,4 +228,11 @@ impl Workbench {
         }
         highlights
     }
+}
+
+pub(super) fn insert_snippet_keys(context: &mut crate::contextkey::KeyContext, session: Option<&SnippetSession>) {
+    context.insert("inSnippetMode".into(), json!(session.is_some()));
+    context.insert("hasNextTabstop".into(), json!(session.is_some_and(|session| !session.is_at_last())));
+    context.insert("hasPrevTabstop".into(), json!(session.is_some_and(|session| !session.is_at_first())));
+    context.insert("inSnippetChoice".into(), json!(session.is_some_and(|session| session.active_choice().is_some())));
 }

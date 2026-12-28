@@ -1,5 +1,7 @@
 use std::path::{Path, PathBuf};
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use exthost::scan::scan_extension;
 use gpui::{TestAppContext, VisualTestContext};
 use serde_json::{Value, json};
@@ -265,6 +267,42 @@ fn a_contents_trimmed_text_is_drawn_after_an_edit(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// inlineDecorations.ts `_getOrCreateViewModelDecoration` widens an `isWholeLine` decoration from the model's current
+/// text, so Error Lens's message (#890) stays at the end of its line through edits, undo and another editor's edits.
+#[gpui::test]
+fn a_whole_line_decorations_content_stays_at_the_lines_end_after_edits(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("decoration-whole-line-edit", cx);
+    open(&workbench, vec![file_uri(&dir.join("far.js"))], cx).unwrap();
+    let id = workbench.read_with(cx, |workbench, _| crate::host_sync::snapshot_id(workbench.editors.active().unwrap()));
+    let request = |method: &str, args: Vec<Value>, cx: &mut VisualTestContext| workbench.update_in(cx, |workbench, window, cx| workbench.answer_host_request("MainThreadTextEditors", method, &args, window, cx));
+    let options = json!({ "isWholeLine": true, "before": { "contentText": "b" }, "after": { "contentText": "a" } });
+    request("$registerTextEditorDecorationType", vec![json!("test"), json!("T"), options], cx).unwrap();
+    // An empty range inside "three".
+    request("$trySetDecorationsFast", vec![json!(id), json!("T"), json!([3, 3, 3, 3])], cx).unwrap();
+    workbench.update(cx, |workbench, _| {
+        let content = |editor: &crate::editor::OpenEditor| editor.injected_text.iter().map(|injection| injection.position).collect::<Vec<_>>();
+        let editor = workbench.editors.active_mut().unwrap();
+        assert_eq!(content(editor), [Position::new(2, 0), Position::new(2, 5)]);
+        // On another line.
+        editor.move_to(Position::new(0, 0), false);
+        editor.type_text("x");
+        assert_eq!(content(editor), [Position::new(2, 0), Position::new(2, 5)]);
+        // On its own line, which gets longer, and back.
+        editor.move_to(Position::new(2, 5), false);
+        editor.type_text("s!");
+        assert_eq!(content(editor), [Position::new(2, 0), Position::new(2, 7)]);
+        editor.undo().unwrap();
+        assert_eq!(content(editor), [Position::new(2, 0), Position::new(2, 5)]);
+        // Another editor of the model makes the line longer.
+        let mut other = crate::editor::OpenEditor::of_model(editor.model.clone(), false, editor.model_id + 1);
+        other.move_to(Position::new(2, 5), false);
+        other.type_text("ws");
+        editor.sync_with_model();
+        assert_eq!(content(editor), [Position::new(2, 0), Position::new(2, 7)]);
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// abstractCodeEditorService.ts `getCSSTextForModelDecorationContentClassName`: `width` makes the content an
 /// inline block, its border box with `box-sizing: border-box` once a border is set, and the margin takes room
 /// outside it.
@@ -295,6 +333,85 @@ fn a_decorations_content_box_takes_its_width_and_margin(cx: &mut TestAppContext)
         let mixed = workbench.css_value_color("color-mix(in srgb, #ff0000 35%, transparent)").unwrap();
         assert!((mixed.r - 1.).abs() < 1e-4 && (mixed.a - 0.35).abs() < 1e-4, "{mixed:?}");
     });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// inlineDecorations.ts `_getOrCreateViewModelDecoration`: `isWholeLine: true` expands the view range to column 0
+/// through the line's end, so `after` content on a zero-width `Range(line, 1, line, 1)` sits at the end of the line
+/// and stays there after edits, and `before` sits at column 0.
+#[gpui::test]
+fn whole_line_decoration_content_sits_at_line_edges_and_tracks_edits(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("decoration-whole-line-content", cx);
+    open(&workbench, vec![file_uri(&dir.join("far.js"))], cx).unwrap();
+    let id = workbench.read_with(cx, |workbench, _| crate::host_sync::snapshot_id(workbench.editors.active().unwrap()));
+    let request = |method: &str, args: Vec<Value>, cx: &mut VisualTestContext| workbench.update_in(cx, |workbench, window, cx| workbench.answer_host_request("MainThreadTextEditors", method, &args, window, cx));
+    request("$registerTextEditorDecorationType", vec![json!("test"), json!("Blame"), json!({ "isWholeLine": true, "rangeBehavior": 1 })], cx).unwrap();
+    let decorations = json!([
+        { "range": { "startLineNumber": 2, "startColumn": 1, "endLineNumber": 2, "endColumn": 1 }, "renderOptions": { "after": { "contentText": " blame" } } },
+        { "range": { "startLineNumber": 3, "startColumn": 3, "endLineNumber": 3, "endColumn": 3 }, "renderOptions": { "before": { "contentText": "tag " } } },
+    ]);
+    request("$trySetDecorations", vec![json!(id), json!("Blame"), decorations], cx).unwrap();
+    let injections = |cx: &mut VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| {
+            workbench
+                .editors
+                .active()
+                .unwrap()
+                .injected_text
+                .iter()
+                .filter(|injection| injection.owner == InjectionOwner::DecorationContent)
+                .map(|injection| (injection.position, injection.content.clone()))
+                .collect::<Vec<_>>()
+        })
+    };
+    // Line 1 is "two" (len 3): `after` sits at (1, 3); line 2 is "three": `before` sits at (2, 0).
+    assert_eq!(injections(cx), [(Position::new(1, 3), " blame".to_string()), (Position::new(2, 0), "tag ".to_string())]);
+
+    // Typing at the end of line 1 extends it to "two extra" (len 9): `after` stays at the new end of line.
+    workbench.update(cx, |workbench, _| {
+        let editor = workbench.editors.active_mut().unwrap();
+        editor.move_to(Position::new(1, 3), false);
+        editor.type_text(" extra");
+    });
+    assert_eq!(injections(cx), [(Position::new(1, 9), " blame".to_string()), (Position::new(2, 0), "tag ".to_string())]);
+
+    // Inserting a line above shifts both decorations down one line while keeping them at the line edges.
+    workbench.update(cx, |workbench, _| {
+        let editor = workbench.editors.active_mut().unwrap();
+        editor.move_to(Position::new(0, 0), false);
+        editor.type_text("\n");
+    });
+    assert_eq!(injections(cx), [(Position::new(2, 9), " blame".to_string()), (Position::new(3, 0), "tag ".to_string())]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// textModel.ts `_validateRangeRelaxedNoAllocations`: `Number.MAX_VALUE` (`f64::MAX`) columns are preserved and
+/// clamped to the end of the line instead of being dropped.
+#[gpui::test]
+fn max_value_float_range_coordinates_clamp_to_line_end(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("decoration-max-value", cx);
+    open(&workbench, vec![file_uri(&dir.join("far.js"))], cx).unwrap();
+    let id = workbench.read_with(cx, |workbench, _| crate::host_sync::snapshot_id(workbench.editors.active().unwrap()));
+    let request = |method: &str, args: Vec<Value>, cx: &mut VisualTestContext| workbench.update_in(cx, |workbench, window, cx| workbench.answer_host_request("MainThreadTextEditors", method, &args, window, cx));
+    request("$registerTextEditorDecorationType", vec![json!("test"), json!("Blame"), json!({})], cx).unwrap();
+    let decoration = json!({
+        "range": { "startLineNumber": 2, "startColumn": f64::MAX, "endLineNumber": 2, "endColumn": f64::MAX },
+        "renderOptions": { "after": { "contentText": " blame" } },
+    });
+    request("$trySetDecorations", vec![json!(id), json!("Blame"), json!([decoration])], cx).unwrap();
+    let (ranges, injections) = workbench.read_with(cx, |workbench, _| {
+        let editor = workbench.editors.active().unwrap();
+        let ranges = editor.text_decorations.iter().map(|decoration| (decoration.start, decoration.end)).collect::<Vec<_>>();
+        let injections = editor
+            .injected_text
+            .iter()
+            .filter(|injection| injection.owner == InjectionOwner::DecorationContent)
+            .map(|injection| (injection.position, injection.content.clone()))
+            .collect::<Vec<_>>();
+        (ranges, injections)
+    });
+    assert_eq!(ranges, [(Position::new(1, 3), Position::new(1, 3))]);
+    assert_eq!(injections, [(Position::new(1, 3), " blame".to_string())]);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -460,6 +577,39 @@ fn workspace_encodings_read_files_encoding_of_the_resource_language(cx: &mut Tes
     assert_eq!(ask("$resolveEncoding", &log, cx)["encoding"], "utf8", "no language matches the path");
     assert_eq!(open(&workbench, vec![file_uri(&log)], cx), Ok(Value::Null));
     assert_eq!(ask("$resolveEncoding", &log, cx)["encoding"], "iso88591", "the open model is plaintext");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// `workspace.decode`/`workspace.encode` (extHostWorkspace.ts): the host detects the encoding, resolves it from
+/// `files.encoding` and converts the bytes, the buffer argument as `{"$vsbuffer": base64}` and an encode's answer
+/// bytes in that same shape.
+#[gpui::test]
+fn workspace_decode_and_encode_run_the_conversion_in_the_host(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("code-gpui-decode-encode-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("User")).unwrap();
+    std::fs::write(dir.join("User/settings.json"), r#"{ "files.encoding": "windows1252" }"#).unwrap();
+    let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None);
+    let settings = std::sync::Arc::new(std::sync::Mutex::new(settings));
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
+    let uri = file_uri(&dir.join("file.txt"));
+    let ask = |method: &str, options: Value, content: Value, cx: &mut VisualTestContext| workbench.update_in(cx, |workbench, window, cx| workbench.answer_host_request("MainThreadWorkspace", method, &[uri.clone(), options, content], window, cx));
+    let bytes = |bytes: &[u8]| json!({ "$vsbuffer": STANDARD.encode(bytes) });
+    // The BOM wins, then the UTF-16 zero byte pattern, else `files.encoding`.
+    assert_eq!(ask("$decodeText", Value::Null, bytes(b"Hello World"), cx), Ok(json!("Hello World")));
+    assert_eq!(ask("$decodeText", Value::Null, bytes(&[0xEF, 0xBB, 0xBF, 72, 101, 108, 108, 111]), cx), Ok(json!("Hello")));
+    assert_eq!(ask("$decodeText", Value::Null, bytes(&[72, 0, 101, 0, 108, 0, 108, 0, 111, 0]), cx), Ok(json!("Hello")));
+    assert_eq!(ask("$decodeText", Value::Null, bytes(&[72, 101, 108, 108, 0xF6]), cx), Ok(json!("Hellö")));
+    // A requested encoding overrides the setting; an unknown one falls back to UTF-8.
+    assert_eq!(ask("$decodeText", json!({ "encoding": "iso88591" }), bytes(&[72, 101, 108, 108, 0xF6]), cx), Ok(json!("Hellö")));
+    // `workspace.decode` is `acceptTextOnly`: a binary buffer is refused.
+    assert!(ask("$decodeText", Value::Null, bytes(&[0, 0, 0, 0]), cx).is_err());
+    // The encode answers bytes as `{"$vsbuffer": base64}`: the setting, then a requested encoding with its BOM.
+    assert_eq!(ask("$encodeText", Value::Null, json!("Hellö"), cx), Ok(bytes(&[72, 101, 108, 108, 0xF6])));
+    assert_eq!(ask("$encodeText", json!({ "encoding": "utf8bom" }), json!("Hi"), cx), Ok(bytes(&[0xEF, 0xBB, 0xBF, 72, 105])));
+    assert_eq!(ask("$encodeText", json!({ "encoding": "utf16le" }), json!("Hi"), cx), Ok(bytes(&[0xFF, 0xFE, 72, 0, 105, 0])));
     std::fs::remove_dir_all(dir).unwrap();
 }
 

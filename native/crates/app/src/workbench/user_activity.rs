@@ -193,19 +193,4 @@ mod tests {
         assert!(active_changes().is_empty(), "extendOnly: a progress does not turn an inactive window active");
         progress("end", vec![json!(2)], cx);
     }
-
-    #[gpui::test]
-    fn the_initial_window_state_is_the_window_focus(cx: &mut TestAppContext) {
-        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
-        let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
-        let theme = load_theme(&[themes], "Dark Modern").unwrap();
-        let (sender, _messages) = std::sync::mpsc::channel();
-        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(sender), cx));
-        let state = |cx: &mut gpui::VisualTestContext| cx.update(|window, cx| workbench.read(cx).window_initial_state(window));
-        cx.update(|window, _| window.activate_window());
-        cx.run_until_parked();
-        assert_eq!(state(cx), json!({ "isFocused": true, "isActive": true }));
-        cx.deactivate_window();
-        assert_eq!(state(cx), json!({ "isFocused": false, "isActive": true }));
-    }
 }

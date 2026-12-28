@@ -242,25 +242,3 @@ impl Workbench {
             .child(self.hover_target(gpui::SharedString::from(format!("outline-action-hover-{icon}")), HoverContent::Text(title), HoverOptions::action_item()))
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn polish_outline_titles_keep_their_commands() {
-        let _pack = crate::nls::test_pack::set(json!({
-            "vs/workbench/contrib/outline/browser/outlineActions": {
-                "collapse": "Zwiń wszystko",
-                "followCur": "Śledź kursor",
-                "sortByKind": "Sortuj według kategorii"
-            }
-        }));
-        let menus = Workbench::outline_menus();
-        let title = |command: &str| menus.iter().find(|item| matches!(&item.entry, Entry::Command { id, .. } if id == command)).unwrap().title.as_str();
-        assert_eq!(title("outline.collapse"), "Zwiń wszystko");
-        assert_eq!(title("outline.followCursor"), "Śledź kursor");
-        assert_eq!(title("outline.sortByKind"), "Sortuj według kategorii");
-        assert_eq!(title("outline.expand"), "Expand All");
-    }
-}

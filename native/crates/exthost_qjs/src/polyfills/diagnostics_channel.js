@@ -1,5 +1,5 @@
 // Node `diagnostics_channel` builtin: in-process pub/sub channels plus the TracingChannel helper
-// (task 42's cfly.cfactory smoke path — the bundle requires the module at module scope through a
+// (task 42's port.anchor smoke path — the bundle requires the module at module scope through a
 // dependency). The surface is pure JS semantics over the guest's own AsyncLocalStorage (llrt's
 // native async_hooks), so no host capability is involved and nothing here is deferred.
 //
@@ -7,9 +7,8 @@
 // - `publish` calls subscribers synchronously in subscription order; a throwing subscriber
 //   propagates to the publisher (Node's exact unwinding around subscriber errors is not
 //   replicated — it has changed between Node versions).
-// - The module-level `hasSubscribers` (deprecated upstream) is a live getter for CJS consumers
-//   (the returned object IS the module exports); the statically-declared ESM named export is a
-//   snapshot from module-eval time.
+// - The module-level `hasSubscribers(name)` (deprecated upstream) is a function of the channel name,
+//   returning whether that channel has a subscriber, matching Node.
 // - `bindStore`/`runStores` chain `store.run(transform(context), next)` around the callback, so
 //   synchronous publishes inside observe the store contexts; stores are the guest's own
 //   AsyncLocalStorage instances.
@@ -167,21 +166,42 @@
         },
     });
 
-    TracingChannel.prototype.subscribe = function (onMessage) {
-        this.start.subscribe(onMessage);
-        this.end.subscribe(onMessage);
-        this.asyncStart.subscribe(onMessage);
-        this.asyncEnd.subscribe(onMessage);
-        this.error.subscribe(onMessage);
+    // Node's `TracingChannel.subscribe`: a single function subscribes to all five channels; an
+    // object subscribes each of its supplied `start`/`end`/`asyncStart`/`asyncEnd`/`error` handlers
+    // to the matching channel. `unsubscribe` mirrors it.
+    function tracingHandler(handlers, name) {
+        if (typeof handlers === 'function') {
+            return handlers;
+        }
+        if (handlers && typeof handlers[name] === 'function') {
+            return handlers[name];
+        }
+        return undefined;
+    }
+
+    function tracingChannels(tracing) {
+        return { start: tracing.start, end: tracing.end, asyncStart: tracing.asyncStart, asyncEnd: tracing.asyncEnd, error: tracing.error };
+    }
+
+    TracingChannel.prototype.subscribe = function (handlers) {
+        const targets = tracingChannels(this);
+        for (const name of Object.keys(targets)) {
+            const handler = tracingHandler(handlers, name);
+            if (handler !== undefined) {
+                targets[name].subscribe(handler);
+            }
+        }
     };
 
-    TracingChannel.prototype.unsubscribe = function (onMessage) {
+    TracingChannel.prototype.unsubscribe = function (handlers) {
+        const targets = tracingChannels(this);
         let any = false;
-        any = this.start.unsubscribe(onMessage) || any;
-        any = this.end.unsubscribe(onMessage) || any;
-        any = this.asyncStart.unsubscribe(onMessage) || any;
-        any = this.asyncEnd.unsubscribe(onMessage) || any;
-        any = this.error.unsubscribe(onMessage) || any;
+        for (const name of Object.keys(targets)) {
+            const handler = tracingHandler(handlers, name);
+            if (handler !== undefined) {
+                any = targets[name].unsubscribe(handler) || any;
+            }
+        }
         return any;
     };
 
@@ -325,19 +345,12 @@
         Channel: Channel,
         TracingChannel: TracingChannel,
         tracingChannel: tracingChannel,
-    };
-    // Deprecated upstream; live for CJS (this object IS the module exports), a snapshot for the
-    // statically-declared ESM named export (header).
-    Object.defineProperty(exportsObject, 'hasSubscribers', {
-        enumerable: true,
-        get: function () {
-            for (const ch of channels.values()) {
-                if (ch.hasSubscribers) {
-                    return true;
-                }
-            }
-            return false;
+        // Node's `hasSubscribers(name)`: whether the named channel exists and has a subscriber. The
+        // deprecated no-argument getter form was wrong — this is a function of the channel name.
+        hasSubscribers: function hasSubscribers(name) {
+            const ch = channels.get(name);
+            return !!(ch && ch.hasSubscribers);
         },
-    });
+    };
     return exportsObject;
 })()

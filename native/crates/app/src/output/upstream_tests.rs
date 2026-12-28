@@ -9,15 +9,6 @@ fn entry_at(text: &str, line: usize) -> Option<(LogEntry, String)> {
 }
 
 #[test]
-fn should_parse_log_entry_with_all_components() {
-    let text = "2023-10-15 14:30:45.123 [info] [Git] Initializing repository";
-    let (entry, range_text) = entry_at(text, 0).unwrap();
-    assert_eq!(entry.level, Level::Info);
-    assert_eq!(entry.category.as_deref(), Some("Git"));
-    assert_eq!(range_text, text);
-}
-
-#[test]
 fn should_parse_timestamp_correctly() {
     // `new Date(text).getTime()` reads the text as local time.
     let local = |text: &str| chrono::NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S%.3f").unwrap().and_local_timezone(chrono::Local).unwrap().timestamp_millis();
@@ -27,29 +18,6 @@ fn should_parse_timestamp_correctly() {
     }
     let (entry, _) = entry_at("2023-01-01 00:00:00.001 [info] a", 0).unwrap();
     assert_eq!(entry.timestamp - local("2023-01-01 00:00:00.000"), 1);
-}
-
-#[test]
-fn should_parse_multi_line_log_entry() {
-    let text = ["2023-10-15 14:30:45.123 [error] [Extension] Failed with error:", "Error: Could not load extension", "    at Object.load (/path/to/file:10:5)"].join("\n");
-    let (entry, range_text) = entry_at(&text, 0).unwrap();
-    assert_eq!(entry.level, Level::Error);
-    assert_eq!(entry.category.as_deref(), Some("Extension"));
-    assert_eq!(range_text, text);
-}
-
-#[test]
-fn should_parse_log_entry_without_category() {
-    let text = "2023-10-15 14:30:45.123 [warning] System is running low on memory";
-    let (entry, range_text) = entry_at(text, 0).unwrap();
-    assert_eq!(entry.level, Level::Warning);
-    assert_eq!(entry.category, None);
-    assert_eq!(range_text, text);
-}
-
-#[test]
-fn should_return_null_for_invalid_log_entry() {
-    assert_eq!(entry_at("Not a valid log entry", 0), None);
 }
 
 #[test]

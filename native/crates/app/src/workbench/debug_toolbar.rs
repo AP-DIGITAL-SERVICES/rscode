@@ -378,7 +378,7 @@ impl Workbench {
             id: DEBUG_STATUS_ID.into(),
             name: crate::nls::localize_key(Some("vs/workbench/contrib/debug/browser/debugStatus#status.debug"), "Debug").into_owned(),
             text: format!("$(debug-alt-small) {text}"),
-            tooltip: Some(crate::nls::localize_key(Some("vs/workbench/contrib/debug/browser/debugStatus#selectAndStartDebug"), "Select and Start Debug Configuration").into_owned()),
+            tooltip: Some(Value::String(crate::nls::localize_key(Some("vs/workbench/contrib/debug/browser/debugStatus#selectAndStartDebug"), "Select and Start Debug Configuration").into_owned())),
             command: Some(serde_json::json!("workbench.action.debug.selectandstart")),
             color: None,
             background_color: None,

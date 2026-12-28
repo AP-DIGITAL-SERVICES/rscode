@@ -177,7 +177,9 @@ fn refusal_routes_per_design_9_2() {
 
 #[test]
 fn activate_receives_the_host_vtable_and_deactivate_runs_on_drop() {
-    let Some(path) = build_fixture(&matching_build_id(), "fixture_ok") else {
+    // A dylib of its own (`fixture_count`): the counters are process-global in the fixture, so a
+    // shared `fixture_ok` would count the loads of the parallel tests and break `== 1`.
+    let Some(path) = build_fixture(&matching_build_id(), "fixture_count") else {
         eprintln!("skipping: no C compiler or unsupported platform for the native fixture");
         return;
     };

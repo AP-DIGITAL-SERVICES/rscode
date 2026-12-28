@@ -190,7 +190,8 @@ impl Workbench {
         let document = editor.document();
         let mut injections = Vec::new();
         for (index, decoration) in editor.text_decorations.iter().enumerate() {
-            for (side, position) in [(0, decoration.start), (1, decoration.end)] {
+            for side in [0, 1] {
+                let position = decoration.content_position(side, &document.lines);
                 let Some(mut content) = self.decoration_content_style(decoration, side) else { continue };
                 // The view line's `nowrap` drops collapsible spaces at its start and end; an `inline-block` content is
                 // its own line box, trimmed at both.
@@ -220,6 +221,8 @@ impl Workbench {
         let char_width = font_size * EDITOR_CHAR_EM;
         let layout = content.layout(font_size, char_width);
         let [top, right, bottom, left_padding] = layout.padding;
+        // The box is as wide as its text draws (`ContentStyle::text_columns`), so clipping to it keeps the whole
+        // text: an extension's `overflow: hidden` holds only what its own `width` cuts off.
         let mut element = div()
             .absolute()
             .top_0()

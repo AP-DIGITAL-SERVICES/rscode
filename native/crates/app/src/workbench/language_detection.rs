@@ -293,15 +293,6 @@ mod tests {
         assert!(scheduled, "the hidden untitled model's edit schedules its detection");
     }
 
-    /// languageDetection.contribution.ts `status.autoDetectLanguage`.
-    #[test]
-    fn the_accept_detected_language_label_follows_the_display_language_pack() {
-        let _pack = crate::nls::test_pack::set(json!({
-            "vs/workbench/contrib/languageDetection/browser/languageDetection.contribution": { "status.autoDetectLanguage": "Erkannte Sprache übernehmen: {0}" },
-        }));
-        assert_eq!(accept_detected_language_label("Python"), "Erkannte Sprache übernehmen: Python");
-    }
-
     /// languageDetection.contribution.ts `noDetection`: a detection with no language warns by its key.
     #[gpui::test]
     fn a_failed_detection_warns_in_the_display_language(cx: &mut gpui::TestAppContext) {

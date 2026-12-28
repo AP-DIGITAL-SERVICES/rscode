@@ -7,7 +7,7 @@
 
 ## Example for SCM Input
 
-Recheck the unit before assigning work. In upstream `src/vs/workbench/contrib/scm/browser/scmInput.ts`, compare `SCMInputWidgetEditorOptions._getEditorLanguageConfiguration` and `SCMInputWidget.getContentHeight` with `app/src/workbench/input_box_view.rs::input_text` and `app/src/workbench/scm_view.rs::scm_input_content_height`. Give the shared layout and scrolling code to one developer in one assignment. One independent tester checks both behaviors on the final patch.
+Recheck the unit before assigning work. In upstream `src/vs/workbench/contrib/scm/browser/scmInput.ts`, compare `SCMInputWidgetEditorOptions._getEditorLanguageConfiguration` and `SCMInputWidget.getContentHeight` with `app/src/workbench/input_box_view.rs::input_text` and `app/src/workbench/scm_view.rs::input_content_height`. Give the shared layout and scrolling code to one developer in one assignment. One independent tester checks both behaviors on the final patch.
 
 | Assignment | Dependency | Evidence to collect |
 |---|---|---|

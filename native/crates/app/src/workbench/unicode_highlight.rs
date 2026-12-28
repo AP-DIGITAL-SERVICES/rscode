@@ -25,8 +25,16 @@ const BANNER_HEIGHT: f32 = 26.;
 
 #[derive(Default)]
 pub(super) struct UnicodeHighlight {
-    /// The highlights of a model version under some options.
-    cached: RefCell<std::collections::HashMap<u32, (u32, UnicodeHighlighterOptions, Rc<UnicodeHighlights>)>>,
+    /// The highlights of each code editor.
+    cached: RefCell<std::collections::HashMap<u32, Found>>,
+}
+
+/// Highlights found at model version `found` under `options`, moved with the edits up to version `shown`.
+struct Found {
+    found: u32,
+    shown: u32,
+    options: UnicodeHighlighterOptions,
+    highlights: Rc<UnicodeHighlights>,
 }
 
 impl Workbench {
@@ -61,22 +69,33 @@ impl Workbench {
     }
 
     /// `DocumentUnicodeHighlighter`: the highlights over the whole model, with the options they were found with. Found
-    /// again for each model version, on the UI thread rather than in the worker: port/notes.md "Scheduling differences".
+    /// again 250 ms after the editor's last edit (`_updateSoon`, model_events.rs `FindSoon`), the ones found before
+    /// moving with the edits meanwhile; found at once for a model version the editor did not edit (another model, an
+    /// edit elsewhere) or other options. On the UI thread rather than in the worker: port/notes.md "Scheduling
+    /// differences".
     pub(super) fn unicode_highlights(&self, editor: &OpenEditor) -> Option<(UnicodeHighlighterOptions, Rc<UnicodeHighlights>)> {
         let options = self.unicode_highlighter_options(editor)?;
-        let version = editor.text_model().version_id;
+        let model = editor.text_model();
+        let version = model.version_id;
+        let waiting = self.find_soon.model_id == Some(editor.model_id);
         let mut cached = self.unicode_highlight.cached.borrow_mut();
-        if let Some((cached_version, cached_options, highlights)) = cached.get(&editor.model_id)
-            && *cached_version == version
-            && *cached_options == options
+        if let Some(entry) = cached.get_mut(&editor.model_id)
+            && entry.options == options
         {
-            return Some((options, highlights.clone()));
+            if entry.shown == version && (entry.found == version || waiting) {
+                return Some((options, entry.highlights.clone()));
+            }
+            if waiting && let Some(moved) = entry.highlights.moved(&model, entry.shown) {
+                entry.shown = version;
+                entry.highlights = Rc::new(moved);
+                return Some((options, entry.highlights.clone()));
+            }
         }
-        let highlights = Rc::new(compute_unicode_highlights(&editor.document().lines, 0, &options));
+        let highlights = Rc::new(compute_unicode_highlights(&model.document.lines, 0, &options));
         if cached.len() >= 256 {
             cached.clear();
         }
-        cached.insert(editor.model_id, (version, options.clone(), highlights.clone()));
+        cached.insert(editor.model_id, Found { found: version, shown: version, options: options.clone(), highlights: highlights.clone() });
         Some((options, highlights))
     }
 

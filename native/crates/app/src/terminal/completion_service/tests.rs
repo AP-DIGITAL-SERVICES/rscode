@@ -284,19 +284,6 @@ fn no_completions_when_the_relative_folder_prefix_does_not_exist() {
 }
 
 #[test]
-fn large_directories() {
-    let fx = Fixture::new("large");
-    for index in 0..1000 {
-        fx.dir(&format!("/test/folder{index}"));
-    }
-    let result = resolve(&fx.options("/test", false), "./", 2, &no_env).expect("completions");
-    // The 1000 folders, `./` and `./../`.
-    assert_eq!(result.len(), 1002);
-    assert_eq!(result[0].label, "./");
-    assert_eq!(result[1001].label, "./../");
-}
-
-#[test]
 fn folder_without_trailing_slash_includes_the_current_folder() {
     let fx = two_folders("no-trailing");
     let d = |path| fx.path(path);

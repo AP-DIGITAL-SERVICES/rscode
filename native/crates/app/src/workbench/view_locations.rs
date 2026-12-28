@@ -422,7 +422,7 @@ impl Workbench {
         }
     }
 
-    fn side_bar_visible_container(&self) -> Option<&'static str> {
+    pub(super) fn side_bar_visible_container(&self) -> Option<&'static str> {
         self.side_bar_container().filter(|_| self.is_part_visible(Part::SideBar))
     }
 
@@ -438,7 +438,7 @@ impl Workbench {
         true
     }
 
-    fn open_view_container_of(&mut self, container: &'static str, view: &str, cx: &mut Context<Self>) {
+    pub(super) fn open_view_container_of(&mut self, container: &'static str, view: &str, cx: &mut Context<Self>) {
         match self.container_location(container) {
             Part::SideBar => {
                 self.side_bar_view = side_bar_view_of(container);

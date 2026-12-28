@@ -425,12 +425,11 @@ impl Workbench {
         self.more_actions_button("scm-title-more", SCM_CHANGES_VIEW, MenuId::ScmTitle, context, args, foreground, cx)
     }
 
-    /// A toolbar's "More Actions..." button of `view`: the menu's actions outside `navigation`, submenus inline
-    /// between separators.
+    /// A toolbar's "More Actions..." button of `view`: the menu's actions outside `navigation`, keeping submenus
+    /// nested.
     pub(super) fn more_actions_button(&self, id: &'static str, view: &'static str, menu: MenuId, context: crate::contextkey::KeyContext, args: Vec<Value>, foreground: Rgba, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let (click_context, click_args) = (context.clone(), args.clone());
-        self.icon("ellipsis", 22., 16., foreground)
-            .id(id)
+        self.toolbar_context_menu(menu, None, &context, self.icon("ellipsis", 22., 16., foreground).id(id), cx)
             .rounded(px(4.))
             .cursor_pointer()
             .hover(|icon| icon.bg(self.color("toolbar.hoverBackground")))
@@ -451,8 +450,9 @@ impl Workbench {
     }
 
     fn show_more_actions(&mut self, view: &str, menu: MenuId, context: &crate::contextkey::KeyContext, position: gpui::Point<gpui::Pixels>, args: Vec<Value>, window: &mut Window, cx: &mut Context<Self>) {
-        let actions = flatten_submenus(self.menu_actions_outside(menu, "navigation", context));
+        let actions = self.menu_actions_outside(menu, "navigation", context);
         let actions = self.view_secondary_actions(view, actions);
+        let actions = self.with_hidden_toolbar_actions(menu, context, actions);
         self.show_context_menu_actions(actions, context, Bounds::new(position, Default::default()), args, window, cx);
     }
 
@@ -696,35 +696,32 @@ fn history_item_arg(history_item: &HistoryItem) -> Value {
     })
 }
 
-/// Submenus as their actions between separators; a nested submenu (View & Sort's Repositories) stays one.
-fn flatten_submenus(actions: Vec<MenuAction>) -> Vec<MenuAction> {
-    let mut flat: Vec<MenuAction> = Vec::new();
-    for action in actions {
-        match action {
-            MenuAction::Submenu { actions, .. } => {
-                if flat.last().is_some_and(|last| *last != MenuAction::Separator) {
-                    flat.push(MenuAction::Separator);
-                }
-                flat.extend(actions);
-                flat.push(MenuAction::Separator);
-            }
-            MenuAction::Separator if flat.last().is_none_or(|last| *last == MenuAction::Separator) => {}
-            action => flat.push(action),
-        }
-    }
-    if flat.last() == Some(&MenuAction::Separator) {
-        flat.pop();
-    }
-    flat
-}
-
 /// The menu items of scmViewPane.ts, scm.contribution.ts and scmHistoryViewPane.ts: menu, command or submenu, title,
 /// group, order, `when`, precondition and `toggled`.
 type Row = (MenuId, &'static str, fn() -> String, &'static str, f64, Option<&'static str>, Option<&'static str>, Option<&'static str>);
 const SCM_MENUS: &[Row] = &[
     (MenuId::ScmTitle, "", || crate::nls::localize_key(Some("vs/workbench/contrib/scm/browser/scmViewPane#sortAction"), "View & Sort").into_owned(), "0_view&sort", 1., Some("view == 'workbench.scm' && scmRepositoryCount != 0"), None, None),
-    // Not listed: setListViewModeNavigation and setTreeViewModeNavigation, `isHiddenByDefault` and the port has no
-    // toolbar context menu that shows a hidden action.
+    // `isHiddenByDefault` (menu_hide.rs `HIDDEN_BY_DEFAULT`): in the "..." until the toolbar's context menu shows them.
+    (
+        MenuId::ScmTitle,
+        "workbench.scm.action.setListViewModeNavigation",
+        || crate::nls::localize_key(Some("vs/workbench/contrib/scm/browser/scmViewPane#setListViewMode"), "View as List").into_owned(),
+        "navigation",
+        -1000.,
+        Some("view == 'workbench.scm' && scmRepositoryCount != 0 && scmViewMode == 'tree'"),
+        None,
+        None,
+    ),
+    (
+        MenuId::ScmTitle,
+        "workbench.scm.action.setTreeViewModeNavigation",
+        || crate::nls::localize_key(Some("vs/workbench/contrib/scm/browser/scmViewPane#setTreeViewMode"), "View as Tree").into_owned(),
+        "navigation",
+        -1000.,
+        Some("view == 'workbench.scm' && scmRepositoryCount != 0 && scmViewMode == 'list'"),
+        None,
+        None,
+    ),
     (
         MenuId::ScmTitle,
         "workbench.scm.action.collapseAllRepositories",
@@ -992,7 +989,9 @@ const SCM_MENUS: &[Row] = &[
 ];
 
 /// The codicons of the actions above (`icon` of their `Action2`).
-const SCM_ICONS: [(&str, &str); 6] = [
+const SCM_ICONS: [(&str, &str); 8] = [
+    ("workbench.scm.action.setListViewModeNavigation", "list-tree"),
+    ("workbench.scm.action.setTreeViewModeNavigation", "list-flat"),
     ("workbench.scm.action.collapseAllRepositories", "collapse-all"),
     ("workbench.scm.action.expandAllRepositories", "expand-all"),
     ("workbench.scm.action.graph.revealCurrentHistoryItem", "target"),

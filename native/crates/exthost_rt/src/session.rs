@@ -18,7 +18,7 @@ use crate::console::{ConsoleForwarder, ErrorAttribution};
 use crate::documents::Mirror;
 use crate::guest::{GuestRuntime, NullGuest, TestsRun};
 use crate::io::{Inbound, Io};
-use crate::protocol::rpc::{Arg, Message, Reply};
+use crate::protocol::rpc::{Arg, Message, Reply, VSBUFFER_KEY};
 use crate::registry::{Identifier, Registry};
 use crate::supervision::{self, ParentWatch};
 
@@ -27,6 +27,11 @@ use crate::supervision::{self, ParentWatch};
 pub const MESSAGE_INITIALIZED: u8 = 1;
 pub const MESSAGE_READY: u8 = 2;
 pub const MESSAGE_TERMINATE: u8 = 3;
+
+/// The `payload` the reply settle passes for a `Reply::Empty`: upstream resolves `ReplyOKEmpty` with
+/// `undefined`, and the facade's `__rscodeRpcSettle` turns this non-JSON sentinel back into `undefined`.
+/// A real reply value is always serialized JSON, so the bare text never collides with one.
+pub const UNDEFINED_REPLY: &str = "$undefined";
 
 /// Design §4.2 fixes exit 81 for a version mismatch (upstream's `ExtensionHostExitCode.VersionMismatch` is 55;
 /// the spec's code wins so the parent's host-exit path can tell the Rust gate apart from the Bun host).
@@ -146,12 +151,21 @@ fn proxy_name(rpc_id: u8) -> Option<&'static str> {
     crate::protocol::proxy_ids::PROXY_NAMES.get(index).copied()
 }
 
-/// The JSON value of an argument, or `None` for a buffer or undefined one.
+/// The JSON value of an argument as the guest reads it: the inverse of `Arg::from_value`, so a `VSBuffer`
+/// crosses as `{"$vsbuffer": <base64>}` — the shape the facade's `$writeFile` handler decodes. Dropping a
+/// buffer would shift every later argument into the wrong slot.
 fn arg_json(arg: Arg) -> Option<Value> {
     match arg {
         Arg::Json(value) => Some(value),
-        _ => None,
+        Arg::Buffer(bytes) => Some(vsbuffer(bytes)),
+        Arg::Undefined => Some(Value::Null),
+        Arg::JsonWithBuffers { .. } => None,
     }
+}
+
+fn vsbuffer(bytes: Vec<u8>) -> Value {
+    use base64::Engine;
+    json!({ VSBUFFER_KEY: base64::engine::general_purpose::STANDARD.encode(bytes) })
 }
 
 /// The handshake and the dispatch that survives it: one `Session` owns the `Client` on the JS thread of
@@ -302,7 +316,7 @@ impl Session {
             self.init = Some(init);
             self.phase = Phase::PreStart;
             // Task 42: the facade's session/env/workspace stores consume the init payload; feed it
-            // before any pre-start call so a module-scope `vscode.env.language` read (cfly.cfactory
+            // before any pre-start call so a module-scope `vscode.env.language` read (port.anchor
             // picks its locale table this way) sees it. The guest JS derives `env` from it
             // (vscode_runtime.js `session:$init` handler).
             let raw = self.init.as_ref().unwrap().raw().clone();
@@ -338,13 +352,17 @@ impl Session {
     }
 
     fn handle_reply(&mut self, req: u32) {
+        // Consume the result before the ownership guard: a reply for a request no guest caller owns
+        // (a forwarded console entry or an activation report the host answered) still has to be taken,
+        // or its entry lingers in the result map until the session ends.
+        let result = self.client.take_result(req);
         let Some(local_id) = self.guest_calls.remove(&req) else {
             return;
         };
         if std::env::var_os("EXTHOST_TRACE").is_some() {
             eprintln!("guest< reply req={req} local={local_id}");
         }
-        let Some(result) = self.client.take_result(req) else {
+        let Some(result) = result else {
             return;
         };
         let (ok, payload) = match result {
@@ -357,7 +375,11 @@ impl Session {
                 serde_json::to_string(&json!({ "$kind": "buffer", "data": bytes }))
                     .unwrap_or_else(|_| "null".to_string()),
             ),
-            Ok(Reply::Empty) => (true, "null".to_string()),
+            // A `Reply::Empty` is upstream's `ReplyOKEmpty` (rpcProtocol.ts:318), which the host resolves
+            // with `undefined` — not `null`. The app encodes a void answer as `Reply::Empty`, and a literal
+            // `null` reply travels as `Reply::Json(null)` (a distinct arm above), so the sentinel is
+            // unambiguous: no serialized JSON value is ever the bare text `$undefined`.
+            Ok(Reply::Empty) => (true, UNDEFINED_REPLY.to_string()),
             Ok(Reply::JsonWithBuffers { json, .. }) => (
                 true,
                 serde_json::to_string(&json).unwrap_or_else(|_| "null".to_string()),
@@ -411,7 +433,7 @@ impl Session {
     fn drain_guest(&mut self) {
         for call in self.guest.take_guest_calls() {
             let args: Vec<Arg> = match serde_json::from_str::<Vec<Value>>(&call.args) {
-                Ok(values) => values.into_iter().map(Arg::Json).collect(),
+                Ok(values) => values.into_iter().map(Arg::from_value).collect(),
                 Err(_) => vec![Arg::Json(Value::Null)],
             };
             let req = self
@@ -431,10 +453,13 @@ impl Session {
                 continue;
             };
             let outcome = serde_json::from_str(&payload).unwrap_or(Value::Null);
+            // Route through `answer`/`answer_err` so the request's cancellation state is settled here
+            // too; replying directly would leave a completed cancellable request registered, and a late
+            // Cancel would then interrupt work that already finished.
             if ok {
-                self.client.reply(req, Reply::Json(outcome));
+                self.answer(req, Self::reply_from_value(outcome));
             } else {
-                self.client.reply_err(req, Some(outcome));
+                self.answer_err(req, Some(outcome));
             }
         }
     }
@@ -645,7 +670,8 @@ impl Session {
                 });
                 if let Some(delta) = &delta {
                     if let Some(registry) = self.registry.as_mut() {
-                        registry.apply_delta(delta);
+                        // The start delta's `myToAdd`/`myToRemove` are empty; `mine` was seeded from init.
+                        let _ = registry.apply_delta(delta);
                     }
                 }
                 self.start_delta = delta;
@@ -654,7 +680,7 @@ impl Session {
                 // port's autoStart is always false, so the held-star dance upstream does around `autoStart`
                 // never applies here (design §4.2). The startup-finished sweep runs right after, as upstream's
                 // `_handleEagerExtensions` races the eager leg against a 10 s timeout and then always calls
-                // `_activateAllStartupFinished` — the host owns `onStartupFinished`, so `cfly.cfactory` and
+                // `_activateAllStartupFinished` — the host owns `onStartupFinished`, so `port.anchor` and
                 // every other `onStartupFinished` extension activates only through it.
                 let reports = {
                     let Session {
@@ -762,8 +788,17 @@ impl Session {
             // versionId, so the guest registry never diverges from the main side (C4).
             "$deltaExtensions" => {
                  if let Some(delta) = args.into_iter().find_map(arg_json) {
-                     if let Some(registry) = self.registry.as_mut() {
-                         registry.apply_delta(&delta);
+                     // `apply_delta` drops a stale/repeated `versionId`; `mine` follows the same rule,
+                     // so a newly installed extension becomes ownable and an uninstalled one stops being
+                     // offered (otherwise the next `$activate` fails the ownership guard).
+                     let applied = self.registry.as_mut().is_some_and(|registry| registry.apply_delta(&delta));
+                     if applied {
+                         for id in delta["myToRemove"].as_array().into_iter().flatten().filter_map(Identifier::parse) {
+                             self.mine.remove(&id.lower);
+                         }
+                         for id in delta["myToAdd"].as_array().into_iter().flatten().filter_map(Identifier::parse) {
+                             self.mine.insert(id.lower);
+                         }
                      }
                  }
                  self.answer(req, Reply::Empty);
@@ -840,7 +875,7 @@ impl Session {
                             let value = obj.remove("value").unwrap_or(Value::Null);
                             if settled {
                                 if ok {
-                                    self.answer(req, Reply::Json(value));
+                                    self.answer(req, Self::reply_from_value(value));
                                 } else {
                                     self.answer_err(req, Some(value));
                                 }
@@ -872,6 +907,19 @@ impl Session {
             return;
         }
         self.client.reply(req, value);
+    }
+
+    /// A guest handler's JSON value as its wire reply, mirroring `extHost`'s own reply shaping
+    /// (`exthost/src/session.rs` `reply`): a `{$vsbuffer}` value is upstream's `ReplyOKVSBuffer` — the
+    /// shape `extHostFileSystem.$readFile` returns — a `$withBuffers` object is `ReplyOKJSONWithBuffers`,
+    /// and the `$$ref$$: -1` sentinel (undefined) is `ReplyOKEmpty`.
+    fn reply_from_value(value: Value) -> Reply {
+        match Arg::from_value(value) {
+            Arg::Buffer(bytes) => Reply::Buffer(bytes),
+            Arg::JsonWithBuffers { json, buffers } => Reply::JsonWithBuffers { json, buffers },
+            Arg::Json(value) => Reply::Json(value),
+            Arg::Undefined => Reply::Empty,
+        }
     }
 
     /// `answer` for the error leg: a cancelled request still settles with the cancellation shape.
@@ -1030,7 +1078,7 @@ mod tests {
             user_data: &dir,
             workspace: None,
         };
-        init_data(&paths, &[], version)
+        serde_json::to_value(init_data(&paths, &[], version)).unwrap()
     }
 
     /// FR-002 against a real parent `Session` (the probe's setup over `ExtensionHost::silent`): the parent
@@ -1823,7 +1871,7 @@ mod tests {
                 user_data: &dir,
                 workspace: None,
             };
-            let mut init = init_data(&paths, std::slice::from_ref(&extension), HOST_VERSION);
+            let mut init = serde_json::to_value(init_data(&paths, std::slice::from_ref(&extension), HOST_VERSION)).unwrap();
             // The `--extensionTestsPath=<dir>` halves `extension_development` stamps into the app's
             // own init data; the test names the runner module directly.
             init["environment"]["extensionTestsLocationURI"] =

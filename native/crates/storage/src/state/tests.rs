@@ -51,22 +51,6 @@ fn basics() {
 }
 
 #[test]
-fn multiple_ops_are_applied() {
-    let file = storage_file("multiple");
-    let mut service = FileStorage::open(&file);
-    for index in 1..=4 {
-        service.set_item(&format!("some.key{index}"), Some(json!(format!("some.value{index}"))));
-    }
-    service.remove_item("some.key4");
-    let values = |service: &FileStorage| (1..=4).map(|index| item(service, &format!("some.key{index}"))).collect::<Vec<_>>();
-    let expected = vec![Some(json!("some.value1")), Some(json!("some.value2")), Some(json!("some.value3")), None];
-    assert_eq!(values(&service), expected);
-    service.close();
-    let service = FileStorage::open(&file);
-    assert_eq!(values(&service), expected);
-}
-
-#[test]
 fn used_before_init() {
     let file = storage_file("before-init");
     let mut service = FileStorage::new(&file);

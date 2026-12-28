@@ -172,15 +172,6 @@ fn a_subject_draws_its_icons(cx: &mut gpui::TestAppContext) {
     assert!(cx.debug_bounds("codicon-github").is_some());
 }
 
-/// scmHistory.ts `toHistoryItemHoverContent`: without a tooltip the message as text, with one the tooltip as it comes.
-#[test]
-fn a_history_item_hover_is_its_tooltip_else_its_message() {
-    let commit = HistoryItem { message: "Fix the cursor\n\nIt jumped.".into(), ..item("a", &[]) };
-    assert_eq!(history_item_hover(&commit), HoverContent::Text("Fix the cursor\n\nIt jumped.".into()));
-    let tooltip = json!([{ "value": "$(account) **Ana**" }, { "value": "[abc1234](command:git.viewCommit)", "isTrusted": { "enabledCommands": ["git.viewCommit"] } }]);
-    assert_eq!(history_item_hover(&HistoryItem { tooltip: Some(tooltip.clone()), ..commit }), HoverContent::Markdown(tooltip));
-}
-
 /// scmHistoryViewPane.test.ts "sorts history item changes by path in list mode" (#349929).
 #[test]
 fn sorts_history_item_changes_by_path_in_list_mode() {
@@ -215,4 +206,125 @@ fn scm_graph_localizes_filter_hover_and_change_title_without_translating_refs_or
     assert_eq!(history_item_hover(&commit), HoverContent::Markdown(tooltip));
     let path = json!({ "path": "/repo/All" });
     assert_eq!(change_title(&item(SCM_INCOMING_HISTORY_ITEM_ID, &["abc"]), &path, &path), "All (abc) ↔ All (Zmiany przychodzące)");
+}
+
+/// scmHistory.ts `toHistoryItemHoverContent` with `includeReferences` (scmHistoryViewPane.ts): before the last section,
+/// the commands, a label per reference, in the reference's color on `historyItemHoverLabelForeground`, else on the
+/// default label colors, with its icon and name; a lone tooltip or a commit without references stays as it comes.
+#[test]
+fn a_history_item_hover_shows_the_references_before_the_commands() {
+    let reference = |name: &str, icon: &str, color: Option<ColorId>| HistoryItemRef { id: format!("refs/{name}"), name: name.into(), color, icon: Some(json!({ "id": icon })), ..HistoryItemRef::default() };
+    let tooltip = json!([{ "value": "$(account) **Ana**" }, { "value": "[abc1234](command:git.viewCommit)", "isTrusted": { "enabledCommands": ["git.viewCommit"] } }]);
+    let references = vec![reference("main", "target", Some(HISTORY_ITEM_REF_COLOR)), reference("origin/main", "cloud", Some(HISTORY_ITEM_REMOTE_REF_COLOR)), reference("v0.21.0", "tag", None)];
+    let commit = HistoryItem { tooltip: Some(tooltip.clone()), references, ..item("a", &[]) };
+    let HoverContent::Markdown(Value::Array(sections)) = history_item_hover(&commit) else { panic!("not markdown sections") };
+    let label = |name: &str, icon: &str, foreground: &str, background: &str| {
+        format!("<span title=\"{name}\" style=\"color:var(--vscode-scmGraph-{foreground});background-color:var(--vscode-scmGraph-{background});border-radius:10px;\">&nbsp;$({icon})&nbsp;{name}&nbsp;&nbsp;</span>")
+    };
+    let value = [
+        label("main", "target", "historyItemHoverLabelForeground", "historyItemRefColor"),
+        label("origin/main", "cloud", "historyItemHoverLabelForeground", "historyItemRemoteRefColor"),
+        label("v0.21.0", "tag", "historyItemHoverDefaultLabelForeground", "historyItemHoverDefaultLabelBackground"),
+    ]
+    .concat()
+        + "\n\n---\n\n";
+    assert_eq!(sections, [tooltip[0].clone(), json!({ "value": value, "supportHtml": true, "supportThemeIcons": true, "class": "history-item-hover-references" }), tooltip[1].clone()]);
+
+    // The name is encoded in the title (`$` too) and escaped as text (`MarkdownString.appendText`).
+    let odd = HistoryItem { references: vec![reference("a\"<b>_$(x)", "git-branch", None)], ..commit.clone() };
+    let HoverContent::Markdown(sections) = history_item_hover(&odd) else { panic!("not markdown") };
+    let value = sections[1]["value"].as_str().unwrap();
+    assert!(value.starts_with("<span title=\"a&quot;&lt;b&gt;_&#36;(x)\" "), "{value}");
+    assert!(value.contains("&nbsp;$(git-branch)&nbsp;a\"<b\\>\\_$\\(x\\)&nbsp;&nbsp;</span>"), "{value}");
+
+    assert_eq!(history_item_hover(&HistoryItem { references: Vec::new(), ..commit.clone() }), HoverContent::Markdown(tooltip));
+    let single = json!({ "value": "Fix the cursor" });
+    assert_eq!(history_item_hover(&HistoryItem { tooltip: Some(single.clone()), ..commit }), HoverContent::Markdown(single));
+}
+
+/// scmHistoryViewPane.ts `HistoryItemLoadMoreRenderer` with `scm.graph.pageOnScroll` on (default) vs off:
+/// scrolling the load-more row into view automatically requests the next page without clicking, stops once an empty
+/// page arrives, and stays manual when `scm.graph.pageOnScroll` is false.
+#[gpui::test]
+fn scm_graph_auto_loads_more_commits_on_scroll_and_respects_page_on_scroll_setting(cx: &mut gpui::TestAppContext) {
+    use std::path::Path;
+
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("code-gpui-scm-graph-scroll-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root, None, crate::languages::Languages::new(&[]), settings, crate::host_sync::HostSync::new(sender), cx));
+
+    let page_commits = |start: usize, count: usize| -> Value {
+        Value::Array(
+            (start..start + count)
+                .map(|i| json!({ "id": format!("c{i}"), "parentIds": [format!("c{}", i + 1)], "subject": format!("Commit {i}"), "message": format!("Commit {i}") }))
+                .collect(),
+        )
+    };
+    let draw = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|window, cx| drop(window.draw(cx)));
+        cx.run_until_parked();
+    };
+    let take_history_calls = || -> Vec<crate::host_sync::HostMessage> {
+        receiver.try_iter().filter(|message| message.method == "$provideHistoryItems").collect()
+    };
+
+    workbench.update_in(cx, |workbench, window, cx| {
+        let input = json!({ "scheme": "vscode-scm", "path": "git/scm0/input" });
+        drop(workbench.handle_scm_request("$registerSourceControl", &[json!(0), Value::Null, json!("git"), json!("Git"), json!({ "scheme": "file", "path": "/w/repo" }), Value::Null, input], window, cx));
+        drop(workbench.handle_scm_request("$updateSourceControl", &[json!(0), json!({ "hasHistoryProvider": true })], window, cx));
+        drop(workbench.handle_scm_request("$onDidChangeHistoryProviderCurrentHistoryItemRefs", &[json!(0), json!({ "id": "refs/heads/main", "name": "main", "revision": "c0" }), Value::Null, Value::Null], window, cx));
+        drop(workbench.execute_command("workbench.view.scm", Vec::new(), window, cx));
+    });
+    draw(cx);
+
+    // Answer the initial page with 60 commits so the load-more row sits below the viewport.
+    let mut initial = take_history_calls();
+    assert_eq!(initial.len(), 1, "initial graph load requests page 1");
+    assert_eq!(initial[0].args[1]["skip"], json!(0));
+    initial.remove(0).reply.unwrap().send(Ok(page_commits(0, 60))).unwrap();
+    draw(cx);
+    assert!(take_history_calls().is_empty(), "offscreen load-more row does not auto-load before scrolling");
+
+    // Scroll to the bottom of the graph list: the load-more row enters view and automatically requests page 2.
+    workbench.update(cx, |workbench, cx| {
+        workbench.set_list_scroll(crate::workbench::list_scroll::ListId::Scrollable("scm-graph-list"), gpui::point(0., 1e6), cx);
+    });
+    draw(cx);
+    let mut second = take_history_calls();
+    assert_eq!(second.len(), 1, "scrolling to the bottom automatically loads the next page");
+    assert_eq!(second[0].args[1]["skip"], json!(60));
+
+    // Answer with an empty page: graph marks itself exhausted and stops requesting.
+    second.remove(0).reply.unwrap().send(Ok(json!([]))).unwrap();
+    draw(cx);
+    assert!(take_history_calls().is_empty(), "an empty page stops auto-loading");
+    assert!(cx.debug_bounds("scm-graph-load-more").is_none(), "exhausted graph hides load-more row");
+
+    // With `scm.graph.pageOnScroll: false`, scrolling to the bottom does not auto-load; clicking does.
+    workbench.update_in(cx, |workbench, _window, cx| {
+        workbench.settings.lock().unwrap().update_value_derived("scm.graph.pageOnScroll", Some(&json!(false))).unwrap();
+        workbench.refresh_scm_graph(cx);
+    });
+    draw(cx);
+    let mut manual_first = take_history_calls();
+    assert_eq!(manual_first.len(), 1);
+    manual_first.remove(0).reply.unwrap().send(Ok(page_commits(0, 60))).unwrap();
+    draw(cx);
+    workbench.update(cx, |workbench, cx| {
+        workbench.set_list_scroll(crate::workbench::list_scroll::ListId::Scrollable("scm-graph-list"), gpui::point(0., 1e6), cx);
+    });
+    draw(cx);
+    assert!(take_history_calls().is_empty(), "pageOnScroll=false does not auto-load on scroll");
+    let button = cx.debug_bounds("scm-graph-load-more").expect("manual Load More... row is visible");
+    cx.simulate_click(button.center(), gpui::Modifiers::none());
+    draw(cx);
+    let manual_second = take_history_calls();
+    assert_eq!(manual_second.len(), 1, "clicking Load More... loads the next page when pageOnScroll is false");
+    let _ = std::fs::remove_dir_all(dir);
 }

@@ -450,6 +450,23 @@ fn a_row_hover_draws_the_quick_input_without_notifying_the_workbench(cx: &mut Te
 }
 
 #[test]
+fn icon_spec_at_parses_spin_modifier() {
+    let parse = |text: &str| {
+        let chars: Vec<char> = text.chars().collect();
+        super::icon_spec_at(&chars)
+    };
+    assert_eq!(parse("$(sync~spin)"), Some(("sync".into(), true, 12)));
+    assert_eq!(parse("$(loading~spin) text"), Some(("loading".into(), true, 15)));
+    assert_eq!(parse("$(sync)"), Some(("sync".into(), false, 7)));
+    assert_eq!(parse("$(sync~disabled)"), Some(("sync".into(), false, 16)));
+    assert_eq!(parse("$(sync~SPIN)"), Some(("sync".into(), false, 12)));
+    assert_eq!(parse("$(sync~)"), None);
+    assert_eq!(parse("$(sync~123)"), None);
+    let chars: Vec<char> = "$(sync~spin)".chars().collect();
+    assert_eq!(super::icon_at(&chars), Some(("sync".into(), 12)));
+}
+
+#[test]
 fn quick_pick_accessible_name_preserves_translated_and_user_supplied_text() {
     use crate::quick_input::{Entry, Item, Kind, QuickInput};
     let mut input = QuickInput::new(0, Kind::QuickPick);

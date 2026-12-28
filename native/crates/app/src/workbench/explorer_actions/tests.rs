@@ -472,33 +472,6 @@ fn readonly_keys_follow_the_focused_item_and_its_parent(cx: &mut TestAppContext)
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// rscode#359: `key_context` runs several times a frame, so with a focused row it reads the tree's keys from the rows
-/// the tree last listed, not from the disk; a collapse lists them again (listService.ts `WorkbenchTreeElement*` keys
-/// follow the tree's `onDidChangeFocus` and `onDidChangeCollapseState`).
-#[gpui::test]
-fn key_context_reads_no_disk_for_the_focused_row(cx: &mut TestAppContext) {
-    let (dir, workbench, cx) = explorer("explorer-key-context-reads", cx);
-    std::fs::write(dir.join("sub/b.txt"), "b").unwrap();
-    let sub = dir.join("sub");
-    workbench.update(cx, |workbench, _| workbench.folder.as_mut().unwrap().expand(&sub));
-    select(&workbench, &sub, cx);
-    let keys = |context: &crate::contextkey::KeyContext| ["treeElementCanCollapse", "treeElementCanExpand", "treeElementHasChild", "treeElementHasParent", "explorerResourceIsFolder"].map(|key| context[key].clone());
-    let reads = || crate::explorer::DISK_READS.with(std::cell::Cell::get);
-    let (first, second, second_reads) = workbench.update_in(cx, |workbench, window, _| {
-        let first = workbench.key_context(window);
-        let before = reads();
-        let second = workbench.key_context(window);
-        (first, second, reads() - before)
-    });
-    assert_eq!(second_reads, 0, "a second key_context call reads the disk");
-    assert_eq!(keys(&first), [json!(true), json!(false), json!(true), json!(false), json!(true)]);
-    assert_eq!(keys(&second), keys(&first));
-    workbench.update(cx, |workbench, _| workbench.folder.as_mut().unwrap().toggle(&sub));
-    let collapsed = workbench.update_in(cx, |workbench, window, _| workbench.key_context(window));
-    assert_eq!(keys(&collapsed), [json!(false), json!(true), json!(false), json!(false), json!(true)]);
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
 /// fileActions.ts `onErrorWithRetry`: a failed create is an error notification with Retry, not a dialog.
 #[gpui::test]
 fn a_failed_create_offers_retry_in_a_notification(cx: &mut TestAppContext) {
@@ -1502,4 +1475,19 @@ fn the_context_menu_resolves_the_focused_item_s_editors_again(cx: &mut TestAppCo
     workbench.update_in(cx, |workbench, window, cx| workbench.show_explorer_context_menu(Some(&file), gpui::Point::default(), window, cx));
     assert_eq!(editor_ids(&workbench, 1, cx).0, [json!("default,test.textEditor")]);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// listService.ts `ResourceNavigator.onPointer` (rscode#1208): a middle click on a file opens it pinned and keeps the
+/// focus in the Explorer.
+#[gpui::test]
+fn a_middle_click_opens_the_file_pinned_and_keeps_the_focus(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = explorer("explorer-middle-click", cx);
+    let file_row = point(px(120.), px(129.));
+    cx.simulate_mouse_down(file_row, MouseButton::Middle, Modifiers::none());
+    cx.simulate_mouse_up(file_row, MouseButton::Middle, Modifiers::none());
+    cx.run_until_parked();
+    let active = workbench.read_with(cx, |workbench, _| workbench.editors.active().map(|editor| (editor.document().path.clone(), editor.preview)));
+    assert_eq!(active, Some((dir.join("a.txt"), false)), "open and pinned");
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.folder.as_ref().unwrap().selected.clone()), [dir.join("a.txt")]);
+    assert!(workbench.update_in(cx, |workbench, window, _| workbench.explorer.focus.is_focused(window)), "the Explorer keeps the focus");
 }

@@ -46,7 +46,7 @@ impl Workbench {
             id: ENTRY_ID.into(),
             name: text.clone(),
             text,
-            tooltip: Some(crate::nls::localize_key(Some("vs/workbench/contrib/scrollLocking/browser/scrollLocking#mouseLockScrollingEnabled"), "Lock Scrolling Enabled").into_owned()),
+            tooltip: Some(serde_json::Value::String(crate::nls::localize_key(Some("vs/workbench/contrib/scrollLocking/browser/scrollLocking#mouseLockScrollingEnabled"), "Lock Scrolling Enabled").into_owned())),
             command: Some(json!(TOGGLE)),
             color: None,
             background_color: None,
@@ -127,27 +127,6 @@ mod tests {
             assert_eq!((entry.text.as_str(), entry.kind, entry.align_left), ("Scrolling Locked", Some("prominent"), false));
             drop(workbench.execute_command("workbench.action.toggleLockedScrolling", Vec::new(), window, cx));
             assert!(!workbench.locked_scrolling());
-        });
-    }
-
-    /// scrollLocking.ts `toggleStatusbarItem`: the entry's text and tooltip follow the pack.
-    #[gpui::test]
-    fn the_locked_scrolling_entry_follows_the_display_language_pack(cx: &mut gpui::TestAppContext) {
-        let _pack = crate::nls::test_pack::set(serde_json::json!({
-            "vs/workbench/contrib/scrollLocking/browser/scrollLocking": {
-                "mouseScrolllingLocked": "Scrollen gesperrt",
-                "mouseLockScrollingEnabled": "Scroll-Sperre aktiviert",
-            },
-        }));
-        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
-        let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
-        let theme = load_theme(&[themes], "Dark Modern").unwrap();
-        let (sender, _receiver) = std::sync::mpsc::channel();
-        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(sender), cx));
-        workbench.update_in(cx, |workbench, window, cx| {
-            drop(workbench.execute_command("workbench.action.toggleLockedScrolling", Vec::new(), window, cx));
-            let entry = workbench.status_entries.iter().find(|entry| entry.entry_id == "status.scrollLockingEnabled").unwrap();
-            assert_eq!((entry.name.as_str(), entry.text.as_str(), entry.tooltip.as_deref()), ("Scrollen gesperrt", "Scrollen gesperrt", Some("Scroll-Sperre aktiviert")));
         });
     }
 

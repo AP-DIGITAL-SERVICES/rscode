@@ -4,10 +4,13 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use config::configuration::Overrides;
 use config::indentation::creation_options;
 use exthost::main_thread::serialized_error;
 use exthost::main_thread_files::resource;
+use exthost::rpc::VSBUFFER_KEY;
 use exthost::settings_file_system;
 use files::encoding;
 use gpui::{Context, Window};
@@ -79,7 +82,7 @@ impl Workbench {
     }
 
     pub(crate) fn set_host_decorations(&mut self, key: &str, mut decorations: Vec<TextDecoration>, cx: &mut Context<Self>) -> HostResult {
-        let stickiness = self.editors.decoration_types.get(key).map(|decoration_type| decoration_type.stickiness).unwrap_or_default();
+        let (stickiness, is_whole_line) = self.editors.decoration_types.get(key).map(|decoration_type| (decoration_type.stickiness, decoration_type.style(false).is_whole_line)).unwrap_or_default();
         let editor = self.editors.active_mut().expect("with_host_editor made it active");
         // textModel.ts `_validateRangeRelaxedNoAllocations`: an extension's range is kept inside the model and ordered,
         // its UTF-16 columns as chars.
@@ -95,6 +98,7 @@ impl Workbench {
             let (start, end) = (clamp(decoration.start), clamp(decoration.end));
             (decoration.start, decoration.end) = (start.min(end), start.max(end));
             decoration.stickiness = stickiness;
+            decoration.is_whole_line = is_whole_line;
         }
         drop(document);
         editor.text_decorations.retain(|decoration| decoration.key != key);
@@ -286,6 +290,41 @@ impl Workbench {
                 json!({ "encoding": encoding, "addBOM": add_bom })
             }
         }
+    }
+
+    /// `workspace.decode` and `workspace.encode` (extHostWorkspace.ts): the host runs the decode and the encode
+    /// itself, the way `textFileService` does, because the guest's QuickJS engine knows only a handful of the
+    /// supported encodings. `content` is the buffer argument as `{"$vsbuffer": base64}`; a decode answers the text,
+    /// an encode answers the bytes in that same shape so the wire reply lands as a `Uint8Array`.
+    pub(crate) fn convert_text_encoding(&self, method: &str, uri: &Value, options: &Value, content: &Value) -> HostResult {
+        let parts = uri_parts(uri).ok();
+        let settings = self.settings.lock().unwrap();
+        let language = parts.as_ref().and_then(|(scheme, path)| match self.editors.model(scheme, path) {
+            Some(model) => Some(model.document().language_id.clone()),
+            None => crate::editor::language_of_path(scheme, path, &self.languages, &settings),
+        });
+        let resource = parts.as_ref().filter(|(scheme, _)| *scheme == "file").map(|(_, path)| path.as_path());
+        let overrides = Overrides { resource, override_identifier: language.as_deref() };
+        if method == "$decodeText" {
+            let bytes = buffer_bytes(content);
+            // `detectEncodingFromBuffer`: the BOM, else the UTF-16 zero byte pattern, else jschardet with
+            // `files.autoGuessEncoding`; a binary buffer is refused because `workspace.decode` is `acceptTextOnly`.
+            let detected = crate::encoding_guess::detect(&bytes, &settings, resource, false);
+            if encoding::detect(&bytes).seems_binary {
+                return Err(serialized_error("Stream is binary but only text is accepted for decoding"));
+            }
+            let preferred = encoding::read_encoding(&settings, &overrides, options["encoding"].as_str(), None);
+            // `overwriteEncoding`: the preferred encoding stands when nothing was detected or the detected one
+            // equals it; otherwise `$validateDetectedEncoding` reconciles the detected encoding with `files.encoding`.
+            let encoding = match &detected {
+                Some(detected) if detected != &preferred => encoding::read_encoding(&settings, &overrides, options["encoding"].as_str(), Some(detected.as_str())),
+                _ => preferred,
+            };
+            return Ok(Value::String(encoding::decode(&bytes, &encoding)));
+        }
+        let (encoding, add_bom) = encoding::write_encoding(&settings, &overrides, options["encoding"].as_str());
+        let bytes = encoding::encode(content.as_str().unwrap_or_default(), &encoding, add_bom);
+        Ok(json!({ VSBUFFER_KEY: STANDARD.encode(bytes) }))
     }
 
     /// mainThreadLanguages.ts `$changeLanguage`: a registered language for the model, opened when needed.
@@ -480,12 +519,18 @@ impl Workbench {
             return Err(serialized_error(&format!("Unable to resolve resource {scheme}:{}", path.display())));
         }
         self.marked_text = None;
+        // editorOptions.ts applyTextEditorOptions: `selectionSource ?? TextEditorSelectionSource.NAVIGATION`.
+        let source = options["selectionSource"].as_str().unwrap_or("code.navigation");
+        let (mut moved, mut scrolled, mut at_start) = (false, false, true);
         if !options["selection"].is_null() {
             let viewport = self.editors.viewport;
             let editor = self.editors.active_mut().expect("just shown");
             let (start, end) = selection_range(editor, &options["selection"]);
+            let before = (editor.selections.clone(), editor.scroll);
             editor.move_to(start, false);
             editor.move_to(end, true);
+            moved = editor.selections != before.0;
+            at_start = end == Position::new(0, 0);
             // editorOptions.ts applyTextEditorOptions: `TextEditorSelectionRevealType`, the center without one.
             let reveal = match options["selectionRevealType"].as_u64() {
                 Some(1) => VerticalReveal::CenterIfOutsideViewport,
@@ -494,11 +539,24 @@ impl Workbench {
                 _ => VerticalReveal::Center,
             };
             editor.reveal_range(start, end, reveal, viewport);
+            scrolled = editor.scroll != before.1;
         }
         if options["preserveFocus"] != json!(true) {
             window.focus(&self.editor_focus, cx);
         }
+        // historyService.ts hears the selection before the active editor changes, so a jump records its origin. The
+        // cursor of another file moves from its start (textFileEditor.ts `setInput`), also when it was there before.
+        if moved || !at_start && self.navigation_editor_changed() {
+            self.record_opened_selection(crate::navigation::Reason::of_source(source));
+        }
         self.editors_changed(cx);
+        if moved {
+            // The host and the editor's listeners hear the move once `editors_changed` told them the editor.
+            self.cursor_position_changed(Cursor { moved, source, reveal: Reveal::Nothing }, cx);
+        }
+        if scrolled {
+            self.editor_scrolled(cx);
+        }
         Ok(json!(snapshot_id(self.editors.active().expect("just shown"))))
     }
 
@@ -506,27 +564,48 @@ impl Workbench {
     /// `api_open_editor` of a resource no model holds yet and no file is: its text comes from the extension host's
     /// content or file system provider first (textFileEditorModel.ts reads through `fileService`).
     pub(super) fn api_open_editor_resolving(&mut self, args: Vec<Value>, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
-        let unresolved = match uri_parts(args.first().unwrap_or(&Value::Null)) {
-            Ok((scheme, path)) => !matches!(scheme, "file" | "untitled" | "command") && self.editors.model(scheme, &path).is_none(),
-            Err(_) => false,
-        };
-        if !unresolved {
+        if !self.needs_host_text(args.first().unwrap_or(&Value::Null)) {
             return Outcome::Ready(self.api_open_editor(&args, window, cx));
         }
-        let content = self.host.call("workbench", "resolveTextContent", vec![args[0].clone()]);
         let (sender, receiver) = futures::channel::oneshot::channel();
+        let resource = args[0].clone();
+        self.with_host_text(resource, window, cx, move |workbench, window, cx| drop(sender.send(workbench.api_open_editor(&args, window, cx))));
+        Outcome::Pending(receiver)
+    }
+
+    /// Whether `try_show_text_document` needs the resource's text from the extension host first: no model holds it,
+    /// and it is not a file, an untitled document or the layout settings, which the workbench reads itself.
+    pub(super) fn needs_host_text(&self, resource: &Value) -> bool {
+        match uri_parts(resource) {
+            Ok((scheme, path)) => !matches!(scheme, "file" | "untitled" | "command" | crate::notebook::CELL_SCHEME | config::service::layout::LAYOUT_SETTINGS_SCHEME) && !on_disk(scheme) && self.editors.model(scheme, &path).is_none(),
+            Err(_) => false,
+        }
+    }
+
+    /// `ITextModelService.createModelReference` before `then`: a resource that `needs_host_text` gets its model from
+    /// the scheme's content provider, else its file system provider, on the session thread (rscode#1150). A resource
+    /// the workbench resolves itself runs `then` now. A provider that fails leaves no model, so `then` shows the error
+    /// `try_show_text_document` gives for it.
+    pub(super) fn with_host_text(&mut self, resource: Value, window: &mut Window, cx: &mut Context<Self>, then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static) {
+        if !self.needs_host_text(&resource) {
+            return then(self, window, cx);
+        }
+        let content = self.host.call("workbench", "resolveTextContent", vec![resource.clone()]);
         cx.spawn_in(window, async move |workbench, cx| {
             let content = content.await.ok().and_then(Result::ok);
-            let result = workbench.update_in(cx, |workbench, window, cx| {
-                if let Some(content) = content {
-                    workbench.try_open_document(&args[0], &Value::Null, &content, false, cx)?;
-                }
-                workbench.api_open_editor(&args, window, cx)
-            });
-            drop(sender.send(result.unwrap_or_else(|_| Err(serialized_error("Canceled")))));
+            workbench
+                .update_in(cx, |workbench, window, cx| {
+                    // Another open may have made the model meanwhile.
+                    if let Some(content) = content.filter(|_| workbench.needs_host_text(&resource))
+                        && let Err(error) = workbench.try_open_document(&resource, &Value::Null, &content, false, cx)
+                    {
+                        eprintln!("[Text Model] cannot open {resource}: {error}");
+                    }
+                    then(workbench, window, cx);
+                })
+                .ok();
         })
         .detach();
-        Outcome::Pending(receiver)
     }
 
     pub(super) fn api_open_editor(&mut self, args: &[Value], window: &mut Window, cx: &mut Context<Self>) -> HostResult {
@@ -747,10 +826,18 @@ fn snippet_variable(name: &str, editor: &OpenEditor, languages: &Languages, star
     }
 }
 
-fn saved_already(saved: bool) -> futures::channel::oneshot::Receiver<bool> {
+pub(super) fn saved_already(saved: bool) -> futures::channel::oneshot::Receiver<bool> {
     let (sender, receiver) = futures::channel::oneshot::channel();
     _ = sender.send(saved);
     receiver
+}
+
+/// The bytes of a buffer argument: a byte array, or `{"$vsbuffer": base64}` (notebooks.rs `buffer_bytes`).
+fn buffer_bytes(value: &Value) -> Vec<u8> {
+    match &value[VSBUFFER_KEY] {
+        Value::String(encoded) => STANDARD.decode(encoded).unwrap_or_default(),
+        _ => serde_json::from_value(value.clone()).unwrap_or_default(),
+    }
 }
 
 /// The scheme and path a model is keyed by; the authority of a non-file URI leads its path as `//authority`,

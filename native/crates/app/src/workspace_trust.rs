@@ -151,6 +151,7 @@ impl WorkspaceTrust {
     /// `onDidChangeWorkspaceFolders`: `updateWorkspaceTrust` for the window's new folders and workspace file. True
     /// when the window's trust changed.
     pub fn set_workspace(&mut self, workspace: &Workspace, workspace_storage: &mut Storage, empty_window_trusted: bool) -> bool {
+        self.entries = load_entries(&self.shared.lock().unwrap());
         (self.workspace_uris, self.single_folder) = workspace_uris(Some(workspace), &self.user_data);
         self.empty_window = false;
         self.update(None, workspace_storage, empty_window_trusted)

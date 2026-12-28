@@ -46,13 +46,17 @@ impl Workbench {
 
     /// fileCommands.ts `save`: the editor's model, also when clean (`force`).
     pub(super) fn save_editor(&mut self, index: usize, cx: &mut Context<Self>) -> oneshot::Receiver<bool> {
-        let document = self.editors.tab_model(index).document();
+        self.save_group_editor(self.editors.id, index, SaveOptions::default(), cx)
+    }
+
+    pub(super) fn save_group_editor(&mut self, group: u32, index: usize, options: SaveOptions, cx: &mut Context<Self>) -> oneshot::Receiver<bool> {
+        let document = self.editors.editor_model(&self.editors.group_tabs(group).0[index]).document();
         let (scheme, path) = (document.scheme.clone(), document.path.clone());
         drop(document);
         if scheme == crate::notebook::NOTEBOOK_EDITOR_SCHEME {
             return self.save_notebook_editor(&path.to_string_lossy(), cx);
         }
-        self.save_model_with(scheme, path, SaveReason::Explicit, SaveOptions { force: true, ..SaveOptions::default() }, cx)
+        self.save_model_with(scheme, path, SaveReason::Explicit, SaveOptions { force: true, ..options }, cx)
     }
 
     /// `textFileService.save` of any open model, one without an editor too.
@@ -255,10 +259,18 @@ impl EntityInputHandler for Workbench {
         self.editor_content_changed(change, Cursor { moved: false, source: "keyboard", reveal: Reveal::All }, cx);
     }
 
+    /// A key that ends a composition goes on once the input method has committed it, as in VS Code 1.151.0 on macOS
+    /// and AppKit's own text views: Return commits `한` and starts a new line in the editor (`한⏎`), and goes to the
+    /// next match in the Find widget (measured with Korean 2-Set, Gureum, Vietnamese Telex and the U.S. dead keys).
+    /// Japanese and Chinese input methods keep the Return that confirms a conversion and never pass it on.
+    fn dispatches_key_ending_composition(&mut self, _: &gpui::Keystroke, _: &mut Window, _: &mut Context<Self>) -> bool {
+        true
+    }
+
     /// `_updateCharacterBounds`: where the chars of `range` draw, so the IME's candidate window opens below them.
     fn bounds_for_range(&mut self, range: Range<usize>, _: Bounds<Pixels>, window: &mut Window, _: &mut Context<Self>) -> Option<Bounds<Pixels>> {
-        if self.focused_input(window).is_some() {
-            return None;
+        if let Some(id) = self.focused_input(window) {
+            return self.input_bounds_for_range(id, range);
         }
         let editor = self.editors.active()?;
         let metrics = self.editor_metrics(editor, window);

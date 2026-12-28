@@ -1,9 +1,12 @@
 # `vscode.wit` governance (FR-017)
 
 `vscode.wit` is the single source of truth for the contract between RSCode's
-extension host and Rust-native extensions (design §8.1). Host (`exthost_wasm`,
-`exthost_native`) and SDK (`rscode_sdk`) bindings are both generated from this
-file; neither side may carry a copy.
+extension host and Rust-native extensions (design §8.1). The wasm host's
+(`exthost_wasm`) and the SDK's (`rscode_sdk`) bindings are generated from this
+file. The **native** ABI is the exception: the layout `rscode_sdk/src/native.rs`
+declares and its host counterpart in `exthost_native/src/vtable.rs` are
+hand-written mirrors, not generated, so a contract change must update both in
+lockstep together with the build ID.
 
 ## Versioning
 
@@ -45,18 +48,17 @@ The host checks an artifact's declared WIT version before instantiation /
   failure. An artifact built against a **newer** minor is refused: it may
   reference imports this host does not serve.
 
-The check lives in `vscode_wit::check_artifact_wit_version`.
+The check lives in `vscode_wit::check_version`.
 
 ## Change process
 
 1. Edit `vscode.wit` and bump the package version per the rules above.
-2. Update `WIT_VERSION` (and major/minor/patch constants) in
-   `vscode_wit/src/lib.rs` to match.
+2. Update `WIT_VERSION` in `vscode_wit/src/lib.rs` to match.
 3. The PR names the version bump in its title and gets a review checkpoint
    from a contract owner.
 4. Add a `port/notes.md` entry describing the change and its compatibility
    class (minor-additive / major-breaking).
-5. Regenerated bindings ride along automatically: `vscode_wit_bindings`
+5. Regenerated bindings ride along automatically: `vscode_wit::generated`
    expands `wit_bindgen::generate!` from this file at compile time, and rustc
    tracks the file, so any edit rebuilds the bindings.
 

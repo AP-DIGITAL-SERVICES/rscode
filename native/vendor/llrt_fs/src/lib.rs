@@ -25,7 +25,7 @@ use rquickjs::{Class, Ctx, Object, Result};
 use self::access::{access, access_sync};
 use self::chmod::{chmod, chmod_sync};
 use self::copy_file::{copy_file, copy_file_sync};
-use self::extras::{cp, opendir, readlink, realpath, unlink, utimes, FsDir};
+use self::extras::{cp, opendir, readlink, realpath, unlink, unlink_sync, utimes, FsDir};
 use self::file_handle::FileHandle;
 use self::mkdir::{mkdir, mkdir_sync, mkdtemp, mkdtemp_sync};
 use self::open::open;
@@ -41,6 +41,11 @@ pub const CONSTANT_F_OK: u32 = 0;
 pub const CONSTANT_R_OK: u32 = 4;
 pub const CONSTANT_W_OK: u32 = 2;
 pub const CONSTANT_X_OK: u32 = 1;
+/// `fs.constants.COPYFILE_EXCL` and friends: `copyFile`'s mode. Without these exported,
+/// `copyFile(src, dest, fs.constants.COPYFILE_EXCL)` passes `undefined` and silently overwrites.
+pub const CONSTANT_COPYFILE_EXCL: u32 = 1;
+pub const CONSTANT_COPYFILE_FICLONE: u32 = 2;
+pub const CONSTANT_COPYFILE_FICLONE_FORCE: u32 = 4;
 
 pub struct FsPromisesModule;
 
@@ -120,6 +125,7 @@ impl ModuleDef for FsModule {
         declare.declare("renameSync")?;
         declare.declare("symlinkSync")?;
         declare.declare("copyFileSync")?;
+        declare.declare("unlinkSync")?;
 
         declare.declare("default")?;
 
@@ -154,6 +160,7 @@ impl ModuleDef for FsModule {
             default.set("renameSync", Func::from(rename_sync))?;
             default.set("symlinkSync", Func::from(symlink_sync))?;
             default.set("copyFileSync", Func::from(copy_file_sync))?;
+            default.set("unlinkSync", Func::from(unlink_sync))?;
 
             Ok(())
         })
@@ -195,6 +202,10 @@ fn export_constants<'js>(ctx: &Ctx<'js>, exports: &Object<'js>) -> Result<()> {
     constants.set("R_OK", CONSTANT_R_OK)?;
     constants.set("W_OK", CONSTANT_W_OK)?;
     constants.set("X_OK", CONSTANT_X_OK)?;
+    // The copy flags `copyFile` accepts; without them, passing one is `undefined`.
+    constants.set("COPYFILE_EXCL", CONSTANT_COPYFILE_EXCL)?;
+    constants.set("COPYFILE_FICLONE", CONSTANT_COPYFILE_FICLONE)?;
+    constants.set("COPYFILE_FICLONE_FORCE", CONSTANT_COPYFILE_FICLONE_FORCE)?;
 
     exports.set("constants", constants)?;
 

@@ -484,7 +484,9 @@ impl WindowsPlatform {
                     fast_frame_wake,
                     &crate::fast::frame_schedule::WatchedDevice::device(&fast_device),
                 );
-                while crate::fast::frame_schedule::Worker::wait(&fast_worker, &stop) {
+                let mut recheck_cloaked = false;
+                while fast_worker.wait(&stop, recheck_cloaked) {
+                    recheck_cloaked = false;
                     let signal_source = crate::fast::frame_schedule::next(&vsync_provider);
                     let signal_at = PlatformFrameSignal::capture(gpui_scheduler::Instant::now);
                     if stop.load(Ordering::Acquire) {
@@ -505,7 +507,8 @@ impl WindowsPlatform {
                         crate::fast::native_tests::before_frame_request(hwnd.as_raw());
                         let pass = hwnd
                             .fast_frame_request
-                            .poll(|| is_window_presentable(hwnd.as_raw()));
+                            .poll(|| window_frame_visibility(hwnd.as_raw()));
+                        recheck_cloaked |= pass.recheck_cloaked;
                         if pass.changed {
                             unsafe {
                                 PostMessageW(

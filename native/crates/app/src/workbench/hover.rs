@@ -18,7 +18,6 @@ use super::context_menu::{LayoutAnchorPosition, layout2d};
 use super::list_scroll::SCROLLBAR_SIZE;
 use super::markdown_view::MarkdownStyle;
 use crate::markdown::{Block, MarkdownString, Span, parse};
-use crate::notifications::{Node, parse_linked_text};
 
 #[cfg(test)]
 mod tests;
@@ -167,6 +166,9 @@ pub enum HoverContent {
     Policy(String),
     /// treeView.ts `getHover` of an extension's tree item whose tooltip the host resolves (`$resolve`) when it shows.
     TreeItem { view: &'static str, handle: String },
+    /// scmHistory.ts `toHistoryItemHoverContent`: resolved from `ScmGraph::view_models` when the hover opens, so the
+    /// Graph list rows do not allocate a tooltip JSON tree on every frame.
+    ScmHistoryItem(usize),
 }
 
 /// What the target's hover delegate decides.
@@ -514,10 +516,14 @@ impl Workbench {
     }
 
     fn show_hover(&mut self, fade_in: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(target) = self.hovers.target.clone().filter(|_| !self.hovers.dismissed) else { return };
+        let Some(mut target) = self.hovers.target.clone().filter(|_| !self.hovers.dismissed) else { return };
         // `_createHover`: no other hover while a locked (sticky) one shows.
         if self.hovers.is_sticky() && self.hovers.shown.as_ref().is_some_and(|shown| shown.target.id != target.id) {
             return;
+        }
+        if let HoverContent::ScmHistoryItem(index) = target.content {
+            let Some(view_model) = self.scm_graph.view_models.get(index) else { return };
+            target.content = super::scm_graph_view::history_item_hover(&view_model.history_item);
         }
         self.hovers.pending = None;
         self.hovers.hiding = None;
@@ -565,7 +571,7 @@ impl Workbench {
     pub(super) fn last_hover_text(&self, window: &Window) -> Option<String> {
         let content = &self.hovers.last.as_ref()?.content;
         Some(match content {
-            HoverContent::Markdown(markdown) => markdown_value(markdown).split("\n\n").filter(|paragraph| paragraph.trim() != "---").map(|paragraph| linked_text_label(&parse_linked_text(paragraph))).collect(),
+            HoverContent::Markdown(markdown) => crate::markdown::plain_text(&markdown_blocks(markdown)),
             _ => self.hover_text(content, window),
         })
     }
@@ -716,6 +722,7 @@ impl Workbench {
             HoverContent::LanguageStatus => self.language_status_hover_text(),
             HoverContent::Update => crate::nls::localize_key(Some("vs/workbench/contrib/update/browser/updateTitleBarEntry#updateIndicator.update"), "Update").into_owned(),
             HoverContent::TreeItem { .. } => crate::nls::localize_key(Some("vs/platform/hover/browser/updatableHoverWidget#iconLabel.loading"), "Loading...").into_owned(),
+            HoverContent::ScmHistoryItem(index) => self.scm_graph.view_models.get(*index).map(|view_model| self.hover_text(&super::scm_graph_view::history_item_hover(&view_model.history_item), window)).unwrap_or_default(),
         }
     }
 
@@ -1008,25 +1015,22 @@ fn wrapped_lines(text: &str, window: &Window) -> usize {
     lines.map(|lines| lines.iter().map(|line| line.wrap_boundaries().len() + 1).sum()).unwrap_or(1)
 }
 
-fn linked_text_label(nodes: &[Node]) -> String {
-    nodes.iter().map(|node| match node {
-        Node::Text(text) => text.as_str(),
-        Node::Link { label, .. } => label.as_str(),
-    }).collect()
-}
-
 /// The hrefs of the hover's markdown links, in tab order.
 fn hover_link_hrefs(shown: &ShownHover) -> Vec<String> {
     let HoverContent::Markdown(markdown) = &shown.target.content else { return Vec::new() };
     let mut blocks = markdown_blocks(markdown);
-    link_spans(&mut blocks).into_iter().filter_map(|spans| spans[0].link.clone()).collect()
+    link_spans(&mut blocks).into_iter().filter_map(|spans| spans[0].link.as_deref().map(str::to_owned)).collect()
 }
 
 /// The hover's `IMarkdownString`s: the one, or the non-empty sections of an array.
 fn markdown_sections(markdown: &Value) -> Vec<MarkdownString<'_>> {
+    section_values(markdown).into_iter().map(MarkdownString::from_value).collect()
+}
+
+fn section_values(markdown: &Value) -> Vec<&Value> {
     match markdown {
-        Value::Array(sections) => sections.iter().filter(|section| !crate::markdown::is_empty(section)).map(MarkdownString::from_value).collect(),
-        _ => vec![MarkdownString::from_value(markdown)],
+        Value::Array(sections) => sections.iter().filter(|section| !crate::markdown::is_empty(section)).collect(),
+        _ => vec![markdown],
     }
 }
 
@@ -1034,12 +1038,24 @@ fn markdown_value(markdown: &Value) -> String {
     markdown_sections(markdown).iter().map(|section| section.value).collect::<Vec<_>>().join("\n\n")
 }
 
-/// Each section parsed with its own `isTrusted`, its links numbered on from the section before.
+/// The port's `class` of a hover section that scmHistory.ts `toHistoryItemHoverContent` renders into an element with
+/// the class `history-item-hover-references` (the history item's reference labels).
+pub(super) const HISTORY_ITEM_HOVER_REFERENCES: &str = "history-item-hover-references";
+
+/// Each section parsed with its own `isTrusted`, its links numbered on from the section before; the paragraphs of a
+/// `history-item-hover-references` section lay their labels out 4px apart (scm.css).
 fn markdown_blocks(markdown: &Value) -> Vec<Block> {
     let mut blocks = Vec::new();
     let mut links = 0;
-    for section in markdown_sections(markdown) {
-        let mut section_blocks = parse(&section);
+    for section in section_values(markdown) {
+        let mut section_blocks = parse(&MarkdownString::from_value(section));
+        if section["class"] == HISTORY_ITEM_HOVER_REFERENCES {
+            for block in &mut section_blocks {
+                if let Block::Paragraph(inline) = block {
+                    inline.labels = true;
+                }
+            }
+        }
         for spans in link_spans(&mut section_blocks) {
             links += 1;
             for span in spans {
@@ -1058,10 +1074,10 @@ pub(super) fn link_spans(blocks: &mut [Block]) -> Vec<Vec<&mut Span>> {
     for block in blocks {
         match block {
             Block::Paragraph(inline) | Block::Heading(_, inline) => {
-                for span in &mut inline.spans {
-                    if span.link.is_none() {
-                        continue;
-                    }
+                let mut spans: Vec<&mut Span> = inline.spans.iter_mut().chain(inline.icon_links.iter_mut().map(|(_, span)| span)).filter(|span| span.link.is_some()).collect();
+                // Links are numbered in document order; an icon's span goes with the text of its link.
+                spans.sort_by_key(|span| span.link_index);
+                for span in spans {
                     let continues = links.last().is_some_and(|link| link[0].link_index == span.link_index);
                     match links.last_mut().filter(|_| continues) {
                         Some(link) => link.push(span),

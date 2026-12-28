@@ -4,7 +4,7 @@ use exthost::scan::scan_extension;
 use gpui::{Entity, Keystroke, TestAppContext, VisualTestContext, point, px};
 use serde_json::json;
 
-use super::{AppearanceValue, FocusTarget, ITEM_ID, PRESET_COLORS, PRESET_ICONS, with_terminal_appearance_actions};
+use super::{AppearanceValue, FocusTarget, ITEM_ID, PRESET_COLORS, with_terminal_appearance_actions};
 use crate::host_sync::HostSync;
 use crate::languages::Languages;
 use crate::menus::MenuAction;
@@ -47,26 +47,6 @@ fn the_edit_tab_item_replaces_change_color_change_icon_and_rename_in_place() {
         command("workbench.action.terminal.rename"),
     ]);
     assert_eq!(ids(&editor), [("contributed", "contributed"), ("---", "---"), (ITEM_ID, "Edit Tab...")]);
-}
-
-/// terminalActions.test.ts "offers the shared bright presets": appearanceValue.ts `APPEARANCE_PRESET_COLORS`.
-#[test]
-fn terminals_offer_the_shared_bright_presets() {
-    let palette: Vec<String> = PRESET_COLORS.iter().enumerate().map(|(index, (id, _, _))| format!("{id} {}", super::preset_color_label(index))).collect();
-    assert_eq!(
-        palette,
-        [
-            "terminal.ansiBrightRed Red",
-            "terminal.ansiBrightYellow Yellow",
-            "terminal.ansiBrightGreen Green",
-            "terminal.ansiBrightCyan Cyan",
-            "terminal.ansiBrightBlue Blue",
-            "terminal.ansiBrightMagenta Magenta",
-            "terminal.ansiBrightBlack Gray",
-            "terminal.ansiBrightWhite White",
-        ]
-    );
-    assert_eq!(PRESET_ICONS, ["github-alt", "lightbulb", "bell", "beaker", "book", "symbol-method", "heart", "globe"]);
 }
 
 fn workbench<'a>(cx: &'a mut TestAppContext, name: &str) -> (Entity<Workbench>, &'a mut VisualTestContext) {

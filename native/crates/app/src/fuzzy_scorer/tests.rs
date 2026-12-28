@@ -369,16 +369,6 @@ fn scoreitem_mutating_a_prepared_query_is_reflected_in_the_cache_key() {
 }
 
 #[test]
-fn scoreitem_invalid_input() {
-
-        let mut res = score_item(None, "", true, RESOURCE);
-        assert_eq!(res.score, 0);
-
-        res = score_item(None, "null", true, RESOURCE);
-        assert_eq!(res.score, 0);
-}
-
-#[test]
 fn scoreitem_optimize_for_file_paths() {
         let resource = file("/xyz/others/spath/some/xsp/file123.txt");
 

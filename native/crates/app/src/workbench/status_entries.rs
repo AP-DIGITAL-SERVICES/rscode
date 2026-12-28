@@ -66,10 +66,10 @@ impl Workbench {
         };
         // statusbarItem.ts `applyColor`: an own color is the label's inline style, above statusbarpart.css's `a:hover` color.
         let hover = own_color.is_none().then(|| self.color(&status_item_hover_key(entry.kind, "Foreground")));
-        let mut label = self.status_entry_label(&entry.text, color, hover);
+        let mut label = self.status_entry_label(&entry.entry_id, &entry.text, color, hover);
         if entry.show_progress {
             // statusbarItem.ts: a non-breaking space between the spinner and the text.
-            label = self.status_entry_label(&format!("\u{a0}{}", entry.text), color, hover);
+            label = self.status_entry_label(&entry.entry_id, &format!("\u{a0}{}", entry.text), color, hover);
             // codicon-animations.css: `codicon-modifier-spin` turns once in 1.5s in 30 steps.
             let path = self.app_root.join("node_modules/@vscode/codicons/src/icons/loading.svg");
             let spinner = svg()
@@ -100,7 +100,7 @@ impl Workbench {
             .when_some(background, |item, background| item.bg(background))
             .when(command.is_some(), |item| self.status_item_hover(item.cursor_pointer(), entry.kind))
             .child(label)
-            .when_some(entry.tooltip.clone(), |item, tooltip| item.child(self.hover_target(format!("status-entry-hover-{}", entry.entry_id), HoverContent::Text(tooltip), HoverOptions::status_bar())))
+            .when_some(entry.tooltip.as_ref().and_then(status_tooltip_content), |item, content| item.child(self.hover_target(format!("status-entry-hover-{}", entry.entry_id), content, HoverOptions::status_bar())))
             .on_click(cx.listener(move |workbench, _, window, cx| {
                 let Some(command) = &command else { return };
                 let (id, args) = match command {
@@ -131,15 +131,41 @@ impl Workbench {
         self.styled_icon(name, box_size, 16., |icon| icon.text_color(foreground).group_hover(STATUS_ITEM_GROUP, move |icon| icon.text_color(hover)))
     }
 
+    /// Like `styled_icon`, with codicon-modifiers.css `codicon-modifier-spin` (1.5s, 30 steps).
+    pub(super) fn spinning_icon(&self, name: &str, box_size: f32, icon_size: f32, animation_id: impl Into<gpui::ElementId>, style: impl FnOnce(gpui::Svg) -> gpui::Svg) -> Div {
+        let ids = self.tree_views.extension_icons.resolve_ids(name);
+        let icon = match self.icon_glyph(&ids, icon_size) {
+            Some(glyph) => svg().data(&glyph),
+            None => {
+                let codicon = ids.last().expect("icon_ids starts with the id");
+                svg().external_path(crate::codicons::svg_path(&self.app_root, crate::symbol_icons::svg_name(codicon)).to_string_lossy().into_owned())
+            }
+        };
+        let icon = style(icon.size(px(icon_size))).with_animation(animation_id, Animation::new(Duration::from_millis(1500)).repeat(), |icon, delta| {
+            icon.with_transformation(Transformation::rotate(percentage((delta * 30.).floor() / 30.)))
+        });
+        div()
+            .debug_selector(|| format!("codicon-{}-spin", ids[0]))
+            .relative()
+            .size(px(box_size))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(icon)
+    }
+
     /// statusbarItem.ts `StatusBarCodiconLabel`: the `$(icon)`s are `span.codicon`s, `color: inherit` of the label
-    /// (statusbarpart.css), so they take the `hover` foreground with its text.
-    fn status_entry_label(&self, text: &str, color: Rgba, hover: Option<Rgba>) -> Div {
+    /// (statusbarpart.css), so they take the `hover` foreground with its text. `~spin` turns as
+    /// codicon-modifiers.css `codicon-modifier-spin` does (1.5s, 30 steps).
+    fn status_entry_label(&self, entry_id: &str, text: &str, color: Rgba, hover: Option<Rgba>) -> Div {
         let chars: Vec<char> = text.chars().collect();
         let mut label = div().flex().items_center().min_w_0();
         let mut segment = String::new();
         let mut index = 0;
+        let mut icon_index = 0usize;
         while index < chars.len() {
-            let Some((name, length)) = super::quick_input_view::icon_at(&chars[index..]) else {
+            let Some((name, spin, length)) = super::quick_input_view::icon_spec_at(&chars[index..]) else {
                 segment.push(chars[index]);
                 index += 1;
                 continue;
@@ -147,7 +173,15 @@ impl Workbench {
             if !segment.is_empty() {
                 label = label.child(std::mem::take(&mut segment));
             }
-            label = label.child(self.styled_icon(&name, 16., 16., |icon| icon.text_color(color).when_some(hover, |icon, hover| icon.group_hover(STATUS_ITEM_GROUP, move |icon| icon.text_color(hover)))));
+            let style = |icon: gpui::Svg| icon.text_color(color).when_some(hover, |icon, hover| icon.group_hover(STATUS_ITEM_GROUP, move |icon| icon.text_color(hover)));
+            let icon = if spin {
+                let animation_id = gpui::SharedString::from(format!("status-entry-spin-{entry_id}-{icon_index}"));
+                self.spinning_icon(&name, 16., 16., animation_id, style)
+            } else {
+                self.styled_icon(&name, 16., 16., style)
+            };
+            label = label.child(icon);
+            icon_index += 1;
             index += length;
         }
         if !segment.is_empty() {
@@ -321,6 +355,14 @@ impl Workbench {
 }
 
 /// statusbarItem.ts: `has-background-color` for an own background or a kind other than standard.
+fn status_tooltip_content(tooltip: &Value) -> Option<HoverContent> {
+    match tooltip {
+        Value::String(text) => Some(HoverContent::Text(text.clone())),
+        Value::Object(map) if map.get("value").and_then(Value::as_str).is_some() => Some(HoverContent::Markdown(tooltip.clone())),
+        _ => None,
+    }
+}
+
 pub(super) fn has_background(entry: &StatusEntry) -> bool {
     entry.background_color.is_some() || entry.kind.is_some()
 }
@@ -359,13 +401,16 @@ mod tests {
 
     use exthost::scan::scan_extension;
     use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext};
+    use serde_json::{Value, json};
 
+    use super::status_tooltip_content;
     use crate::host_sync::HostSync;
     use crate::languages::Languages;
     use crate::main_thread_status_bar::StatusEntry;
     use crate::menus::MenuAction;
     use crate::theme::load_theme;
     use crate::workbench::Workbench;
+    use crate::workbench::hover::HoverContent;
 
     fn right_click(workbench: &gpui::Entity<Workbench>, selector: &'static str, cx: &mut VisualTestContext) -> Vec<(String, String, bool)> {
         cx.update(|window, cx| drop(window.draw(cx)));
@@ -435,5 +480,57 @@ mod tests {
         assert!(cx.debug_bounds("status-bar-entry-pub.ext.entry").is_some());
         let stored = workbench.read_with(cx, |workbench, _| workbench.profile_storage.lock().unwrap().get("workbench.statusbar.hidden").map(str::to_owned));
         assert_eq!(stored, None, "showing the last hidden entry removes the key");
+    }
+
+    /// codicon-modifiers.css `.codicon-sync.codicon-modifier-spin`: `$(sync~spin)` in a status bar entry animates,
+    /// while `$(sync)` draws statically, and multiple spinning items animate under distinct element ids.
+    #[gpui::test]
+    fn a_status_bar_entry_with_spin_modifier_renders_a_spinning_codicon(cx: &mut TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = load_theme(&[themes], "Dark Modern").unwrap();
+        let entry = |entry_id: &str, id: &str, text: &str| StatusEntry {
+            entry_id: entry_id.into(),
+            extension_id: Some("vscode.git".into()),
+            id: id.into(),
+            name: "Git Sync".into(),
+            text: text.into(),
+            tooltip: None,
+            command: None,
+            color: None,
+            background_color: None,
+            kind: None,
+            align_left: true,
+            priority: 10.,
+            secondary: 0,
+            show_progress: false,
+        };
+        let (workbench, cx) = cx.add_window_view(|_, cx| {
+            let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
+            workbench.status_entries.push(entry("status.scm.0", "status.scm.0", "$(sync~spin) 1"));
+            workbench.status_entries.push(entry("status.scm.1", "status.scm.1", "$(loading~spin)"));
+            workbench
+        });
+        cx.update(|window, cx| drop(window.draw(cx)));
+        assert!(cx.debug_bounds("codicon-sync-spin").is_some(), "$(sync~spin) renders a spinning sync icon");
+        assert!(cx.debug_bounds("codicon-loading-spin").is_some(), "a second spinning entry renders independently");
+        assert!(cx.debug_bounds("codicon-sync").is_none(), "spinning sync is not drawn as a static icon");
+
+        workbench.update(cx, |workbench, cx| {
+            workbench.status_entries[0].text = "$(sync) 1".into();
+            cx.notify();
+        });
+        cx.update(|window, cx| drop(window.draw(cx)));
+        assert!(cx.debug_bounds("codicon-sync").is_some(), "$(sync) renders a static sync icon");
+        assert!(cx.debug_bounds("codicon-sync-spin").is_none(), "static sync does not spin");
+    }
+
+    #[test]
+    fn markdown_status_bar_tooltip_renders_as_markdown_hover() {
+        let markdown = json!({ "value": "[x](command:foo)", "isTrusted": true, "supportThemeIcons": true });
+        assert!(matches!(status_tooltip_content(&markdown), Some(HoverContent::Markdown(ref value)) if value == &markdown));
+        assert!(matches!(status_tooltip_content(&json!("Plain")), Some(HoverContent::Text(ref text)) if text == "Plain"));
+        assert!(status_tooltip_content(&json!({ "isTrusted": true })).is_none());
+        assert!(status_tooltip_content(&Value::Null).is_none());
     }
 }

@@ -19,7 +19,8 @@ const RUNTIME_STATUS: &str = "runtimeStatus";
 
 /// The registered features' ids and labels; the chat, language model and MCP ones are removed with AI.
 type Feature = (&'static str, fn() -> Cow<'static, str>);
-const FEATURES: [Feature; 17] = [
+const LANGUAGE_SERVERS: &str = "zedLanguageServers";
+const FEATURES: [Feature; 18] = [
     ("jsonValidation", || localize_key(Some("vs/workbench/api/common/jsonValidationExtensionPoint#jsonValidation"), "JSON Validation")),
     ("debuggers", || localize_key(Some("vs/workbench/contrib/debug/common/debugSchemas#debuggers"), "Debuggers")),
     ("enabledApiProposals", || localize_key(Some("vs/workbench/services/extensions/common/extensionsProposedApi#enabledProposedAPIs"), "API Proposals")),
@@ -36,6 +37,7 @@ const FEATURES: [Feature; 17] = [
     ("views", || localize_key(Some("vs/workbench/api/browser/viewsExtensionPoint#views"), "Views")),
     ("authentication", || localize_key(Some("vs/workbench/contrib/authentication/browser/authentication.contribution#authentication"), "Authentication")),
     ("notebooks", || localize_key(Some("vs/workbench/contrib/notebook/browser/notebookExtensionPoint#notebooks"), "Notebooks")),
+    (LANGUAGE_SERVERS, || "Language Servers".into()),
     ("notebookRenderer", || localize_key(Some("vs/workbench/contrib/notebook/browser/notebookExtensionPoint#notebookRenderer"), "Notebook Renderers")),
 ];
 
@@ -72,6 +74,7 @@ fn should_render(manifest: &Value, feature: &str) -> bool {
         "activationEvents" => truthy(&manifest["activationEvents"]),
         "enabledApiProposals" => [&manifest["originalEnabledApiProposals"], &manifest["enabledApiProposals"]].iter().any(|proposals| proposals.as_array().is_some_and(|proposals| !proposals.is_empty())),
         "themes" => ["themes", "iconThemes", "productIconThemes"].iter().any(|key| truthy(&contributes[key])),
+        LANGUAGE_SERVERS => manifest[exthost::zed_manifest::MANIFEST_KEY]["language_servers"].as_object().is_some_and(|servers| !servers.is_empty()),
         _ => truthy(&contributes[feature]),
     }
 }
@@ -168,6 +171,20 @@ pub(super) fn feature_data(manifest: &Value, feature: &str) -> FeatureData {
         "notebookRenderer" => {
             let mime_types = |item: &Value| items(&item["mimeTypes"]).into_iter().map(|mime| mime.as_str().unwrap_or_default()).collect::<Vec<_>>().join(",");
             sorted_table(&contributes["notebookRenderer"], "displayName", vec![localize_key(Some("vs/workbench/contrib/notebook/browser/notebookExtensionPoint#Notebook renderer name"), "Name"), localize_key(Some("vs/workbench/contrib/notebook/browser/notebookExtensionPoint#Notebook mimetypes"), "Mimetypes")], &[field("displayName"), Box::new(mime_types)])
+        }
+        LANGUAGE_SERVERS => {
+            let servers = manifest[exthost::zed_manifest::MANIFEST_KEY]["language_servers"].as_object().cloned().unwrap_or_default();
+            let rows = servers
+                .iter()
+                .map(|(id, server)| {
+                    let mut languages: Vec<&str> = items(&server["languages"]).into_iter().filter_map(Value::as_str).collect();
+                    if let Some(language) = server["language"].as_str().filter(|language| !languages.contains(language)) {
+                        languages.insert(0, language);
+                    }
+                    vec![Cell::Text(id.clone()), Cell::Text(languages.join(", "))]
+                })
+                .collect();
+            table(vec!["ID".into(), "Languages".into()], rows)
         }
         _ => table(Vec::new(), Vec::new()),
     }
@@ -536,7 +553,7 @@ const CODE_BACKGROUND: Rgba = Rgba { r: 128. / 255., g: 128. / 255., b: 128. / 2
 
 impl Workbench {
     pub(super) fn feature_markdown(&self, id: &str, markdown: &str, cx: &mut Context<Self>) -> Div {
-        let blocks = crate::markdown::parse(&crate::markdown::MarkdownString { value: markdown, is_trusted: &Value::Bool(false), support_theme_icons: true });
+        let blocks = crate::markdown::parse(&crate::markdown::MarkdownString { value: markdown, is_trusted: &Value::Bool(false), support_theme_icons: true, support_html: false });
         let style = MarkdownStyle { font_size: 13., line_height: 19.5, foreground: self.foreground_or("foreground"), link_foreground: self.color("textLink.foreground"), action_handler: None, code_foreground: None, code_background: None, selectable: false, code_font: None };
         self.markdown_blocks(id, &blocks, style, "", cx)
     }
@@ -646,7 +663,7 @@ fn cell_widths(cell: &Cell, ui_font: &gpui::Font, window: &Window) -> ColumnWidt
     match cell {
         Cell::Text(text) => lines_widths(text, ui_font, 13., window),
         Cell::Markdown(markdown) => {
-            let blocks = crate::markdown::parse(&crate::markdown::MarkdownString { value: markdown, is_trusted: &Value::Bool(false), support_theme_icons: true });
+            let blocks = crate::markdown::parse(&crate::markdown::MarkdownString { value: markdown, is_trusted: &Value::Bool(false), support_theme_icons: true, support_html: false });
             blocks_widths(&blocks, ui_font, window)
         }
         // quick_input_view.rs `key_cap`: 2px margins, 5px padding and a 1px border around 11px text, at least 24px wide.

@@ -58,15 +58,15 @@ Settings that upstream renamed are moved by `app/src/workbench/configuration_mig
 
 ## Storage
 
-`Storage` is upstream's `ItemTable` behind an in-memory map. A read never touches SQLite. A write updates the map and runs one SQLite statement at once, where upstream batches for 100 ms. On drop a healthy file is copied to `.backup`; a file that failed at runtime is rebuilt from the map.
+`Storage` is upstream's `ItemTable` behind an in-memory map. A read never touches SQLite. A write updates the map and runs one SQLite statement at once, where upstream batches for 100 ms. On close, a healthy connection publishes a checked SQLite snapshot to `.backup` if another publisher has not already taken the lock. Opening during exclusive recovery uses the same in-memory fallback and write replay as a busy SQLite open. A handle that detects corruption closes its connection and keeps its map in memory. A fresh opener can restore the backup once every disk handle has released its shared lock.
 
 | Scope | Field of `app/src/workbench.rs::Workbench` | File under the user data folder |
 |---|---|---|
 | Application | `application_storage` | `User/globalStorage/state.vscdb` |
 | Profile | `profile_storage` | the same file in the default profile, else `User/profiles/<id>/globalStorage/state.vscdb` |
-| Workspace | `workspace_storage` | `User/workspaceStorage/<id>/state.vscdb`, in memory for an empty window |
+| Workspace | `workspace_storage` | `User/workspaceStorage/<id>/state.vscdb`; for an empty window `<id>` is its backup folder's name (`ext-dev` while developing an extension) |
 
-The workspace id is upstream's (`exthost/src/session.rs::workspace_id`). The profile and workspace storages are shared with the session thread through `exthost/src/main_thread_storage.rs::MainThreadStorage`: an extension's `globalState` is one JSON string under its id in profile storage, its `workspaceState` the same in workspace storage. Extension test runs use `storage/src/lib.rs::in_memory`.
+The workspace id is upstream's (`exthost/src/session.rs::workspace_id`); an empty window's is chosen before it loads (`app/src/workbench/backup_tracker.rs::empty_window_backup_folder`, workspace.ts `toWorkspaceIdentifier`). The profile and workspace storages are shared with the session thread through `exthost/src/main_thread_storage.rs::MainThreadStorage`: an extension's `globalState` is one JSON string under its id in profile storage, its `workspaceState` the same in workspace storage. Extension test runs use `storage/src/lib.rs::in_memory`.
 
 `storage.json` (`User/globalStorage/storage.json`) is for state needed before a window exists: the profiles, the windows of the last session (`app/src/windows_state.rs`), the telemetry ids. Each writer opens it again for its change (`app/src/user_data_profile.rs::edit`), so the keys another writer set are kept. Keep a `FileStorage` only for the length of one change.
 

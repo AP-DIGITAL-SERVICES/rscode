@@ -188,7 +188,7 @@ fn a_quiet_reveal_offers_the_channel_in_the_status_bar(cx: &mut TestAppContext) 
     workbench.update(cx, |workbench, _| {
         workbench.show_output_channel_quietly("example", "hello {0}");
         let entry = workbench.status_entries.iter().find(|entry| entry.entry_id == "status.view.showQuietly").unwrap();
-        assert_eq!(entry.tooltip.as_deref(), Some("Pokaż kanał hello {0}"));
+        assert_eq!(entry.tooltip.as_ref().and_then(serde_json::Value::as_str), Some("Pokaż kanał hello {0}"));
     });
     std::fs::remove_dir_all(dir).unwrap();
 }

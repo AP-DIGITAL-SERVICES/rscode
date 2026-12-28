@@ -6,7 +6,8 @@ use std::sync::LazyLock;
 
 use super::smart_select::pattern_word_at;
 use super::in_place_replace::DEFAULT_WORD_REGEXP;
-use super::Position;
+use super::folding::tracked;
+use super::{Position, TextModel};
 
 #[cfg(test)]
 mod tests;
@@ -38,6 +39,27 @@ pub struct UnicodeHighlights {
     pub ambiguous_character_count: usize,
     pub invisible_character_count: usize,
     pub non_basic_ascii_character_count: usize,
+}
+
+impl UnicodeHighlights {
+    /// The highlights shown at model version `version` moved through the model's edits since, as unicodeHighlighter.ts
+    /// decorations of stickiness `NeverGrowsWhenTypingAtEdges` move; `None` when the log no longer holds those edits.
+    pub fn moved(&self, model: &TextModel, version: u32) -> Option<Self> {
+        let mut ranges = self.ranges.clone();
+        for (start, end, new_end) in model.edits_since(version)? {
+            for (range_start, range_end) in &mut ranges {
+                *range_start = tracked(*range_start, start, end, new_end, false);
+                *range_end = tracked(*range_end, start, end, new_end, true);
+            }
+        }
+        Some(UnicodeHighlights {
+            ranges,
+            has_more: self.has_more,
+            ambiguous_character_count: self.ambiguous_character_count,
+            invisible_character_count: self.invisible_character_count,
+            non_basic_ascii_character_count: self.non_basic_ascii_character_count,
+        })
+    }
 }
 
 /// The highlight cap of `computeUnicodeHighlights`; past it the banner offers to turn the highlight off.

@@ -59,6 +59,17 @@ impl RepositoriesView {
             scroll: ScrollHandle::new(),
         }
     }
+
+    pub(super) fn clear_session_state(&mut self) {
+        self.toggled.clear();
+        self.explorer_toggled.clear();
+        self.artifact_groups.clear();
+        self.artifacts.clear();
+        self.requests.clear();
+        self.selected.clear();
+        self.focused = None;
+        self.anchor = None;
+    }
 }
 
 /// A row of the Repositories tree.
@@ -238,14 +249,16 @@ impl Workbench {
 
     pub(super) fn scm_repositories_pane(&self, window: &Window, cx: &mut Context<Self>) -> ViewPane {
         let foreground = self.foreground_or("sideBarSectionHeader.foreground");
-        let mut context = self.key_context(window);
+        let base_context = self.key_context(window);
+        let mut context = base_context.clone();
         self.scm_view_context(&mut context);
         context.insert("view".into(), json!(SCM_REPOSITORIES_VIEW));
         let inline = self.inline_actions(MenuId::ScmSourceControlTitle, Some(SCM_REPOSITORIES_VIEW), &context, Vec::new(), foreground, cx).gap(px(2.));
         let more = self.more_actions_button("scm-repositories-title-more", SCM_REPOSITORIES_VIEW, MenuId::ScmSourceControlTitle, context, Vec::new(), foreground, cx);
         let actions = div().flex().items_center().gap(px(2.)).child(inline).child(self.action_bar_item(SCM_REPOSITORIES_VIEW, "more", more, cx));
         let focused = self.scm.repositories.focus.is_focused(window);
-        let tree = self.scm_repository_tree();
+        let repositories = self.scm_repositories();
+        let tree = self.scm_repository_tree_from(&repositories);
         let depths = tree.iter().map(|row| match row {
             RepositoryRow::Repository { depth, .. } | RepositoryRow::ArtifactFolder { depth, .. } | RepositoryRow::Artifact { depth, .. } => depth + 1,
             RepositoryRow::ArtifactGroup { .. } => 2,
@@ -255,14 +268,29 @@ impl Workbench {
         let group = SharedString::from("scm-repositories");
         let guides = self.tree_guides_in_group(group.clone(), depths.collect(), &active);
         let inset = self.pane_row_inset();
-        let mut rows = Vec::new();
+        let scroll_top = -f32::from(self.scm.repositories.scroll.offset().y);
+        let view = scroll_top - 110.0..scroll_top + f32::from(window.viewport_size().height);
+        let space = |height: f32| div().h(px(height)).flex_none().into_any_element();
+        let mut rows: Vec<gpui::AnyElement> = Vec::new();
+        let mut out_of_view = 0.;
         for (index, row) in tree.into_iter().enumerate() {
+            let top = index as f32 * ROW_HEIGHT;
+            if top + ROW_HEIGHT <= view.start || top >= view.end {
+                out_of_view += ROW_HEIGHT;
+                continue;
+            }
+            if out_of_view > 0. {
+                rows.push(space(std::mem::take(&mut out_of_view)));
+            }
             let row = match row {
-                RepositoryRow::Repository { provider, depth, expandable } => self.scm_repositories_row(provider, depth, expandable, focused, window, cx),
-                row => self.scm_artifact_row(row, focused, window, cx),
+                RepositoryRow::Repository { provider, depth, expandable } => self.scm_repositories_row(provider, &repositories, depth, expandable, focused, &base_context, cx),
+                row => self.scm_artifact_row(row, focused, &base_context, cx),
             };
             // modernUI padding.css: the rows sit `pane_row_inset` in from the pane's edges, the guides from the row.
-            rows.push(div().relative().mx(px(inset)).child(row).children(guides.row(index, 0.)));
+            rows.push(div().relative().mx(px(inset)).child(row).children(guides.row(index, 0.)).into_any_element());
+        }
+        if out_of_view > 0. {
+            rows.push(space(out_of_view));
         }
         let list = div().id("scm-repositories").debug_selector(|| "scm-repositories".into()).group(group).track_focus(&self.scm.repositories.focus).children(rows);
         let body = self.scrollable("scm-repositories", Some(&self.scm.repositories.scroll), list, cx).flex_1().into_any_element();
@@ -273,7 +301,7 @@ impl Workbench {
     pub(super) fn limit_scm_repositories_pane(&mut self) {
         let rows = self.scm_repository_tree().len() as f32;
         let visible = self.setting("scm.repositories.visible").as_u64().unwrap_or(10) as f32;
-        let empty = self.scm_repositories().is_empty();
+        let empty = self.scm.model.providers.is_empty();
         let (minimum, maximum) = match self.scm_explorer_enabled() {
             true => (120., f32::INFINITY),
             false if visible == 0. => (ROW_HEIGHT, f32::INFINITY),
@@ -291,6 +319,10 @@ impl Workbench {
     /// the top-level repositories each followed by its children, with their artifact groups and artifacts.
     pub(super) fn scm_repository_tree(&self) -> Vec<RepositoryRow<'_>> {
         let repositories = self.scm_repositories();
+        self.scm_repository_tree_from(&repositories)
+    }
+
+    fn scm_repository_tree_from<'a>(&'a self, repositories: &[&'a Provider]) -> Vec<RepositoryRow<'a>> {
         let top_level = |provider: &&&Provider| provider.parent.is_none_or(|parent| !repositories.iter().any(|other| other.handle == parent));
         let mut rows = Vec::new();
         if self.scm_explorer_enabled() {
@@ -404,7 +436,7 @@ impl Workbench {
     }
 
     /// `RepositoryRenderer` with `MenuId.SCMSourceControlInline`: selected while shown in the Changes view.
-    fn scm_repositories_row(&self, provider: &Provider, depth: usize, expandable: bool, list_focused: bool, window: &Window, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+    fn scm_repositories_row(&self, provider: &Provider, repositories: &[&Provider], depth: usize, expandable: bool, list_focused: bool, base_context: &crate::contextkey::KeyContext, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let handle = provider.handle;
         let id = repository_id(handle);
         let selected = self.scm_tree_row_selected(&id);
@@ -423,6 +455,7 @@ impl Workbench {
         };
         div()
             .id(gpui::SharedString::from(format!("scm-repositories-row-{handle}")))
+            .debug_selector(move || format!("scm-repositories-row-{handle}"))
             .relative()
             .h(px(ROW_HEIGHT))
             .rounded(px(4.))
@@ -442,7 +475,7 @@ impl Workbench {
                 workbench.toggle_scm_tree_row(handle, None, repository_id(handle), cx);
                 cx.notify();
             })))
-            .children(self.scm_repository_parts(provider, MenuId::ScmSourceControlInline, std::rc::Rc::new(self.scm_context(provider, None, None, window)), gpui::FontWeight::NORMAL, foreground, cx))
+            .children(self.scm_repository_parts(provider, repositories, MenuId::ScmSourceControlInline, std::rc::Rc::new(Self::scm_context_from(base_context, provider, None, None)), gpui::FontWeight::NORMAL, foreground, cx))
             .on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| {
                 window.focus(&workbench.scm.repositories.focus.clone(), cx);
                 workbench.click_scm_tree_row(&repository_id(handle), event.modifiers());
@@ -456,7 +489,7 @@ impl Workbench {
 
     /// `ArtifactGroupRenderer` and `ArtifactRenderer`: the icon, the name and description, the artifact's time since
     /// (a line in place of one equal to the row above's until hovered), and the inline actions on hover or selection.
-    fn scm_artifact_row(&self, row: RepositoryRow, list_focused: bool, window: &Window, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+    fn scm_artifact_row(&self, row: RepositoryRow, list_focused: bool, base_context: &crate::contextkey::KeyContext, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let (provider, group, depth) = match &row {
             RepositoryRow::Repository { .. } => unreachable!("repository rows are `scm_repositories_row`"),
             RepositoryRow::ArtifactGroup { provider, group, .. } => (*provider, *group, 1),
@@ -483,7 +516,7 @@ impl Workbench {
             true => self.icon(if expanded { "chevron-down" } else { "chevron-right" }, TWISTIE, 16., foreground),
             false => div().w(px(TWISTIE)).flex_none(),
         };
-        let mut context = self.scm_context(provider, None, None, window);
+        let mut context = Self::scm_context_from(base_context, provider, None, None);
         let (icon, label, description, timestamp, menu, args) = match &row {
             RepositoryRow::ArtifactGroup { group, .. } => {
                 context.insert("scmArtifactGroup".into(), json!(group.id));
@@ -996,17 +1029,23 @@ impl Workbench {
             }
             _ => return false,
         };
-        self.focus_scm_tree_row(&keys[next], next);
+        self.focus_scm_tree_row(&keys[next], next, keys.len());
         cx.notify();
         true
     }
 
     /// listCommands.ts `navigate`: the row takes the focus and the anchor and scrolls into view; a repository row is
     /// the focused repository (`onTreeDidChangeFocus`).
-    fn focus_scm_tree_row(&mut self, key: &TreeKey, index: usize) {
+    fn focus_scm_tree_row(&mut self, key: &TreeKey, index: usize, count: usize) {
         self.scm.repositories.focused = Some(key.id.clone());
         self.scm.repositories.anchor = Some(key.id.clone());
-        self.scm.repositories.scroll.scroll_to_item(index);
+        let scroll = &self.scm.repositories.scroll;
+        let viewport = f32::from(scroll.bounds().size.height);
+        if viewport > 0.
+            && let Some(scroll_top) = super::scm_view::reveal_offset(index as f32 * ROW_HEIGHT, ROW_HEIGHT, count as f32 * ROW_HEIGHT, viewport, -f32::from(scroll.offset().y))
+        {
+            scroll.set_offset(gpui::point(px(0.), px(-scroll_top)));
+        }
         if key.kind == RowKind::Repository {
             self.focus_scm_repository(Some(key.handle));
         }

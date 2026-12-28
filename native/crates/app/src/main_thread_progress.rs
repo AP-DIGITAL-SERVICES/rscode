@@ -266,7 +266,7 @@ impl Workbench {
             id: "status.progress".into(),
             name: crate::nls::localize_key(Some("vs/workbench/services/progress/browser/progressService#status.progress"), "Progress Message").into(),
             text,
-            tooltip: Some(strip_icons(&tooltip).trim().to_owned()),
+            tooltip: Some(Value::String(strip_icons(&tooltip).trim().to_owned())),
             command: Some(json!("notifications.showList")),
             color: None,
             background_color: None,

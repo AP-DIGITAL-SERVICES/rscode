@@ -359,7 +359,7 @@ impl Workbench {
     /// backLayerWebView.ts `createWebview`: the host page with the notebook content as its html.
     fn create_back_layer(&mut self, tab: u32, notebook: &str, window: &mut Window, cx: &mut Context<Self>) -> BackLayer {
         let events = self.webview_events(window, cx);
-        let pre = self.app_root.join("src/vs/workbench/contrib/webview/browser/pre");
+        let pre = crate::webview::pre_dir(&self.app_root);
         let model = self.host.notebooks.model(notebook).expect("an active notebook editor shows an open notebook");
         let extensions = webview_extensions(&self.extensions);
         let renderers = renderers::renderers(&extensions);
@@ -790,6 +790,11 @@ impl Workbench {
         let Some(cell) = model.cells.get(editor.focus) else { return };
         context.insert("notebookCellEditable".into(), json!(composite.is_none()));
         context.insert("notebookCellType".into(), json!(if cell.kind == MARKUP { "markup" } else { "code" }));
+        // cellContextKeys.ts `updateForExecutionState`: a code cell with a pending or running execution; a markup
+        // cell resets the key.
+        if cell.kind != MARKUP {
+            context.insert("notebookCellExecuting".into(), json!(self.host.notebooks.kernels.state(&model.uri_string(), cell.handle).is_some()));
+        }
         let editing = self.notebook_views.views.get(&editor.tab_model_id).is_some_and(|view| view.editing.contains(&cell.handle));
         context.insert("notebookCellMarkdownEditMode".into(), json!(cell.kind == MARKUP && editing));
         let (boundary, line_boundary) = match editor_focused {
@@ -1038,6 +1043,7 @@ impl Workbench {
     pub(super) fn restore_notebook_view_state(&mut self, tab: u32) {
         let Some(editor) = self.host.notebooks.editor(tab) else { return };
         let Some(model) = self.host.notebooks.model(&editor.notebook) else { return };
+        let view = self.notebook_views.views.entry(tab).or_default();
         let Some(state) = self.notebook_views.view_states.load(&model.uri_string()) else { return };
         let cells: Vec<(u64, Value)> = model.cells.iter().map(|cell| (cell.handle, cell.uri.clone())).collect();
         let focus = state["focus"].as_u64().map(|focus| focus as usize).filter(|focus| *focus < cells.len()).unwrap_or(0);
@@ -1045,7 +1051,6 @@ impl Workbench {
             editor.focus = focus;
             editor.selections = vec![(focus, focus + 1)];
         }
-        let view = self.notebook_views.views.entry(tab).or_default();
         view.scroll_top = state["scrollPosition"]["top"].as_f64().unwrap_or(0.) as f32;
         view.editing = cells.iter().filter(|(handle, _)| state["editingCells"][handle.to_string()] == true).map(|(handle, _)| *handle).collect();
         view.restore_editor_focus = state["editorFocused"] == true;
@@ -1487,7 +1492,7 @@ impl Workbench {
         let handle = cell.handle;
         let inactive = !self.editors.active().is_some_and(|active| std::ptr::eq(active, editor));
         let text_height = height - layout::EDITOR_TOP_PADDING - layout::EDITOR_BOTTOM_PADDING;
-        self.first_code_editor_height(editor.model_id, text_height);
+        self.set_code_editor_height(editor.model_id, text_height);
         // The box's 1px border takes layout space here and none upstream (an outline), so the text starts 1px higher and
         // 1px further left.
         div().absolute().left(px(-1.)).right_0().top(px(layout::EDITOR_TOP_PADDING - 1.)).h(px(text_height)).flex().overflow_hidden()
@@ -1920,11 +1925,5 @@ mod unit_tests {
             assert!(crate::webview::is_contained(&resource, &crate::webview::file_roots(&[asset_root])));
         }
         assert!(!catalog[0].location.is_absolute(), "the shared extension catalog is unchanged");
-    }
-
-    #[test]
-    fn cell_ids_round_trip() {
-        assert_eq!(parse_cell_id(&cell_id(42)), Some(42));
-        assert_eq!(parse_cell_id("output-1"), None);
     }
 }

@@ -486,21 +486,47 @@
     }
 
     function buildUrl(opts, base, protocol, defaultPort) {
-        if (base && !opts.host && !opts.hostname && !opts.port && !opts.path && !opts.protocol) {
-            return base;
-        }
         if (opts.href && !opts.hostname && !opts.host) {
             return opts.href;
         }
-        const proto = opts.protocol || (base ? new URL(base).protocol : protocol);
-        const hostname = opts.hostname || (opts.host ? String(opts.host).split(':')[0] : 'localhost');
-        const port = opts.port || (opts.host && String(opts.host).includes(':') ? String(opts.host).split(':')[1] : String(defaultPort));
-        const path = opts.path || (opts.pathname || '/') + (opts.search || '');
+        // The base URL (from `get(urlString, options)`) supplies any field the options do not
+        // override — its hostname and port were previously discarded, so a `path` override landed on
+        // `localhost` instead of the requested server.
+        const baseUrl = base ? new URL(base) : undefined;
+        if (baseUrl && !opts.host && !opts.hostname && !opts.port && !opts.path && !opts.protocol) {
+            return base;
+        }
+        const proto = opts.protocol || (baseUrl ? baseUrl.protocol : protocol);
+        const hostname = opts.hostname || (opts.host ? String(opts.host).split(':')[0] : (baseUrl ? baseUrl.hostname : 'localhost'));
+        const port = opts.port || (opts.host && String(opts.host).includes(':') ? String(opts.host).split(':')[1] : (baseUrl && baseUrl.port ? baseUrl.port : String(defaultPort)));
+        const path = opts.path || (opts.pathname || (baseUrl ? baseUrl.pathname : '/')) + (opts.search || (baseUrl ? baseUrl.search : ''));
         let url = proto + '//' + hostname + ':' + port + path;
         if (opts.auth) {
             url = proto + '//' + opts.auth + '@' + hostname + ':' + port + path;
         }
         return url;
+    }
+
+    // Node's `https` client refuses a non-`https:` URL with `ERR_INVALID_PROTOCOL` before any header
+    // or body is written, so credentials or a payload never travel over plaintext through `https`.
+    function assertHttpsProtocol(input, options) {
+        const candidates = [];
+        if (typeof input === 'string') {
+            candidates.push(input);
+        } else if (input && typeof input === 'object') {
+            if (typeof input.href === 'string') candidates.push(input.href);
+            if (typeof input.protocol === 'string') candidates.push(input.protocol + '//');
+        }
+        if (options && typeof options === 'object' && typeof options.protocol === 'string') {
+            candidates.push(options.protocol + '//');
+        }
+        for (const candidate of candidates) {
+            if (/^http:/i.test(candidate)) {
+                const error = new Error('Protocol "http:" not supported. Expected "https:"');
+                error.code = 'ERR_INVALID_PROTOCOL';
+                throw error;
+            }
+        }
     }
 
     // ----------------------------------------------------------------- header validation
@@ -783,6 +809,13 @@
                     }
                     break;
                 }
+                // A *complete* header larger than the limit is rejected too; the check above only
+                // covers an unterminated one, so a single 17,000-character value slipped through.
+                if (headEnd + 4 > maxHeaderSize) {
+                    sendSimpleError(socket, 431);
+                    socket.destroy();
+                    return;
+                }
                 const head = buffer.slice(0, headEnd).toString('latin1');
                 const req = makeServerIncomingMessage(head, socket);
                 const transferEncoding = String(req.headers['transfer-encoding'] || '').toLowerCase();
@@ -791,8 +824,21 @@
                     socket.destroy();
                     return;
                 }
-                const contentLength = Number(req.headers['content-length'] || 0);
-                const bodyEnd = headEnd + 4 + (Number.isFinite(contentLength) && contentLength > 0 ? contentLength : 0);
+                // A valid Content-Length is one non-negative integer. A duplicated header ("31, 31")
+                // or any other value is rejected rather than coerced to 0 (which let the declared body
+                // be parsed as the next request).
+                const rawContentLength = req.headers['content-length'];
+                let contentLength = 0;
+                if (rawContentLength !== undefined) {
+                    const text = Array.isArray(rawContentLength) ? rawContentLength.join(', ') : String(rawContentLength);
+                    if (!/^\d+$/.test(text.trim())) {
+                        sendSimpleError(socket, 400);
+                        socket.destroy();
+                        return;
+                    }
+                    contentLength = Number(text.trim());
+                }
+                const bodyEnd = headEnd + 4 + contentLength;
                 if (buffer.length < bodyEnd) {
                     break;
                 }
@@ -943,6 +989,9 @@
             if (typeof options === 'function') {
                 cb = options;
                 options = undefined;
+            }
+            if (protocol === 'https:') {
+                assertHttpsProtocol(input, options);
             }
             return new ClientRequest(input, options, cb, protocol, defaultPort);
         };

@@ -175,12 +175,17 @@
             return false;
         }
 
+        // Cycle detection over the *current comparison path* only: the pair is popped once this
+        // node's comparison finishes, so the same object appearing twice against two different
+        // values (a repeated reference, not a cycle) is compared both times instead of reporting
+        // the second pair unequal.
         for (const pair of seen) {
             if (pair[0] === a) {
                 return pair[1] === b;
             }
         }
         seen.push([a, b]);
+        try {
 
         if (!loose && Object.getPrototypeOf(a) !== Object.getPrototypeOf(b)) {
             return false;
@@ -195,10 +200,13 @@
             return Object.is(a.getTime(), b.getTime());
         }
         if (a instanceof RegExp) {
-            return a.source === b.source && a.flags === b.flags;
+            return a.source === b.source && a.flags === b.flags && a.lastIndex === b.lastIndex;
         }
         if (isBoxedPrimitive(a)) {
-            return loose ? a.valueOf() == b.valueOf() : Object.is(a.valueOf(), b.valueOf()); // eslint-disable-line eqeqeq
+            // The wrapped value must match; own enumerable properties are then compared below.
+            if (!(loose ? a.valueOf() == b.valueOf() : Object.is(a.valueOf(), b.valueOf()))) { // eslint-disable-line eqeqeq
+                return false;
+            }
         }
         if (a instanceof Error) {
             if (a.name !== b.name || a.message !== b.message) {
@@ -219,6 +227,11 @@
             return bytesEqual(a, b);
         }
         if (Array.isArray(a) !== Array.isArray(b)) {
+            return false;
+        }
+        // `length` is a non-enumerable own property, so the key comparison below would miss a
+        // length difference between two sparse arrays that share their present indices.
+        if (Array.isArray(a) && a.length !== b.length) {
             return false;
         }
 
@@ -247,13 +260,14 @@
             if (a.size !== b.size) {
                 return false;
             }
+            const otherValues = [];
+            for (const other of b) {
+                otherValues.push(other);
+            }
             const matched = new Set();
             outerSet: for (const value of a) {
-                if (b.has(value)) {
-                    continue;
-                }
                 let otherIndex = 0;
-                for (const other of b) {
+                for (const other of otherValues) {
                     if (!matched.has(otherIndex) && innerDeepEqual(value, other, loose, seen)) {
                         matched.add(otherIndex);
                         continue outerSet;
@@ -279,6 +293,9 @@
             }
         }
         return true;
+        } finally {
+            seen.pop();
+        }
     }
 
     function deepEqual(actual, expected, message, loose, negate, operator) {
@@ -485,7 +502,19 @@
     assert.match = match;
     assert.doesNotMatch = notMatch;
     assert.fail = fail;
-    assert.strict = assert;
+    // Node's `assert.strict` (and the `node:assert/strict` registration): every loose-named method
+    // points at its strict implementation, so `assert.strict.equal(1, '1')` and
+    // `assert.strict.deepEqual({x:1},{x:'1'})` both reject. Ordinary `assert.equal` stays loose.
+    const strict = {};
+    for (const key of Object.keys(assert)) {
+        strict[key] = assert[key];
+    }
+    strict.equal = strictEqual;
+    strict.notEqual = notStrictEqual;
+    strict.deepEqual = deepStrictEqual;
+    strict.notDeepEqual = notDeepStrictEqual;
+    strict.strict = strict;
+    assert.strict = strict;
 
     return assert;
 })()

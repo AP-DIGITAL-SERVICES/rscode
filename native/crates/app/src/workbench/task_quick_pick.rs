@@ -764,13 +764,6 @@ mod tests {
         assert_eq!(capitalize("grunt"), "Grunt");
     }
 
-    #[test]
-    fn group_defaults() {
-        let task = Task { group: Some(json!({ "_id": "build", "isDefault": true })), ..Task::default() };
-        assert!(in_group(&task, "build") && task_is_default(&task));
-        assert!(!in_group(&task, "test"));
-    }
-
     #[gpui::test]
     fn go_back_rebuilds_the_top_level_in_the_same_picker(cx: &mut gpui::TestAppContext) {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();

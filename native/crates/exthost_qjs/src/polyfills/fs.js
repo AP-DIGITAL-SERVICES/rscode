@@ -39,7 +39,10 @@
             try {
                 promise = fn.apply(undefined, args);
             } catch (error) {
-                callback(withCode(error));
+                // Node runs every callback asynchronously: a synchronous throw still has to reach the
+                // callback after the caller's function returns, not before it.
+                const thrown = withCode(error);
+                Promise.resolve().then(function () { callback(thrown); });
                 return;
             }
             Promise.resolve(promise).then(
@@ -119,6 +122,7 @@
         chmod: callbackify(native.chmod),
         symlink: callbackify(native.symlink),
         copyFile: callbackify(native.copyFile),
+        unlink: callbackify(native.unlink),
 
         // The sync half is the native module's unchanged — it already answers Node semantics.
         copyFileSync: sync.copyFileSync,
@@ -134,6 +138,7 @@
         rmdirSync: sync.rmdirSync,
         statSync: sync.statSync,
         symlinkSync: sync.symlinkSync,
+        unlinkSync: sync.unlinkSync,
         writeFileSync: sync.writeFileSync,
 
         constants: sync.constants,

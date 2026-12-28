@@ -159,6 +159,14 @@ impl Workbench {
             }
             Outcome::done()
         });
+        // searchActionsNav.ts `OpenMatchToSide` (Ctrl+Enter): the focused file or match opens pinned in the group to
+        // the side (`open(element, false, true, true)`), a new one when there is none.
+        self.commands.register("search.action.openResultToSide", |workbench, _, window, cx| {
+            let Some(key) = workbench.search.focused.clone().filter(|key| !matches!(key, RowKey::Folder(_))) else { return Outcome::done() };
+            workbench.activate_column(&json!(super::webview_panels::SIDE_GROUP), None);
+            workbench.open_search_row(&key, false, true, window, cx);
+            Outcome::done()
+        });
         self.commands.register("search.action.remove", |workbench, _, window, cx| {
             if let Some(key) = workbench.search.focused.clone() {
                 workbench.search_row_action(&key, RowAction::Dismiss, window, cx);
@@ -906,8 +914,8 @@ impl Workbench {
         });
         let workspace_folders: Vec<_> = self.workspace().iter().flat_map(|workspace| &workspace.folders).map(|folder| (folder.fs_path().to_path_buf(), folder.name.clone())).collect();
         let folders: Vec<WorkspaceFolder> = workspace_folders.iter().map(|(path, name)| WorkspaceFolder { path, name }).collect();
-        let home = std::env::var("HOME").ok();
-        let workspace = search_paths::Workspace { folders: &folders, single_folder: folders.len() == 1 && self.workspace().is_some_and(|workspace| workspace.file.is_none()), home: home.as_deref() };
+        let home = std::env::home_dir();
+        let workspace = search_paths::Workspace { folders: &folders, single_folder: folders.len() == 1 && self.workspace().is_some_and(|workspace| workspace.file.is_none()), home: home.as_deref().and_then(Path::to_str) };
         let settings = self.settings.clone();
         let setting = move |folder: &Path, key: &str| settings.lock().unwrap().get_value(Some(key), &Overrides { resource: Some(folder), ..Overrides::default() }).unwrap_or(Value::Null);
         let mut query = search_paths::expanded_text_query(&pattern, &workspace, include, exclude, &options, &setting)?;
@@ -920,11 +928,16 @@ impl Workbench {
         // `./name` names it) is not searched on disk.
         let other_schemes: Vec<&Path> = self.workspace().iter().flat_map(|workspace| &workspace.folders).filter(|folder| folder.local_path().is_none()).map(|folder| folder.fs_path()).collect();
         query.folder_queries.retain(|folder_query| !other_schemes.contains(&folder_query.folder.as_path()));
-        let searched = query.folder_queries.len();
-        query.folder_queries.retain(|folder_query| folder_query.folder.exists());
-        if searched > 0 && query.folder_queries.is_empty() {
-            let missing = search_paths::expanded_text_query(&pattern, &workspace, include, exclude, &options, &setting).map(|query| query.folder_queries[0].folder.clone());
-            return Err(crate::nls::localize_args("vs/workbench/contrib/search/browser/searchView#searchPathNotFoundError", "Search path not found: {0}", &[&missing.unwrap_or_default().to_string_lossy()]));
+        let mut first_missing = None;
+        query.folder_queries.retain(|folder_query| {
+            if folder_query.folder.exists() {
+                return true;
+            }
+            first_missing.get_or_insert_with(|| folder_query.folder.clone());
+            false
+        });
+        if query.folder_queries.is_empty() && let Some(missing) = first_missing {
+            return Err(crate::nls::localize_args("vs/workbench/contrib/search/browser/searchView#searchPathNotFoundError", "Search path not found: {0}", &[&missing.to_string_lossy()]));
         }
         Ok(query)
     }
@@ -1089,6 +1102,19 @@ impl Workbench {
             RowKey::Match(..) => self.open_search_row(key, false, true, window, cx),
             _ if click_count == 1 => self.toggle_search_row(key, cx),
             _ => {}
+        }
+    }
+
+    /// listService.ts `ResourceNavigator.onPointer` for a middle click (rscode#1208): the row is selected as a click
+    /// selects it, a match opens pinned with the focus kept in the view (searchView.ts opens only matches), and a
+    /// folder or file row toggles as a click toggles it (abstractTree.ts `onViewPointer` takes the middle button too).
+    pub(super) fn search_row_middle_clicked(&mut self, key: &RowKey, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.search.focus.clone(), cx);
+        self.search.focus_and_select(Some(key.clone()));
+        cx.notify();
+        match key {
+            RowKey::Match(..) => self.open_search_row(key, true, true, window, cx),
+            _ => self.toggle_search_row(key, cx),
         }
     }
 

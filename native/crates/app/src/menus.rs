@@ -172,6 +172,8 @@ pub enum MenuId {
     DebugCallStackToolbar,
     /// `MenuId.DebugCallStackContext`: a Call Stack row's context menu.
     DebugCallStackContext,
+    /// `MenuId.ProblemsPanelContext`: a Problems row's context menu.
+    ProblemsPanelContext,
     /// `MenuId.DebugVariablesContext`: a Variables row's context menu.
     DebugVariablesContext,
     /// `MenuId.DebugWatchContext`: a Watch row's context menu.
@@ -202,6 +204,10 @@ pub enum MenuId {
     TerminalEditorInstanceContext,
     TerminalInstanceContext,
     TerminalTabContext,
+    /// `MenuId.TerminalNewDropdownContext`: the static items after the profiles in the New Terminal dropdown.
+    TerminalNewDropdownContext,
+    /// `MenuId.TerminalTabEmptyAreaContext`: the context menu of the terminal tabs list below its rows.
+    TerminalTabEmptyAreaContext,
     CommentThreadTitle,
     CommentThreadActions,
     /// `MenuId.CommentThreadAdditionalActions`: secondary buttons below a thread widget's body.
@@ -399,8 +405,12 @@ const WORKBENCH_MENUS: &[Row] = &[
     (MenuId::MenubarGoMenu, None, "workbench.action.navigateForward", "&&Forward", "1_history_nav", 2., None, Some("canNavigateForward")),
     (MenuId::MenubarGoMenu, None, "workbench.action.navigateToLastEditLocation", "&&Last Edit Location", "1_history_nav", 3., None, Some("canNavigateToLastEditLocation")),
     (MenuId::MenubarGoMenu, Some(MenuId::MenubarSwitchEditorMenu), "", "Switch &&Editor", "2_editor_nav", 1., None, None),
+    (MenuId::MenubarSwitchEditorMenu, None, "workbench.action.nextEditor", "&&Next Editor", "2_any", 1., None, None),
+    (MenuId::MenubarSwitchEditorMenu, None, "workbench.action.previousEditor", "&&Previous Editor", "2_any", 2., None, None),
     (MenuId::MenubarSwitchEditorMenu, None, "workbench.action.openNextRecentlyUsedEditor", "&&Next Used Editor", "3_any_used", 1., None, None),
     (MenuId::MenubarSwitchEditorMenu, None, "workbench.action.openPreviousRecentlyUsedEditor", "&&Previous Used Editor", "3_any_used", 2., None, None),
+    (MenuId::MenubarSwitchEditorMenu, None, "workbench.action.nextEditorInGroup", "&&Next Editor in Group", "4_group", 1., None, None),
+    (MenuId::MenubarSwitchEditorMenu, None, "workbench.action.previousEditorInGroup", "&&Previous Editor in Group", "4_group", 2., None, None),
     (MenuId::MenubarSwitchEditorMenu, None, "workbench.action.openNextRecentlyUsedEditorInGroup", "&&Next Used Editor in Group", "5_group_used", 1., None, None),
     (MenuId::MenubarSwitchEditorMenu, None, "workbench.action.openPreviousRecentlyUsedEditorInGroup", "&&Previous Used Editor in Group", "5_group_used", 2., None, None),
     (MenuId::MenubarGoMenu, Some(MenuId::MenubarSwitchGroupMenu), "", "Switch &&Group", "2_editor_nav", 2., None, None),
@@ -600,6 +610,10 @@ const WORKBENCH_MENUS: &[Row] = &[
     (MenuId::DebugCallStackContext, None, "workbench.action.debug.restartFrame", "Restart Frame", "navigation", 10., Some("callStackItemType == 'stackFrame' && restartFrameSupported"), Some("stackFrameSupportsRestart")),
     (MenuId::DebugCallStackContext, None, "debug.copyStackTrace", "Copy Call Stack", "3_modification", 20., Some("callStackItemType == 'stackFrame'"), None),
     (MenuId::DebugCallStackContext, None, "debug.action.openDisassemblyView", "Open Disassembly View", "z_commands", 50., Some("inDebugMode && debugState == 'stopped' && callStackItemType == 'stackFrame' && disassembleRequestSupported"), Some("focusedStackFrameHasInstructionReference")),
+    // markers.contribution.ts: Copy over the tree, Copy Message over a marker, and Copy Message over a related information.
+    (MenuId::ProblemsPanelContext, None, "problems.action.copy", "Copy", "navigation", 0., Some("focusedView == 'workbench.panel.markers.view' && problemsVisibility && !relatedInformationFocus"), None),
+    (MenuId::ProblemsPanelContext, None, "problems.action.copyMessage", "Copy Message", "navigation", 0., Some("problemFocus"), None),
+    (MenuId::ProblemsPanelContext, None, "problems.action.copyRelatedInformationMessage", "Copy Message", "navigation", 0., Some("relatedInformationFocus"), None),
     // debugToolBar.ts `registerDebugToolBarItem`; Stop and Disconnect get their alts in `workbench_menus`.
     (MenuId::DebugToolBar, None, "workbench.action.debug.continue", "Continue", "navigation", 10., Some("debugState == 'stopped'"), None),
     (MenuId::DebugToolBar, None, "workbench.action.debug.pause", "Pause", "navigation", 10., Some("debugState != 'stopped'"), Some("debugState == 'running' && !focusedSessionIsNoDebug")),
@@ -708,6 +722,14 @@ const WORKBENCH_MENUS: &[Row] = &[
     (MenuId::TerminalTabContext, None, "workbench.action.terminal.changeColorActiveTab", "Change Color...", "3_edit", 0., None, None),
     (MenuId::TerminalTabContext, None, "workbench.action.terminal.sizeToContentWidth", "Toggle Size to Content Width", "3_edit", 0., None, None),
     (MenuId::TerminalTabContext, None, "workbench.action.terminal.killActiveTab", "Kill Terminal", "7_kill", 0., None, None),
+    // terminalMenus.ts: the TerminalNewDropdownContext items.
+    (MenuId::TerminalNewDropdownContext, None, "workbench.action.terminal.selectDefaultShell", "Select Default Profile", "3_configure", 0., None, None),
+    (MenuId::TerminalNewDropdownContext, None, "workbench.action.terminal.openSettings", "Configure Terminal Settings", "3_configure", 0., None, None),
+    (MenuId::TerminalNewDropdownContext, None, "workbench.action.tasks.runTask", "Run Task...", "4_tasks", 1., Some(TASK_EXECUTION_SUPPORTED), None),
+    (MenuId::TerminalNewDropdownContext, None, "workbench.action.tasks.configureTaskRunner", "Configure Tasks...", "4_tasks", 2., Some(TASK_EXECUTION_SUPPORTED), None),
+    // terminalMenus.ts `TerminalTabEmptyAreaContext`
+    (MenuId::TerminalTabEmptyAreaContext, None, "workbench.action.terminal.newWithProfile", "New Terminal With Profile...", "1_create", 0., None, None),
+    (MenuId::TerminalTabEmptyAreaContext, None, "workbench.action.terminal.new", "New Terminal", "1_create", 0., None, None),
     // editor.contribution.ts: the EditorTitleContext items of the commands the port has.
     (MenuId::EditorTitleContext, None, "workbench.action.closeActiveEditor", "Close", "1_close", 10., Some("!activeEditorCannotClose"), None),
     (MenuId::EditorTitleContext, None, "workbench.action.closeOtherEditors", "Close Others", "1_close", 20., None, Some("groupEditorsCount != '1'")),
@@ -1198,15 +1220,38 @@ fn build_workbench_menus(stable: bool) -> Vec<MenuItem> {
     items.extend(crate::workbench::scm_actions::menu_items());
     // actions.ts MenuItemAction reads the localized title, including the toggled and alternate titles.
     // Resolve only the built-in registry, before sorting or adding already-localized extension contributions.
-    // The main menu's English titles identify native menus in electron-main/menubar.ts.
     for item in &mut items {
         if item.menu == MenuId::MenubarMainMenu {
+            // AppKit's menu builder identifies menus by their English title. The custom menubar uses the
+            // mnemonicTitle from menubar.contribution.ts (Run is contributed by debug.contribution.ts).
+            if !cfg!(target_os = "macos") && let Entry::Submenu { submenu, .. } = item.entry {
+                let key = match submenu {
+                    MenuId::MenubarFileMenu => "mFile",
+                    MenuId::MenubarEditMenu => "mEdit",
+                    MenuId::MenubarSelectionMenu => "mSelection",
+                    MenuId::MenubarViewMenu => "mView",
+                    MenuId::MenubarGoMenu => "mGoto",
+                    MenuId::MenubarDebugMenu => "mRun",
+                    MenuId::MenubarTerminalMenu => "mTerminal",
+                    MenuId::MenubarHelpMenu => "mHelp",
+                    _ => continue,
+                };
+                let module = if submenu == MenuId::MenubarDebugMenu {
+                    "vs/workbench/contrib/debug/browser/debug.contribution"
+                } else {
+                    "vs/workbench/browser/parts/titlebar/menubar.contribution"
+                };
+                let title = crate::nls::localize_key(Some(&format!("{module}#{key}")), &item.title);
+                if title != item.title.as_str() {
+                    item.title = title.into_owned();
+                }
+            }
             continue;
         }
         let scope = format!("{:?}", item.menu);
         let translate = |title: &mut String| {
             // Short titles and stable-only entries absent from the OSS reference's menu dump, and the menus it has
-            // no scope for (NamedLayoutsMenu, CommentGlyphContext).
+            // no scope for.
             let value = match (item.menu, title.as_str()) {
                 (MenuId::MenubarAppearanceMenu, "&&Primary Side Bar") => crate::nls::localize_key(Some("vs/workbench/browser/actions/layoutActions#primary sidebar mnemonic"), title),
                 (MenuId::MenubarAppearanceMenu, "&&Secondary Side Bar") => crate::nls::localize_key(Some("vs/workbench/browser/parts/auxiliarybar/auxiliaryBarActions#miCloseSecondarySideBar"), title),
@@ -1218,6 +1263,10 @@ fn build_workbench_menus(stable: bool) -> Vec<MenuItem> {
                 (MenuId::GlobalActivity, "Show Update Release Notes") => crate::nls::localize_key(Some("vs/workbench/contrib/update/browser/update#showUpdateReleaseNotes"), title),
                 (MenuId::MenubarHelpMenu, "Show &&Release Notes") => crate::nls::localize_key(Some("vs/workbench/contrib/update/browser/update.contribution#mshowReleaseNotes"), title),
                 (MenuId::ExtensionContext, "Auto Update (Publisher)") => crate::nls::localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsActions#toggleAutoUpdatesForPublisherLabel"), title),
+                (MenuId::TerminalNewDropdownContext, "Select Default Profile") => crate::nls::localize_key(Some("vs/workbench/contrib/terminal/browser/terminalMenus#workbench.action.terminal.selectDefaultProfile"), title),
+                (MenuId::TerminalNewDropdownContext, "Configure Terminal Settings") => crate::nls::localize_key(Some("vs/workbench/contrib/terminal/browser/terminalMenus#workbench.action.terminal.openSettings"), title),
+                (MenuId::TerminalNewDropdownContext, "Run Task...") => crate::nls::localize_key(Some("vs/workbench/contrib/terminal/browser/terminalMenus#workbench.action.tasks.runTask"), title),
+                (MenuId::TerminalNewDropdownContext, "Configure Tasks...") => crate::nls::localize_key(Some("vs/workbench/contrib/terminal/browser/terminalMenus#workbench.action.tasks.configureTaskRunner"), title),
                 (MenuId::NamedLayoutsMenu, "Primary Side Bar") => crate::nls::localize_key(Some("vs/workbench/browser/actions/layoutActions#primary sidebar"), title),
                 (MenuId::NamedLayoutsMenu, "Secondary Side Bar") => crate::nls::localize_key(Some("vs/workbench/browser/actions/layoutActions#secondarySideBar"), title),
                 (MenuId::NamedLayoutsMenu, "Panel") => crate::nls::localize_key(Some("vs/workbench/browser/actions/layoutActions#panel"), title),
@@ -1229,6 +1278,10 @@ fn build_workbench_menus(stable: bool) -> Vec<MenuItem> {
                 (MenuId::CommentGlyphContext, "Collapse All Comments") => crate::nls::localize_key(Some("vs/workbench/contrib/comments/browser/commentsEditorContribution#comments.collapseAll"), title),
                 (MenuId::CommentGlyphContext, "Expand All Comments") => crate::nls::localize_key(Some("vs/workbench/contrib/comments/browser/commentsEditorContribution#comments.expandAll"), title),
                 (MenuId::CommentGlyphContext, "Toggle Editor Commenting") => crate::nls::localize_key(Some("vs/workbench/contrib/comments/browser/commentsEditorContribution#comments.toggleCommenting"), title),
+                (MenuId::TerminalTabEmptyAreaContext, "New Terminal") => crate::nls::localize_key(Some("vs/workbench/contrib/terminal/common/terminalStrings#terminal.new"), title),
+                (MenuId::TerminalTabEmptyAreaContext, "New Terminal With Profile...") => crate::nls::localize_key(Some("vs/workbench/contrib/terminal/browser/terminalMenus#workbench.action.terminal.newWithProfile.short"), title),
+                (MenuId::ProblemsPanelContext, "Copy") => crate::nls::localize_key(Some("vs/workbench/contrib/markers/browser/markers.contribution#copyMarker"), title),
+                (MenuId::ProblemsPanelContext, "Copy Message") => crate::nls::localize_key(Some("vs/workbench/contrib/markers/browser/markers.contribution#copyMessage"), title),
                 _ => crate::nls::localize_in(&scope, title),
             };
             if value != title.as_str() {
@@ -1371,6 +1424,11 @@ pub fn command_icons(extensions: &[ScannedExtension]) -> std::collections::HashM
         }
     }
     icons
+}
+
+/// `MenuId.for('api:<id>')` of each contributed submenu.
+pub fn submenu_ids(extensions: &[ScannedExtension]) -> std::collections::HashMap<MenuId, String> {
+    contributed_submenus(extensions).into_iter().map(|(id, submenu, ..)| (submenu, format!("api:{id}"))).collect()
 }
 
 /// menusExtensionPoint.ts: a contributed submenu's `icon`, which its menu items show in toolbars.
@@ -1552,8 +1610,13 @@ pub fn menu_actions(registry: &[MenuItem], menu: MenuId, context: &dyn Context) 
 
 /// `menu_actions` of the groups `keep` takes, as `getActionBarActions` splits a toolbar's buttons from its `...`.
 pub fn menu_group_actions(registry: &[MenuItem], menu: MenuId, context: &dyn Context, keep: impl Fn(&str) -> bool) -> Vec<MenuAction> {
+    menu_item_actions(registry, menu, context, |item| keep(&item.group))
+}
+
+/// `menu_actions` of the items `keep` takes, their submenus whole.
+pub fn menu_item_actions(registry: &[MenuItem], menu: MenuId, context: &dyn Context, keep: impl Fn(&MenuItem) -> bool) -> Vec<MenuAction> {
     let holds = |expr: &Option<Expr>| expr.as_ref().is_none_or(|expr| expr.evaluate(context));
-    let mut items: Vec<&MenuItem> = registry.iter().filter(|item| item.menu == menu && keep(&item.group) && holds(&item.when)).collect();
+    let mut items: Vec<&MenuItem> = registry.iter().filter(|item| item.menu == menu && keep(item) && holds(&item.when)).collect();
     items.sort_by(|a, b| compare_menu_items(a, b));
     let mut actions = Vec::new();
     let mut group: Option<&str> = None;

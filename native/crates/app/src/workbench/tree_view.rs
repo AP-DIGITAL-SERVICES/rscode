@@ -678,7 +678,7 @@ impl Workbench {
                     rendered.child(div().w_full().max_w(px(300.)).mx_auto().when(index + 1 < count, |container| container.pb(px(8.))).child(button))
                 }
                 MessageLine::Markdown(line) => {
-                    let blocks = crate::markdown::parse(&MarkdownString { value: line, is_trusted: markdown.is_trusted, support_theme_icons: markdown.support_theme_icons });
+                    let blocks = crate::markdown::parse(&MarkdownString { value: line, is_trusted: markdown.is_trusted, support_theme_icons: markdown.support_theme_icons, support_html: markdown.support_html });
                     // views.css: `.message p` has 4px of bottom padding.
                     rendered.when(!blocks.is_empty(), |rendered| rendered.child(self.markdown_blocks(&element_id, &blocks, style, "", cx).pb(px(4.))))
                 }

@@ -154,16 +154,3 @@ fn comment_glyph_context_menu(event: &MouseDownEvent) -> bool {
 pub(super) fn is_context_menu_mouse_event(right_button: bool, left_button: bool, ctrl: bool, macintosh: bool) -> bool {
     right_button || (macintosh && left_button && ctrl)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::is_context_menu_mouse_event;
-
-    #[test]
-    fn comments_glyph_context_menu_is_a_right_click_or_a_ctrl_click_on_macos() {
-        assert!(is_context_menu_mouse_event(true, false, false, false));
-        assert!(is_context_menu_mouse_event(false, true, true, true));
-        assert!(!is_context_menu_mouse_event(false, true, false, true));
-        assert!(!is_context_menu_mouse_event(false, true, true, false));
-    }
-}

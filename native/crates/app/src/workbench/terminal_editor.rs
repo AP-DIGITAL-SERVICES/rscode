@@ -124,8 +124,14 @@ impl Workbench {
 
     /// `createTerminal({ location: { viewColumn } })`: the instance joins no group and opens as an editor.
     pub(super) fn create_terminal_editor(&mut self, profile: Option<Profile>, target: EditorTarget, window: &mut Window, cx: &mut Context<Self>) {
+        self.create_terminal_editor_in(profile, None, target, window, cx);
+    }
+
+    /// `create_terminal_editor` started in `cwd`, or in the initial cwd without one.
+    pub(super) fn create_terminal_editor_in(&mut self, profile: Option<Profile>, cwd: Option<PathBuf>, target: EditorTarget, window: &mut Window, cx: &mut Context<Self>) {
         let profile = profile.unwrap_or_else(|| self.default_terminal_profile());
-        let launch = self.shell_launch_config(&profile, self.terminal_initial_cwd());
+        let cwd = cwd.unwrap_or_else(|| self.terminal_initial_cwd());
+        let launch = self.shell_launch_config(&profile, cwd);
         let id = self.add_terminal_at(launch, TerminalLocation::Editor, window, cx);
         self.open_terminal_editor(id, target, window, cx);
     }
@@ -280,7 +286,7 @@ impl Workbench {
         self.active_terminal_editor()?;
         let foreground = self.color("icon.foreground");
         let new = self.search_action("add", "workbench.action.createTerminalEditorSameGroup", true, cx);
-        let chevron = self.terminal_profile_chevron(foreground, vec![json!({ "location": { "viewColumn": -1 } })], cx);
+        let chevron = self.terminal_profile_chevron(foreground, true, cx);
         // dropdownWithPrimaryActionViewItem.ts: Right and Left move between the primary action and its dropdown.
         let (new, chevron) = (self.title_action(bar, "terminal-new", new, cx), self.title_action(bar, "terminal-profile", chevron, cx));
         // The fixed width of terminal_view.rs's panel title pair: taffy sizes a row with a negative-margin child to 0.

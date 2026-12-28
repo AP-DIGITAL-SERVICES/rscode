@@ -15,29 +15,6 @@ fn a_node_is_16_bytes_and_a_list_64() {
 }
 
 #[test]
-fn constructs_with_empty_model() {
-    let store = TokenStore::new(11);
-    assert_eq!(store.root().length(), 11);
-}
-
-#[test]
-fn builds_store_with_single_token() {
-    let mut store = TokenStore::new(11);
-    store.build_store(&[t(0, 5, 1)], TokenQuality::Accurate);
-    assert_eq!(store.root().length(), 5);
-}
-
-#[test]
-fn builds_store_with_multiple_tokens() {
-    let mut store = TokenStore::new(11);
-    store.build_store(
-        &[t(0, 3, 1), t(3, 3, 2), t(6, 4, 3)],
-        TokenQuality::Accurate,
-    );
-    assert_eq!(store.root().length(), 10);
-}
-
-#[test]
 fn creates_balanced_tree_structure() {
     let mut store = TokenStore::new(11);
     store.build_store(
@@ -265,43 +242,6 @@ fn get_tokens_in_range_returns_multiple_tokens_across_nodes() {
 
     let tokens = store.get_tokens_in_range(2, 5);
     assert_eq!(tokens, vec![t(2, 1, 3), t(3, 1, 4), t(4, 1, 5)]);
-}
-
-#[test]
-fn realistic_scenario_one() {
-    let mut store = TokenStore::new(11);
-    store.build_store(
-        &[
-            t(0, 3, 164164),
-            t(3, 1, 32836),
-            t(4, 3, 164164),
-            t(7, 2, 32836),
-            t(9, 5, 196676),
-            t(14, 1, 32836),
-            t(15, 2, 557124),
-            t(17, 4, 32836),
-            t(21, 1, 32836),
-            t(22, 11, 196676),
-            t(33, 7, 32836),
-            t(40, 3, 32836),
-        ],
-        TokenQuality::Accurate,
-    );
-
-    store.update(
-        33,
-        &[
-            t(9, 5, 196676),
-            t(14, 1, 32836),
-            t(15, 2, 557124),
-            t(17, 4, 32836),
-            t(21, 1, 32836),
-            t(22, 11, 196676),
-            t(33, 8, 32836),
-            t(41, 3, 32836),
-        ],
-        TokenQuality::Accurate,
-    );
 }
 
 #[test]

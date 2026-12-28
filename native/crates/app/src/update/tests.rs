@@ -393,6 +393,10 @@ fn restart_starts_only_from_ready_and_a_veto_puts_ready_back(cx: &mut gpui::Test
 #[test]
 fn the_content_length_is_the_last_responses() {
     assert_eq!(content_length("HTTP/1.1 302 Found\r\ncontent-length: 0\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 1234\r\n\r\n"), Some(1234));
+    let redirect = "HTTP/1.1 302 Found\r\nContent-Length: 32\r\n\r\n";
+    for final_response in ["", "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n", "HTTP/1.1 200 OK\r\nContent-Length: 1"] {
+        assert_eq!(content_length(&format!("{redirect}{final_response}")), None);
+    }
     assert_eq!(content_length(""), None);
 }
 

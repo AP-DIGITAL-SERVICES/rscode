@@ -1,4 +1,4 @@
-// Node `tls` builtin, load-time surface only (task 42's cfly.cfactory smoke path): the bundled
+// Node `tls` builtin, load-time surface only (task 42's port.anchor smoke path): the bundled
 // WebSocket dependency does `require("tls")` at module scope and calls exactly one member —
 // `tls.connect(options)` — on the wss:// dial path alone. There is no TLS stack in this host
 // (llrt ships no `tls`/`net`-TLS; HTTPS goes through fetch's rustls), so the module LOADS with

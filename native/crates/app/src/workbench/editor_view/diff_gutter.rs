@@ -556,4 +556,172 @@ mod tests {
         assert_eq!(undone, caret, "the revert ran in the diff's modified editor");
         std::fs::remove_dir_all(dir).unwrap();
     }
+
+    /// Regression for #719: `providerFilesChanged` for an open `git:` model in a local folder workspace must
+    /// reload the model so staging a second hunk builds on top of the first staged hunk instead of dropping it.
+    #[gpui::test]
+    fn staging_a_second_hunk_reloads_the_git_original_model(cx: &mut gpui::TestAppContext) {
+        let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let dir = std::env::temp_dir().join(format!("code-gpui-diff-stage-two-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.txt");
+        let index_initial = "a1\nmid1\nmid2\nb1\n";
+        let working_tree = "A1\nmid1\nmid2\nB1\n";
+        std::fs::write(&file, working_tree).unwrap();
+
+        let workspace = config::workspace::Workspace::folder(dir.clone());
+        let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()))));
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), Some(workspace), crate::languages::Languages::new(&[]), settings, crate::host_sync::HostSync::new(sender), cx));
+
+        let git_uri = json!({ "scheme": "git", "path": "/repo/a.txt", "query": "{\"path\":\"/repo/a.txt\",\"ref\":\"~\"}" });
+        let file_uri = crate::editor::uri_value("file", &file);
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.diff", vec![git_uri.clone(), file_uri.clone()], window, cx)));
+        let resolve = receiver.try_iter().find(|message| message.method == "resolveTextContent").expect("opens git original via provider");
+        let _ = resolve.reply.expect("call").send(Ok(json!(index_initial.as_bytes().to_vec())));
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+
+        // Stage first hunk (a1 -> A1): `originalWithModifiedChanges` contains A1 and still-unstaged b1.
+        let staged_after_first = workbench.read_with(cx, |workbench, _| {
+            let diff = workbench.editors.active_diff().unwrap();
+            let changes = &diff.diff.as_ref().unwrap().diff.changes;
+            assert_eq!(changes.len(), 2, "two distant hunks before staging");
+            hunk_context(workbench, Some(&diff.original), &diff.modified, &changes[0])["originalWithModifiedChanges"].as_str().unwrap().to_owned()
+        });
+        assert_eq!(staged_after_first, "A1\nmid1\nmid2\nb1\n");
+
+        // Git extension fires `$onFileSystemChange` -> `providerFilesChanged` for the updated `git:` index URI.
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.answer_host_request("workbench", "providerFilesChanged", &[json!([{ "type": 0, "resource": git_uri }])], window, cx).unwrap();
+        });
+        let reload = receiver
+            .try_iter()
+            .find(|message| message.method == "resolveTextContent" && message.args.first() == Some(&git_uri))
+            .expect("providerFilesChanged reloads the open git: model");
+        let _ = reload.reply.expect("call").send(Ok(json!(staged_after_first.as_bytes().to_vec())));
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+
+        // Only the second hunk remains, and staging it preserves the first hunk too.
+        let staged_after_second = workbench.read_with(cx, |workbench, _| {
+            let diff = workbench.editors.active_diff().unwrap();
+            let changes = &diff.diff.as_ref().unwrap().diff.changes;
+            assert_eq!(changes.len(), 1, "first hunk disappears from Changes once index reloads");
+            hunk_context(workbench, Some(&diff.original), &diff.modified, &changes[0])["originalWithModifiedChanges"].as_str().unwrap().to_owned()
+        });
+        assert_eq!(staged_after_second, working_tree, "staging the second hunk preserves the first");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Regression for PR #735 review: rapid `providerFilesChanged` events (stale-first then fresh-second, and
+    /// out-of-order async `resolveTextContent` completion) must not let an older stale reply overwrite a newer reload.
+    #[gpui::test]
+    fn provider_reload_ignores_stale_out_of_order_replies(cx: &mut gpui::TestAppContext) {
+        let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let dir = std::env::temp_dir().join(format!("code-gpui-diff-reload-order-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.txt");
+        let index_initial = "a1\nmid1\nmid2\nb1\n";
+        let staged_first = "A1\nmid1\nmid2\nb1\n";
+        let working_tree = "A1\nmid1\nmid2\nB1\n";
+        std::fs::write(&file, working_tree).unwrap();
+
+        let workspace = config::workspace::Workspace::folder(dir.clone());
+        let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()))));
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), Some(workspace), crate::languages::Languages::new(&[]), settings, crate::host_sync::HostSync::new(sender), cx));
+
+        let git_uri = json!({ "scheme": "git", "path": "/repo/a.txt", "query": "{\"path\":\"/repo/a.txt\",\"ref\":\"~\"}" });
+        let file_uri = crate::editor::uri_value("file", &file);
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.diff", vec![git_uri.clone(), file_uri.clone()], window, cx)));
+        let resolve = receiver.try_iter().find(|message| message.method == "resolveTextContent").expect("opens git original via provider");
+        let _ = resolve.reply.expect("call").send(Ok(json!(index_initial.as_bytes().to_vec())));
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+
+        // 1. Stale-first, then fresh-second reload events completing in order.
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.answer_host_request("workbench", "providerFilesChanged", &[json!([{ "type": 0, "resource": git_uri }])], window, cx).unwrap();
+        });
+        let stale_first = receiver
+            .try_iter()
+            .find(|message| message.method == "resolveTextContent" && message.args.first() == Some(&git_uri))
+            .expect("first reload calls resolveTextContent");
+        let _ = stale_first.reply.expect("call").send(Ok(json!(index_initial.as_bytes().to_vec())));
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.answer_host_request("workbench", "providerFilesChanged", &[json!([{ "type": 0, "resource": git_uri }])], window, cx).unwrap();
+        });
+        let fresh_second = receiver
+            .try_iter()
+            .find(|message| message.method == "resolveTextContent" && message.args.first() == Some(&git_uri))
+            .expect("second reload calls resolveTextContent");
+        let _ = fresh_second.reply.expect("call").send(Ok(json!(staged_first.as_bytes().to_vec())));
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+
+        let (original_text, hunk_count) = workbench.read_with(cx, |workbench, _| {
+            let diff = workbench.editors.active_diff().unwrap();
+            let original = workbench.editors.model(&diff.original.scheme, &diff.original.path).unwrap().document().lines.join("\n");
+            (original, diff.diff.as_ref().unwrap().diff.changes.len())
+        });
+        assert_eq!(original_text, staged_first, "fresh second reload updates the original model");
+        assert_eq!(hunk_count, 1, "one hunk remains after the first hunk is staged");
+
+        // 2. Out-of-order async completion: earlier slow stale reply resolves AFTER later fresh reply.
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.answer_host_request("workbench", "providerFilesChanged", &[json!([{ "type": 0, "resource": git_uri }])], window, cx).unwrap();
+        });
+        let slow_stale = receiver
+            .try_iter()
+            .find(|message| message.method == "resolveTextContent" && message.args.first() == Some(&git_uri))
+            .expect("earlier reload calls resolveTextContent");
+
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.answer_host_request("workbench", "providerFilesChanged", &[json!([{ "type": 0, "resource": git_uri }])], window, cx).unwrap();
+        });
+        let fast_fresh = receiver
+            .try_iter()
+            .find(|message| message.method == "resolveTextContent" && message.args.first() == Some(&git_uri))
+            .expect("later reload calls resolveTextContent");
+
+        // Resolve the later fresh reply first.
+        let _ = fast_fresh.reply.expect("call").send(Ok(json!(working_tree.as_bytes().to_vec())));
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+
+        let original_after_fresh = workbench.read_with(cx, |workbench, _| {
+            let diff = workbench.editors.active_diff().unwrap();
+            workbench.editors.model(&diff.original.scheme, &diff.original.path).unwrap().document().lines.join("\n")
+        });
+        assert_eq!(original_after_fresh, working_tree, "later fresh reply updates the model");
+
+        // Now resolve the earlier slow stale reply: it must be ignored.
+        let _ = slow_stale.reply.expect("call").send(Ok(json!(staged_first.as_bytes().to_vec())));
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+
+        let (original_after_stale, remaining_hunks) = workbench.read_with(cx, |workbench, _| {
+            let diff = workbench.editors.active_diff().unwrap();
+            let original = workbench.editors.model(&diff.original.scheme, &diff.original.path).unwrap().document().lines.join("\n");
+            (original, diff.diff.as_ref().unwrap().diff.changes.len())
+        });
+        assert_eq!(original_after_stale, working_tree, "stale out-of-order reply must not overwrite newer content");
+        assert_eq!(remaining_hunks, 0, "diff stays clean after ignoring stale reply");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

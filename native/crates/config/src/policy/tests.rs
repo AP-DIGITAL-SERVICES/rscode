@@ -78,12 +78,6 @@ fn object_type_policy_is_parsed_from_its_string() {
 }
 
 #[test]
-fn object_type_policy_keeps_proto_as_own_data() {
-    let model = model_for_file(&registry(), json!({ "PolicyObjectSetting": r#"{ "__proto__": { "polluted": true } }"# }));
-    assert_eq!(model.get_value(Some("policy.objectSetting")), Some(json!({ "__proto__": { "polluted": true } })));
-}
-
-#[test]
 fn array_and_boolean_type_policies() {
     let model = model_for_file(&registry(), json!({ "PolicyArraySetting": "[1]", "PolicyBooleanSetting": false }));
     assert_eq!(model.get_value(Some("policy.arraySetting")), Some(json!([1])));

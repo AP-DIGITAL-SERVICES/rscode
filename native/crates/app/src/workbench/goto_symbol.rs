@@ -309,24 +309,29 @@ impl Workbench {
         }
         let first = model.first_reference().expect("not empty");
         let peek = model.references.len() > 1 && preference == "gotoAndPeek";
-        if !self.open_reference(&model.references[first].location, action.open_to_side, !peek, window, cx) {
-            return;
-        }
-        if peek {
-            let selection = self.editors.active().expect("just opened").selection();
-            return self.open_references_peek(model, selection.start()..selection.end(), false, window, cx);
-        }
-        if preference == "goto" {
-            self.put_symbol_navigation(model, first, window, cx);
-        }
+        let location = model.references[first].location.clone();
+        // A location in a content provider's document (`jar:` of the Kotlin server) opens once its model is resolved.
+        self.with_host_text(location.resource.clone(), window, cx, move |workbench, window, cx| {
+            if !workbench.open_reference(&location, "code.jump", action.open_to_side, !peek, window, cx) {
+                return;
+            }
+            if peek {
+                let selection = workbench.editors.active().expect("just opened").selection();
+                return workbench.open_references_peek(model, selection.start()..selection.end(), false, window, cx);
+            }
+            if preference == "goto" {
+                workbench.put_symbol_navigation(model, first, window, cx);
+            }
+        });
     }
 
     /// `_openReference`: the target selection range (or the range) collapsed to its start, revealed near the top
-    /// when outside the viewport, and highlighted for 350ms; `side_by_side` opens it in SIDE_GROUP.
-    pub(super) fn open_reference(&mut self, location: &Location, side_by_side: bool, highlight: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    /// when outside the viewport, and highlighted for 350ms; `side_by_side` opens it in SIDE_GROUP. `source` is the
+    /// `TextEditorSelectionSource` of the move.
+    pub(super) fn open_reference(&mut self, location: &Location, source: &str, side_by_side: bool, highlight: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let range = location.selection();
         let selection = json!({ "startLineNumber": range.start.0, "startColumn": range.start.1, "endLineNumber": range.start.0, "endColumn": range.start.1 });
-        let mut options = json!({ "selection": selection, "selectionRevealType": 3 });
+        let mut options = json!({ "selection": selection, "selectionRevealType": 3, "selectionSource": source });
         if side_by_side {
             options["position"] = json!(super::webview_panels::SIDE_GROUP);
         }
@@ -400,7 +405,7 @@ impl Workbench {
             return illegal();
         }
         let selection = json!({ "startLineNumber": position["lineNumber"], "startColumn": position["column"], "endLineNumber": position["lineNumber"], "endColumn": position["column"] });
-        if self.try_show_text_document(resource, &json!({ "selection": selection, "selectionRevealType": 1 }), window, cx).is_err() {
+        if self.try_show_text_document(resource, &json!({ "selection": selection, "selectionRevealType": 1, "selectionSource": "api" }), window, cx).is_err() {
             return Outcome::done();
         }
         let generic = GenericLocations { locations: locations.iter().filter_map(Location::from_dto).collect(), multiple, no_result };
@@ -413,7 +418,7 @@ impl Workbench {
     fn find_references(&mut self, args: &[Value], window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let (Some(resource), Some(position)) = (args.first(), args.get(1)) else { return Outcome::Ready(Err(crate::commands::error_value("Illegal argument"))) };
         let selection = json!({ "startLineNumber": position["lineNumber"], "startColumn": position["column"], "endLineNumber": position["lineNumber"], "endColumn": position["column"] });
-        if self.try_show_text_document(resource, &json!({ "selection": selection, "selectionRevealType": 1 }), window, cx).is_err() {
+        if self.try_show_text_document(resource, &json!({ "selection": selection, "selectionRevealType": 1, "selectionSource": "api" }), window, cx).is_err() {
             return Outcome::done();
         }
         let action = ACTIONS.into_iter().find(|action| action.id == "editor.action.referenceSearch.trigger").expect("registered");
@@ -457,9 +462,11 @@ impl Workbench {
         *index = (*index + 1) % model.references.len();
         let location = model.references[*index].location.clone();
         self.show_symbol_navigation_message(window, cx);
-        let navigation = self.goto_symbol.navigation.take();
-        self.open_reference(&location, false, false, window, cx);
-        self.goto_symbol.navigation = navigation;
+        self.with_host_text(location.resource.clone(), window, cx, move |workbench, window, cx| {
+            let navigation = workbench.goto_symbol.navigation.take();
+            workbench.open_reference(&location, "code.navigation", false, false, window, cx);
+            workbench.goto_symbol.navigation = navigation;
+        });
     }
 
     /// The `EditorState` listener, run on every render: a cursor outside every result of its file resets.

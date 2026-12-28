@@ -18,6 +18,8 @@ use crate::navigation::{Entry, Filter, Reason, Stacks};
 /// `RECENTLY_CLOSED_EDITORS` limit (`MAX_RECENTLY_CLOSED_EDITORS`).
 const MAX_RECENTLY_CLOSED: usize = 20;
 
+type RecentlyUsedStack = (Vec<(u32, String, PathBuf)>, usize);
+
 #[derive(Default)]
 pub(super) struct History {
     /// The stacks of each `workbench.editor.navigationScope` key: none for `default`, the group for `editorGroup`,
@@ -27,9 +29,8 @@ pub(super) struct History {
     closed: Vec<ClosedEditor>,
     /// The last editor a change was recorded for, so only a different one counts as an editor change.
     last_editor: Option<(u32, String, PathBuf)>,
-    /// `recentlyUsedEditorsStack` and its index while Open Previous/Next Recently Used Editor runs.
-    recently_used: Option<(Vec<(u32, String, PathBuf)>, usize)>,
-    navigating_recently_used: bool,
+    /// Independent snapshots and positions for the window and the active group (indexed by `in_group`).
+    recently_used: [Option<RecentlyUsedStack>; 2],
 }
 
 impl Workbench {
@@ -131,6 +132,20 @@ impl Workbench {
         Some(Entry { group: self.editors.id, scheme: document.scheme.clone(), path: document.path.clone(), selection })
     }
 
+    /// Whether the active editor is another one than the history last heard of.
+    pub(super) fn navigation_editor_changed(&self) -> bool {
+        self.active_entry().map(|entry| (entry.group, entry.scheme, entry.path)) != self.history.last_editor
+    }
+
+    /// `record_navigation` of a selection that opened with its editor: another editor also ends the walk through the
+    /// recently used ones. `with_host_editor` records in a group that is active only meanwhile, which does not.
+    pub(super) fn record_opened_selection(&mut self, reason: Reason) {
+        if self.navigation_editor_changed() {
+            self.history.recently_used = [None, None];
+        }
+        self.record_navigation(Some(reason));
+    }
+
     /// `onDidActiveEditorChange` and `onDidChangeSelection` of the active editor pane: `reason` is `None` for an
     /// editor change.
     pub(super) fn record_navigation(&mut self, reason: Option<Reason>) {
@@ -150,8 +165,8 @@ impl Workbench {
         if reason.is_none() && self.history.last_editor.as_ref() == Some(&editor) {
             return;
         }
-        if reason.is_none() && !self.history.navigating_recently_used {
-            self.history.recently_used = None;
+        if reason.is_none() {
+            self.history.recently_used = [None, None];
         }
         self.history.last_editor = Some(editor);
         let key = self.navigation_key();
@@ -254,20 +269,18 @@ impl Workbench {
     fn clear_history(&mut self) {
         self.history.stacks.clear();
         self.history.closed.clear();
-        self.history.recently_used = None;
+        self.history.recently_used = [None, None];
         self.clear_editor_history();
     }
 
     /// `openNextRecentlyUsedEditor` / `openPreviousRecentlyUsedEditor`: a snapshot of the editors by recency
     /// (every group's, or the active group's), walked while these commands run.
     fn open_recently_used(&mut self, previous: bool, in_group: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let (snapshot, index) = match self.history.recently_used.take() {
-            Some(found) => found,
-            None => (self.editors_by_recency(in_group), 0),
-        };
+        let scope = usize::from(in_group);
+        let cached = self.history.recently_used[scope].take().filter(|(tabs, _)| !in_group || tabs.first().is_some_and(|tab| tab.0 == self.editors.id));
+        let (snapshot, index) = cached.unwrap_or_else(|| (self.editors_by_recency(in_group), 0));
         let index = if previous { (index + 1).min(snapshot.len().saturating_sub(1)) } else { index.saturating_sub(1) };
         let Some((group, scheme, path)) = snapshot.get(index).cloned() else { return };
-        self.history.navigating_recently_used = true;
         if self.groups_in_grid_order().contains(&group) {
             self.focus_group(group, window, cx);
         }
@@ -275,8 +288,7 @@ impl Workbench {
             self.editors.activate(found);
             self.editors_changed(cx);
         }
-        self.history.navigating_recently_used = false;
-        self.history.recently_used = Some((snapshot, index));
+        self.history.recently_used[scope] = Some((snapshot, index));
     }
 
     fn editors_by_recency(&self, in_group: bool) -> Vec<(u32, String, PathBuf)> {

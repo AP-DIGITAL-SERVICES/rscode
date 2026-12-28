@@ -9,8 +9,10 @@
 //! The two variants exercise both reaping legs of §10.1/§10.2:
 //! - app SIGKILL: the host's parent watch fires → graceful deactivation → `kill_group` SIGTERMs the group;
 //! - host SIGKILL: the reaper sidecar's `NOTE_EXIT` on the host fires → `kill(-pgid, SIGKILL)`.
-//! A process that survived either path would show up in the process table reparented to PPID 1; the
-//! dead-within-bound assertion is exactly the failure such an orphan would trip.
+//! A process that survived either path stays in the process table (an orphan); the dead-by-one-shared-
+//! deadline assertion is exactly the failure such an orphan would trip. The child may briefly reparent to
+//! PPID 1 before the sidecar handles `NOTE_EXIT`, so the check is disappearance by the deadline, not an
+//! immediate PPID assertion that the transient state could trip even when cleanup is timely.
 
 #![cfg(all(unix, target_os = "macos"))]
 
@@ -74,10 +76,44 @@ fn read_payload(mut stream: &UnixStream, reader: &mut FrameReader) -> Vec<u8> {
                 return frame.data;
             }
         }
-        assert!(Instant::now() < deadline, "no Regular frame arrived");
-        let n = stream.read(&mut chunk).unwrap();
-        assert!(n > 0, "the host closed its socket during the handshake");
-        reader.push(&chunk[..n]);
+        // Bound the read by the remaining deadline so a stalled host fails the driver instead of hanging.
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        assert!(!remaining.is_zero(), "no Regular frame arrived");
+        stream.set_read_timeout(Some(remaining)).unwrap();
+        match stream.read(&mut chunk) {
+            Ok(0) => panic!("the host closed its socket during the handshake"),
+            Ok(n) => reader.push(&chunk[..n]),
+            Err(error)
+                if error.kind() == std::io::ErrorKind::WouldBlock
+                    || error.kind() == std::io::ErrorKind::TimedOut =>
+            {
+                panic!("no Regular frame arrived within {remaining:?}")
+            }
+            Err(error) => panic!("socket read failed: {error}"),
+        }
+    }
+}
+
+/// Accepts the host's connection within `bound`, failing early if the host exits first: a bare
+/// `listener.accept()` blocks forever when the host stalls or dies before connecting.
+fn accept_within(listener: &UnixListener, host: &mut Child, bound: Duration) -> UnixStream {
+    listener.set_nonblocking(true).unwrap();
+    let started = Instant::now();
+    loop {
+        match listener.accept() {
+            Ok((stream, _)) => {
+                stream.set_nonblocking(false).unwrap();
+                return stream;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                if let Some(status) = host.try_wait().unwrap() {
+                    panic!("the host exited before connecting: {status}");
+                }
+                assert!(started.elapsed() < bound, "the host did not connect within {bound:?}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(error) => panic!("accept failed: {error}"),
+        }
     }
 }
 
@@ -117,14 +153,14 @@ fn driver_main() -> ! {
     let _ = std::fs::remove_file(&socket_path);
     let listener = UnixListener::bind(&socket_path).unwrap();
 
-    let host = Command::new(env!("CARGO_BIN_EXE_rscode-exthost"))
+    let mut host = Command::new(env!("CARGO_BIN_EXE_rscode-exthost"))
         .env("VSCODE_EXTHOST_IPC_HOOK", &socket_path)
         .env(PIDFILE_ENV, dir.join("child.pid"))
         .stdout(Stdio::null())
         .stderr(Stdio::inherit())
         .spawn()
         .expect("the host binary spawns");
-    let (stream, _) = listener.accept().expect("the host connects");
+    let stream = accept_within(&listener, &mut host, Duration::from_secs(10));
     stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
     let mut reader = FrameReader::default();
 
@@ -193,6 +229,33 @@ fn spawn_driver(dir: &Path) -> Child {
         .expect("the driver re-execs")
 }
 
+/// The driver, reaped on drop so a panicking assertion (or a setup timeout) still terminates its
+/// infinite loop instead of leaving it running for the rest of the test process.
+struct Driver {
+    child: Option<Child>,
+}
+
+impl Driver {
+    /// SIGKILLs the driver and reaps it now, for the variant that kills the app deliberately.
+    fn sigkill_and_reap(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            // SAFETY: SIGKILL to the driver this test spawned.
+            unsafe { libc::kill(child.id() as i32, libc::SIGKILL) };
+            let _ = child.wait();
+        }
+    }
+}
+
+impl Drop for Driver {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            // SAFETY: SIGKILL to the driver this test spawned.
+            unsafe { libc::kill(child.id() as i32, libc::SIGKILL) };
+            let _ = child.wait();
+        }
+    }
+}
+
 /// Probes the process table: `true` while pid exists (zombies count, EPERM counts).
 fn alive(pid: i32) -> bool {
     // SAFETY: kill(pid, 0) sends no signal; it only probes existence and permission.
@@ -200,30 +263,23 @@ fn alive(pid: i32) -> bool {
     rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
-/// The process-table assertion of NFR-005: pid must be gone within `bound`. An orphan reparented to
+/// The process-table assertion of NFR-005: pid must be gone by `deadline`. An orphan reparented to
 /// PPID 1 would stay in the table and fail this — survival and reparenting are one observable.
-fn assert_dead_within(pid: i32, bound: Duration, label: &str) {
-    let started = Instant::now();
+fn assert_dead_by(pid: i32, deadline: Instant, label: &str) {
     while alive(pid) {
         assert!(
-            started.elapsed() < bound,
-            "{label}: pid {pid} survived {bound:?} after the kill — an orphaned extension process"
+            Instant::now() < deadline,
+            "{label}: pid {pid} survived past the shared cleanup deadline of {ORPHAN_BOUND:?} — an orphaned extension process"
         );
         std::thread::sleep(Duration::from_millis(10));
     }
 }
 
-/// One-shot PPID read via the process table, for the not-reparented-to-PPID-1 assertion.
-fn ppid_of(pid: i32) -> Option<i32> {
-    let out = Command::new("ps").args(["-o", "ppid=", "-p", &pid.to_string()]).output().ok()?;
-    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().parse().ok())?
-}
-
 /// Brings up the full app → host → extension-child tree; returns (driver, host pid, child pid, dir).
-fn the_tree_is_up(label: &str) -> (Child, i32, i32, PathBuf) {
+fn the_tree_is_up(label: &str) -> (Driver, i32, i32, PathBuf) {
     let dir = std::env::temp_dir().join(format!("rscode-orphan-{}-{label}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let driver = spawn_driver(&dir);
+    let driver = Driver { child: Some(spawn_driver(&dir)) };
     let host_pid: i32 = wait_for_file(&dir.join("host.pid"), Duration::from_secs(15)).parse().unwrap();
     let child_pid: i32 = wait_for_file(&dir.join("child.pid"), Duration::from_secs(5)).parse().unwrap();
     assert!(alive(host_pid), "the host is up");
@@ -237,38 +293,29 @@ fn a_sigkilled_app_orphans_nothing() {
 
     // SIGKILL the app: no Terminate, no graceful close. The host's parent watch (and socket EOF) must
     // end the host, whose graceful exit SIGTERMs its process group — the extension's child included.
-    // SAFETY: SIGKILL to the driver we spawned for exactly this.
-    unsafe { libc::kill(driver.id() as i32, libc::SIGKILL) };
-    let _ = driver.wait();
-
-    // While the host still winds down, the child may briefly live on — but still under the host's
-    // tree, never already reparented to PPID 1.
-    if alive(child_pid) {
-        assert_ne!(ppid_of(child_pid), Some(1), "the extension child was reparented to PPID 1");
-    }
-    assert_dead_within(host_pid, ORPHAN_BOUND, "host");
-    assert_dead_within(child_pid, ORPHAN_BOUND, "extension child");
+    // The child may briefly reparent to PPID 1 before the sidecar handles NOTE_EXIT, so the check is
+    // death by the one shared deadline, not an immediate PPID assertion (which the race could trip).
+    driver.sigkill_and_reap();
+    let deadline = Instant::now() + ORPHAN_BOUND;
+    assert_dead_by(host_pid, deadline, "host");
+    assert_dead_by(child_pid, deadline, "extension child");
 
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn a_sigkilled_host_orphans_nothing() {
-    let (mut driver, host_pid, child_pid, dir) = the_tree_is_up("host");
+    let (driver, host_pid, child_pid, dir) = the_tree_is_up("host");
 
     // SIGKILL the host itself: no deactivation can run — only the reaper sidecar's NOTE_EXIT →
-    // kill(-pgid, SIGKILL) can reap the extension's child.
+    // kill(-pgid, SIGKILL) can reap the extension's child. The driver's Drop reaps it on unwind.
     // SAFETY: SIGKILL to the host the driver spawned for exactly this.
     unsafe { libc::kill(host_pid, libc::SIGKILL) };
 
-    if alive(child_pid) {
-        assert_ne!(ppid_of(child_pid), Some(1), "the extension child was reparented to PPID 1");
-    }
-    assert_dead_within(child_pid, ORPHAN_BOUND, "extension child");
+    let deadline = Instant::now() + ORPHAN_BOUND;
+    assert_dead_by(child_pid, deadline, "extension child");
 
     // Cleanup: the driver (which holds the dead host as a zombie child) and the scratch dir.
-    // SAFETY: SIGKILL to the driver this test spawned.
-    unsafe { libc::kill(driver.id() as i32, libc::SIGKILL) };
-    let _ = driver.wait();
+    drop(driver);
     let _ = std::fs::remove_dir_all(&dir);
 }

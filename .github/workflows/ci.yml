@@ -61,7 +61,7 @@ jobs:
           bun-version: 1.4.5
           no-cache: true
       - run: bun port/tools/ledger/ledger-check.ts
-      - run: bun test port/tools port/extensions
+      - run: bun test port/tools port/extensions port/node-pty
       - run: bun port/tools/ci/docs-check.ts
       - if: needs.changes.outputs.deps == 'true'
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
@@ -151,6 +151,13 @@ jobs:
         with:
           rust-cache-job: test
           upstream-mode: tests
+      # The checks job has no VS Code checkout. Require the host page here so the test cannot skip.
+      - run: |
+          test -f upstream/src/vs/workbench/contrib/webview/browser/pre/index.html
+          bun test port/tools/build/webview-paste.test.ts
+      - name: Install the Zed extension fixture target
+        working-directory: native
+        run: rustup target add wasm32-wasip2
       - name: cargo test
         working-directory: native
         # The dialog, keyboard and system-wide keybinding tests open X11 windows; GPUI's headless renderer uses Mesa's Vulkan.
@@ -170,6 +177,9 @@ jobs:
         with:
           rust-cache-job: test
           upstream-mode: tests
+      - name: Install the Zed extension fixture target
+        working-directory: native
+        run: rustup target add wasm32-wasip2
       - name: cargo test
         working-directory: native
         run: cargo test --workspace --locked --no-fail-fast --lib --bins --tests

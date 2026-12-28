@@ -32,9 +32,9 @@ impl Workbench {
         }
     }
 
-    /// `defaultWorkspacePath`: the workspace file's folder, else the default folder path.
+    /// `defaultWorkspacePath`: the saved workspace file's folder (`isSavedWorkspace`), else the default folder path.
     pub(super) fn default_workspace_path(&self) -> PathBuf {
-        match self.workspace().and_then(|workspace| workspace.file.as_ref()) {
+        match self.workspace().and_then(|workspace| workspace.file.as_ref()).filter(|file| !config::workspace::is_untitled_workspace(file)) {
             Some(file) => file.parent().map_or(file.clone(), Path::to_path_buf),
             None => self.default_folder_path(),
         }
@@ -61,7 +61,9 @@ impl Workbench {
         if let Some(configured) = configured.as_str().map(PathBuf::from).filter(|path| path.is_absolute() && path.exists()) {
             return configured;
         }
-        std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default()
+        // `os.homedir()`: `USERPROFILE` on Windows, where `HOME` is often unset or a Git Bash path such as `/c/Users/me`
+        // (rscode#1238).
+        std::env::home_dir().unwrap_or_default()
     }
 
     /// `pickFileToSave`: the Save As dialog at `default`; a picked file goes into the recently opened list.

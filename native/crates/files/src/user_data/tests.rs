@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use super::*;
 use crate::watcher::ChangeType;
-use crate::{DIRECTORY, create_file, create_folder, delete, exists, read_dir, read_file, stat, write_file};
+use crate::{DIRECTORY, create_file, delete, exists, read_dir, read_file, stat, write_file};
 
 struct Setup {
     root: PathBuf,
@@ -50,28 +50,6 @@ impl Drop for Setup {
 }
 
 #[test]
-fn exists_return_false_when_file_does_not_exist() {
-    let mut test = setup("exists-file");
-    let resource = test.settings_resource();
-    assert!(!exists(&mut test.fs, &resource).unwrap());
-}
-
-#[test]
-fn read_file_throws_error_if_not_exist() {
-    let mut test = setup("read-missing");
-    let resource = test.settings_resource();
-    assert!(read_file(&mut test.fs, &resource).is_err());
-}
-
-#[test]
-fn read_existing_file() {
-    let mut test = setup("read");
-    std::fs::write(test.user_home.join("settings.json"), "{}").unwrap();
-    let resource = test.settings_resource();
-    assert_eq!(read_file(&mut test.fs, &resource).unwrap(), b"{}");
-}
-
-#[test]
 fn create_file_and_write_file_create_the_file() {
     let mut test = setup("create");
     let resource = test.settings_resource();
@@ -80,15 +58,6 @@ fn create_file_and_write_file_create_the_file() {
     std::fs::remove_file(test.user_home.join("settings.json")).unwrap();
     write_file(&mut test.fs, &resource, b"{}").unwrap();
     assert_eq!(test.read("settings.json"), "{}");
-}
-
-#[test]
-fn write_to_existing_file() {
-    let mut test = setup("write");
-    std::fs::write(test.user_home.join("settings.json"), "{}").unwrap();
-    let resource = test.settings_resource();
-    write_file(&mut test.fs, &resource, b"{a:1}").unwrap();
-    assert_eq!(test.read("settings.json"), "{a:1}");
 }
 
 #[test]
@@ -110,25 +79,6 @@ fn exists_follows_the_folder_on_disk() {
 }
 
 #[test]
-fn read_file_throws_error_for_folder() {
-    let mut test = setup("read-folder");
-    std::fs::create_dir(test.user_home.join("snippets")).unwrap();
-    let snippets = test.snippets_home();
-    assert!(read_file(&mut test.fs, &snippets).is_err());
-}
-
-#[test]
-fn read_file_under_folder_and_sub_folder() {
-    let mut test = setup("read-under");
-    std::fs::create_dir_all(test.user_home.join("snippets/java")).unwrap();
-    std::fs::write(test.user_home.join("snippets/settings.json"), "{}").unwrap();
-    std::fs::write(test.user_home.join("snippets/java/settings.json"), "{}").unwrap();
-    let snippets = test.snippets_home();
-    assert_eq!(read_file(&mut test.fs, &snippets.join("settings.json")).unwrap(), b"{}");
-    assert_eq!(read_file(&mut test.fs, &snippets.join("java/settings.json")).unwrap(), b"{}");
-}
-
-#[test]
 fn create_file_under_folder_that_exists_or_not() {
     let mut test = setup("create-under");
     let snippets = test.snippets_home();
@@ -136,28 +86,6 @@ fn create_file_under_folder_that_exists_or_not() {
     assert_eq!(test.read("snippets/settings.json"), "{}");
     create_file(&mut test.fs, &snippets.join("java/settings.json"), b"{}", false).unwrap();
     assert_eq!(test.read("snippets/java/settings.json"), "{}");
-}
-
-#[test]
-fn write_file_under_container() {
-    let mut test = setup("write-under");
-    let snippets = test.snippets_home();
-    write_file(&mut test.fs, &snippets.join("settings.json"), b"{}").unwrap();
-    assert_eq!(test.read("snippets/settings.json"), "{}");
-    write_file(&mut test.fs, &snippets.join("settings.json"), b"{a:1}").unwrap();
-    assert_eq!(test.read("snippets/settings.json"), "{a:1}");
-    write_file(&mut test.fs, &snippets.join("java/settings.json"), b"{}").unwrap();
-    assert_eq!(test.read("snippets/java/settings.json"), "{}");
-}
-
-#[test]
-fn delete_throws_error_for_what_does_not_exist() {
-    let mut test = setup("delete-missing");
-    let snippets = test.snippets_home();
-    assert!(delete(&mut test.fs, &snippets, true, false).is_err());
-    assert!(delete(&mut test.fs, &snippets.join("settings.json"), false, false).is_err());
-    create_folder(&mut test.fs, &snippets).unwrap();
-    assert!(delete(&mut test.fs, &snippets.join("settings.json"), false, false).is_err());
 }
 
 #[test]

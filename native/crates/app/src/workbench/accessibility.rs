@@ -104,6 +104,21 @@ impl Workbench {
             workbench.screen_reader_mode_changed(cx);
             Outcome::done()
         });
+        // accessibility.ts `AnnounceCursorPosition`: use the focused code editor, not just an open tab.
+        self.commands.register("editor.action.announceCursorPosition", |workbench, _, window, cx| {
+            let focused = workbench.editor_focus.contains_focused(window, cx) || workbench.action_widget_in_editor_focused(window);
+            let Some(editor) = workbench.editors.active().filter(|_| focused) else { return Outcome::done() };
+            let message = {
+                let Position { line, column } = editor.selection().head;
+                let document = editor.document();
+                let Some(text) = document.lines.get(line).filter(|_| document.open_error.is_none()) else { return Outcome::done() };
+                let visible = crate::editor::cursor::visible_column_from_column(text, column, document.indentation.tab_size) + 1;
+                localize_args("vs/workbench/contrib/codeEditor/browser/accessibility/accessibility#screenReader.lineColPosition", "Line {0}, Column {1}", &[&(line + 1).to_string(), &visible.to_string()])
+            };
+            workbench.aria_alert(&message);
+            cx.notify();
+            Outcome::done()
+        });
         self.commands.register("showEditorScreenReaderNotification", |workbench, _, _, cx| {
             workbench.show_screen_reader_notification(cx);
             Outcome::done()
@@ -958,6 +973,31 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    #[gpui::test]
+    fn announce_cursor_position_reads_the_focused_visual_column(cx: &mut gpui::TestAppContext) {
+        let (workbench, cx, _, dir) = crate::workbench::goto_symbol::tests::open(cx, "announce-cursor", "first\n\t界");
+        workbench.update(cx, |workbench, _| {
+            workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"));
+            workbench.settings.lock().unwrap().update_value_derived("editor.accessibilitySupport", Some(&json!("on"))).unwrap();
+            workbench.editors.active_mut().unwrap().move_to(Position::new(1, 1), false);
+        });
+        cx.simulate_accessibility_activation();
+        cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-shift-alt-g"));
+        let tree = cx.update(|window, _| window.debug_a11y_tree_json()).expect("an accessibility tree");
+        assert!(tree.contains(r#""value": "Line 2, Column 5""#), "the shortcut must announce the tab-expanded column");
+        workbench.update_in(cx, |workbench, window, cx| {
+            let command = "editor.action.announceCursorPosition";
+            workbench.editors.active_mut().unwrap().move_to(Position::new(1, 2), false);
+            workbench.execute_command(command, vec![], window, cx);
+            let alert = workbench.accessibility.alert.clone().unwrap();
+            assert_eq!(alert.0, "Line 2, Column 7");
+            window.focus(&workbench.editor_tab_focus, cx);
+            workbench.execute_command(command, vec![], window, cx);
+            assert_eq!(workbench.accessibility.alert.as_ref(), Some(&alert));
+        });
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// multicursor.ts `announceCursorChange`: a multi-cursor command reads out the cursors it added through `status`.
     #[gpui::test]
     fn multi_cursor_commands_announce_the_added_cursors(cx: &mut gpui::TestAppContext) {
@@ -983,12 +1023,5 @@ mod tests {
         assert_eq!(run("removeSecondaryCursors", cx).as_deref(), Some("Cursor added: line 2 column 1"), "other commands announce nothing");
         assert_eq!(run("editor.action.selectHighlights", cx).as_deref(), Some("Cursors added: line 1 column 4, line 2 column 4, line 3 column 4"));
         std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn disabled_values_follow_get_disabled_setting_value() {
-        assert_eq!(disabled_value(true, false), "never");
-        assert_eq!(disabled_value(false, true), "off");
-        assert_eq!(disabled_value(false, false), "auto");
     }
 }

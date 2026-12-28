@@ -28,10 +28,21 @@ fn read_payload(mut stream: &UnixStream, reader: &mut FrameReader) -> Vec<u8> {
                 return frame.data;
             }
         }
-        assert!(Instant::now() < deadline, "no Regular frame arrived");
-        let n = stream.read(&mut chunk).unwrap();
-        assert!(n > 0, "the host closed its socket during the handshake");
-        reader.push(&chunk[..n]);
+        // Bound the read by the remaining deadline so a stalled host fails the test instead of hanging it.
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        assert!(!remaining.is_zero(), "no Regular frame arrived");
+        stream.set_read_timeout(Some(remaining)).unwrap();
+        match stream.read(&mut chunk) {
+            Ok(0) => panic!("the host closed its socket during the handshake"),
+            Ok(n) => reader.push(&chunk[..n]),
+            Err(error)
+                if error.kind() == std::io::ErrorKind::WouldBlock
+                    || error.kind() == std::io::ErrorKind::TimedOut =>
+            {
+                panic!("no Regular frame arrived within {remaining:?}")
+            }
+            Err(error) => panic!("socket read failed: {error}"),
+        }
     }
 }
 
@@ -49,6 +60,30 @@ fn send_payload(stream: &UnixStream, data: Vec<u8>) {
     (&*stream).write_all(&out).unwrap();
 }
 
+/// Accepts the host's connection within `bound`, failing early if the host exits first. A bare
+/// `listener.accept()` blocks forever when the host stalls or dies before connecting, hanging the
+/// test instead of failing it.
+fn accept_within(listener: &UnixListener, child: &mut Child, bound: Duration) -> UnixStream {
+    listener.set_nonblocking(true).unwrap();
+    let started = Instant::now();
+    loop {
+        match listener.accept() {
+            Ok((stream, _)) => {
+                stream.set_nonblocking(false).unwrap();
+                return stream;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                if let Some(status) = child.try_wait().unwrap() {
+                    panic!("the host exited before connecting: {status}");
+                }
+                assert!(started.elapsed() < bound, "the host did not connect within {bound:?}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(error) => panic!("accept failed: {error}"),
+        }
+    }
+}
+
 /// Spawns the real binary connected to a fresh listener; returns the child and its accepted socket.
 /// `forced_poll` arms the fallback tier in the child (the env var is set on the spawned process, so
 /// parallel tests never race on a shared environment).
@@ -63,8 +98,8 @@ fn spawn_host(socket_path: &PathBuf, forced_poll: bool) -> (Child, UnixStream) {
     if forced_poll {
         command.env("RSCODE_EXTHOST_PARENT_WATCH", "poll");
     }
-    let child = command.spawn().expect("the host binary spawns");
-    let (stream, _) = listener.accept().expect("the host connects");
+    let mut child = command.spawn().expect("the host binary spawns");
+    let stream = accept_within(&listener, &mut child, Duration::from_secs(5));
     (child, stream)
 }
 
@@ -109,7 +144,7 @@ fn the_host_dies_with_a_sigkilled_parent(forced_poll: bool) {
         user_data: &dir,
         workspace: None,
     };
-    let mut init = init_data(&paths, &[], HOST_VERSION);
+    let mut init = serde_json::to_value(init_data(&paths, &[], HOST_VERSION)).unwrap();
     init["parentPid"] = json!(surrogate_pid);
     send_payload(&stream, serde_json::to_vec(&init).unwrap());
     assert_eq!(read_payload(&stream, &mut reader), [MESSAGE_INITIALIZED]);

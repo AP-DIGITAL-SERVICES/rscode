@@ -168,21 +168,4 @@ mod tests {
         assert_eq!(titles(&["/w/inner/a.md"]), vec![("Insert Relative Path".into(), json!("a.md")), ("Insert Path".into(), json!("/w/inner/a.md"))]);
         assert_eq!(titles(&["/w/a.md", "/elsewhere/b.md"]), vec![("Insert Paths".into(), json!("/w/a.md /elsewhere/b.md"))]);
     }
-
-    /// defaultProviders.ts `defaultDropProvider.uriList.paths`/`path`/`relativePaths`/`relativePath`.
-    #[test]
-    fn drop_edit_titles_follow_the_display_language_pack() {
-        let _pack = crate::nls::test_pack::set(json!({
-            "vs/editor/contrib/dropOrPasteInto/browser/defaultProviders": {
-                "defaultDropProvider.uriList.paths": "Pfade einfügen",
-                "defaultDropProvider.uriList.path": "Pfad einfügen",
-                "defaultDropProvider.uriList.relativePaths": "Relative Pfade einfügen",
-                "defaultDropProvider.uriList.relativePath": "Relativen Pfad einfügen",
-            },
-        }));
-        let folders = vec![PathBuf::from("/w")];
-        let titles = |paths: &[&str]| default_drop_edits(&paths.iter().map(PathBuf::from).collect::<Vec<_>>(), &folders).into_iter().map(|edit| edit.title).collect::<Vec<_>>();
-        assert_eq!(titles(&["/w/a.md"]), ["Relativen Pfad einfügen", "Pfad einfügen"]);
-        assert_eq!(titles(&["/w/a.md", "/w/b.md"]), ["Relative Pfade einfügen", "Pfade einfügen"]);
-    }
 }

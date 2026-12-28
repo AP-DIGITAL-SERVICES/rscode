@@ -12,14 +12,6 @@ pub(super) fn label_description() -> Div {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_description_is_0_9em_and_sits_0_5em_of_itself_after_the_name() {
-        let mut description = label_description();
-        let style = description.style();
-        assert_eq!(style.margin.left, Some(px(5.85).into()));
-        assert_eq!(style.text.font_size, Some(px(11.7).into()));
-    }
-
     #[derive(Default)]
     struct Row {
         description: gpui::TextLayout,

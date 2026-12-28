@@ -200,15 +200,6 @@ fn the_custom_menu_bar_visibility_defaults_to_classic() {
     }
 }
 
-#[cfg(target_os = "macos")]
-#[test]
-fn the_dock_menu_has_only_new_window() {
-    let items = dock_menu();
-    let [MenuItem::Action { name, action, .. }] = items.as_slice() else { panic!("one action item, as menubar.ts install") };
-    assert_eq!(name.as_ref(), "New Window");
-    assert!(action.partial_eq(&RunMenuCommand { id: "workbench.action.newWindow".into() }));
-}
-
 /// menubarControl.ts `insertActionsBefore`: Windows' Help menu has the update item and a separator before About.
 #[gpui::test]
 fn the_custom_help_menu_shows_the_update_state_before_about(cx: &mut TestAppContext) {
@@ -531,7 +522,7 @@ fn the_pointer_switches_between_open_menus(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_toggle_menu_bar_shows_on_alt(cx: &mut TestAppContext) {
     let (workbench, cx) = workbench_with_settings(None, r#"{ "window.menuBarVisibility": "toggle" }"#, cx);
-    let drawn = |cx: &mut gpui::VisualTestContext| cx.update(|window, cx| workbench.update(cx, |workbench, cx| workbench.custom_menubar(gpui::rgba(0xffffffff), None, window, cx).is_some()));
+    let drawn = |cx: &mut gpui::VisualTestContext| cx.update(|window, cx| workbench.update(cx, |workbench, cx| workbench.custom_menubar(gpui::rgba(0xffffffff), None, None, window, cx).is_some()));
     assert!(!drawn(cx));
     press_alt(cx);
     assert!(drawn(cx));

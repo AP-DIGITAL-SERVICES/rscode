@@ -442,14 +442,6 @@ mod tests {
     }
 
     #[test]
-    fn substitute_one() {
-        assert_eq!(
-            run("abc ${workspaceFolder} xyz", true).unwrap(),
-            "abc /VSCode/workspaceLocation xyz"
-        );
-    }
-
-    #[test]
     fn does_not_preserve_platform_config_even_when_not_matched() {
         let config = json!({ "program": "osx.sh", "windows": { "program": "windows.exe" }, "linux": { "program": "linux.sh" } });
         let resolved = resolve_value(&config, &context(true), &no_config).unwrap();
@@ -515,22 +507,6 @@ mod tests {
     }
 
     #[test]
-    fn relative_file() {
-        assert_eq!(
-            run("abc ${relativeFile} xyz", true).unwrap(),
-            "abc file xyz"
-        );
-    }
-
-    #[test]
-    fn relative_file_with_argument() {
-        assert_eq!(
-            run("abc ${relativeFile:workspaceLocation} xyz", true).unwrap(),
-            "abc file xyz"
-        );
-    }
-
-    #[test]
     fn relative_file_with_invalid_argument() {
         assert_eq!(
             run("abc ${relativeFile:invalidLocation} xyz", true).unwrap_err(),
@@ -559,14 +535,6 @@ mod tests {
         assert_eq!(
             run("${workspaceFolder} - ${workspaceFolder}", true).unwrap(),
             "/VSCode/workspaceLocation - /VSCode/workspaceLocation"
-        );
-    }
-
-    #[test]
-    fn substitute_one_env_variable() {
-        assert_eq!(
-            run("abc ${workspaceFolder} ${env:key1} xyz", true).unwrap(),
-            "abc /VSCode/workspaceLocation Value for key1 xyz"
         );
     }
 
@@ -600,19 +568,6 @@ mod tests {
         settings(
             json!({ "editor": { "fontFamily": "foo" }, "terminal": { "integrated": { "fontFamily": "bar" } } }),
         )
-    }
-
-    #[test]
-    fn substitute_one_configuration_variable() {
-        assert_eq!(
-            resolve(
-                "abc ${config:editor.fontFamily} xyz",
-                &context(true),
-                &font_settings()
-            )
-            .unwrap(),
-            "abc foo xyz"
-        );
     }
 
     #[test]

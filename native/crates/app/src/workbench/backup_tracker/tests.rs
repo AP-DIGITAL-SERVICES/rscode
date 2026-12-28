@@ -88,6 +88,47 @@ fn a_dirty_file_is_backed_up_after_a_second_and_saving_discards_it(cx: &mut Test
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+#[gpui::test]
+fn saving_a_file_during_a_backup_discards_the_in_flight_write(cx: &mut TestAppContext) {
+    let dir = scratch();
+    let (workbench, cx) = open(cx, &dir, "{}");
+    type_x(&workbench, cx);
+    let key = ("file".to_owned(), dir.join("folder").join("a.txt"));
+    // Pause after the snapshot is taken so saving can finish before the writer publishes it.
+    let (snapshot, operation) = workbench.update(cx, |workbench, _| workbench.start_text_backup(&key).unwrap());
+    backups::write(&snapshot.home, &snapshot.resource, "", None, b"previous").unwrap();
+    workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("workbench.action.files.save", vec![], window, cx));
+    cx.run_until_parked();
+    assert!(backups_of(&workbench, cx).is_empty(), "saving removes the previous backup immediately");
+    let written = snapshot.write(&key.1);
+    assert!(backups_of(&workbench, cx).is_empty(), "a cancelled snapshot must never become restorable");
+    assert!(!written);
+    workbench.update(cx, |workbench, cx| workbench.finish_text_backup(key, snapshot.version, written, cx));
+    drop(operation);
+    assert!(backups_of(&workbench, cx).is_empty());
+    assert_eq!(std::fs::read(dir.join("folder/a.txt")).unwrap(), b"xa");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[gpui::test]
+fn saving_after_backup_publication_discards_it_before_completion(cx: &mut TestAppContext) {
+    let dir = scratch();
+    let (workbench, cx) = open(cx, &dir, "{}");
+    type_x(&workbench, cx);
+    let key = ("file".to_owned(), dir.join("folder").join("a.txt"));
+    let (snapshot, operation) = workbench.update(cx, |workbench, _| workbench.start_text_backup(&key).unwrap());
+    assert!(snapshot.write(&key.1));
+    let backup = backups::resolve(&backups_of(&workbench, cx)[0]).unwrap();
+    assert_eq!(backup.meta.unwrap()["size"], 1);
+    workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("workbench.action.files.save", vec![], window, cx));
+    cx.run_until_parked();
+    assert!(backups_of(&workbench, cx).is_empty());
+    workbench.update(cx, |workbench, cx| workbench.finish_text_backup(key, snapshot.version, true, cx));
+    drop(operation);
+    assert!(backups_of(&workbench, cx).is_empty());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// workingCopyBackupTracker.test.ts 'onWillShutdown - no veto and backups saved' then 'Restore backups': a quit
 /// with hot exit backs up without asking, and the next window on the folder opens the editor dirty again.
 #[gpui::test]
@@ -111,6 +152,32 @@ fn quit_backs_up_and_the_next_window_restores(cx: &mut TestAppContext) {
     });
     assert!(dirty);
     assert_eq!(text, "xa");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// textFileEditorModel.ts `resolveFromBackup`: the restored model keeps the stat of the file its backup was taken from,
+/// so saving over a file changed on disk since then (a `git pull` between quit and restart) fails instead of overwriting it.
+#[gpui::test]
+fn a_restored_backup_does_not_save_over_a_file_changed_since(cx: &mut TestAppContext) {
+    let dir = scratch();
+    let (workbench, vcx) = open(cx, &dir, "{}");
+    type_x(&workbench, vcx);
+    workbench.update_in(vcx, |workbench, window, cx| workbench.shutdown(ShutdownReason::Quit, window, cx, |_, _, _| {}));
+    vcx.run_until_parked();
+    let path = dir.join("folder/a.txt");
+    std::fs::write(&path, "pulled").unwrap();
+    let later = std::time::SystemTime::now() + Duration::from_secs(10);
+    std::fs::File::options().write(true).open(&path).unwrap().set_modified(later).unwrap();
+
+    let (restored, vcx) = open(cx, &dir, "{}");
+    restored.update_in(vcx, |workbench, window, cx| _ = workbench.execute_command("workbench.action.files.save", vec![], window, cx));
+    vcx.run_until_parked();
+    restored.read_with(vcx, |workbench, _| {
+        let model = workbench.editors.model("file", &path).unwrap();
+        assert!(model.is_dirty());
+        assert_eq!(model.document().lines.join("\n"), "xa");
+    });
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "pulled", "the change on disk is kept");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -140,7 +207,10 @@ fn a_backup_of_a_deleted_file_restores_as_an_orphaned_model(cx: &mut TestAppCont
     let home = workbench.read_with(vcx, |workbench, _| workbench.lifecycle.backups.home.clone().unwrap());
     let gone = dir.join("folder/gone.txt");
     let resource = crate::uri::Uri::file(&gone.to_string_lossy());
-    backups::write(&home, &resource, "", Some(&json!({ "mtime": 1, "ctime": 1, "size": 1, "etag": "x", "orphaned": true })), b"kept").unwrap();
+    let stat = (UNIX_EPOCH + Duration::from_secs(1), 4);
+    let meta = file_meta(&gone, true, Some(stat)).unwrap();
+    assert_eq!(meta_stat(&meta), Some(stat));
+    backups::write(&home, &resource, "", Some(&meta), b"kept").unwrap();
 
     let (restored, vcx) = open(cx, &dir, "{}");
     let state = restored.read_with(vcx, |workbench, _| {
@@ -274,6 +344,77 @@ fn answer(message: crate::host_sync::HostMessage, value: Value, cx: &mut VisualT
 
 fn notebook_data(source: &str) -> Value {
     json!({ "metadata": {}, "cells": [{ "cellKind": 2, "language": "python", "source": source, "outputs": [], "metadata": {} }] })
+}
+
+#[gpui::test]
+fn a_resolving_notebook_keeps_its_source_after_focus_and_column_change(cx: &mut TestAppContext) {
+    let dir = scratch();
+    let path = dir.join("folder/a.tnb");
+    std::fs::write(&path, "saved").unwrap();
+    let (workbench, receiver, cx) = open_with_notebooks(cx, &dir);
+    let (source, other) = workbench.update_in(cx, |w, window, cx| {
+        let source = w.editors.id;
+        let tab = w.editors.active_tab().unwrap().model_id;
+        let other = w.add_group_beside(crate::editor_grid::Direction::Right);
+        w.focus_group(source, window, cx);
+        let uri = crate::editor::uri_value("file", &path);
+        drop(w.open_with_resolver_in_group(&uri, Some(NOTEBOOK), json!({ "pinned": true }), Some((source, tab)), window, cx));
+        (source, other)
+    });
+    cx.run_until_parked();
+    answer(next_message(&receiver, "resolveTextContent"), json!("saved"), cx);
+    workbench.update_in(cx, |w, window, cx| {
+        w.add_group_beside(crate::editor_grid::Direction::Left);
+        w.focus_group(other, window, cx);
+    });
+    answer(next_message(&receiver, "$dataToNotebook"), notebook_data("x"), cx);
+    workbench.read_with(cx, |w, _| {
+        let shown = |group| w.editors.group_tabs(group).0.iter().any(|tab| tab.document().scheme == crate::notebook::NOTEBOOK_EDITOR_SCHEME);
+        assert!(shown(source));
+        assert!(!shown(other));
+        assert_eq!(w.editors.id, other);
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn closing_the_notebooks_source_does_not_publish_it_or_detach_the_existing_view(cx: &mut TestAppContext) {
+    let dir = scratch();
+    let path = dir.join("folder/a.tnb");
+    std::fs::write(&path, "saved").unwrap();
+    let resource = crate::editor::uri_value("file", &path);
+    let key = crate::notebook::uri_string(&resource);
+    let (workbench, receiver, cx) = open_with_notebooks(cx, &dir);
+    let source = workbench.update_in(cx, |w, window, cx| {
+        let origin = (w.editors.id, w.editors.active_tab().unwrap().model_id);
+        let args = [json!({"id": "port.old-notebook-view"}), json!("port.old-notebook-view"), json!({}), json!({})];
+        drop(w.handle_custom_editors_request("$registerTextEditorProvider", &args, window, cx));
+        drop(w.open_custom_editor("port.old-notebook-view".into(), resource.clone(), None, json!({"position": 0, "pinned": true}), window, cx));
+        origin
+    });
+    cx.run_until_parked();
+    answer(next_message(&receiver, "$resolveCustomEditor"), Value::Null, cx);
+    let outcome = workbench.update_in(cx, |w, window, cx| {
+        assert!(w.webview_panels.panels.iter().any(|panel| panel.view_type == "port.old-notebook-view"));
+        w.open_with_resolver_in_group(&resource, Some(NOTEBOOK), json!({"pinned": true}), Some(source), window, cx)
+    });
+    let crate::commands::Outcome::Pending(mut reply) = outcome else { panic!("pending notebook open") };
+    cx.run_until_parked();
+    answer(next_message(&receiver, "resolveTextContent"), json!("saved"), cx);
+    workbench.update_in(cx, |w, _, cx| {
+        let origin = w.editors.editors.iter().position(|editor| editor.model_id == source.1).unwrap();
+        w.editors.close(origin);
+        w.editors_changed(cx);
+    });
+    answer(next_message(&receiver, "$dataToNotebook"), notebook_data("x"), cx);
+    let Some(Err(error)) = reply.try_recv().unwrap() else { panic!("closed origin must refuse the change") };
+    assert_eq!(error["message"], "The source editor was closed");
+    workbench.read_with(cx, |w, _| {
+        assert!(w.host.notebooks.model(&key).is_none() && !w.host.notebooks.held.contains(&key));
+        assert!(w.webview_panels.panels.iter().any(|panel| panel.view_type == "port.old-notebook-view"));
+    });
+    assert!(!receiver.try_iter().any(|message| message.method == "$acceptDocumentAndEditorsDelta"));
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// notebookEditorModel.ts with workingCopyBackupTracker.ts: a dirty notebook backs up the serializer's bytes as a
@@ -465,5 +606,62 @@ fn a_folder_registers_its_backups_by_its_uri(cx: &mut TestAppContext) {
     assert_eq!(std::fs::read_to_string(backups::workspaces_file(&user_data)).unwrap(), expected);
     let home = workbench.read_with(vcx, |workbench, _| workbench.lifecycle.backups.home.clone()).unwrap();
     assert_eq!(home, user_data.join("Backups").join(exthost::session::workspace_id(&config::workspace::Workspace::open_uri(vfs))));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// rscode#240: windowsMainService.ts `openInBrowserWindow` picks an empty window's backup folder before the window
+/// loads, so its workspace storage is opened for it: a restored window's own, else the first empty window backup the
+/// last session left, else a new one; `start_backups` then registers that same folder.
+#[gpui::test]
+fn an_empty_window_backs_up_in_the_folder_its_storage_was_opened_for(cx: &mut TestAppContext) {
+    let dir = scratch();
+    let user_data = dir.join("user");
+    assert_eq!(empty_window_backup_folder(&user_data, Some(&user_data.join("Backups/1791315756173")), &[]), "1791315756173");
+    let new = empty_window_backup_folder(&user_data, None, &[]);
+    assert!(new.parse::<u128>().is_ok(), "`Date.now()` plus up to a second: {new}");
+    std::fs::create_dir_all(user_data.join("Backups/1700000000000/file")).unwrap();
+    std::fs::write(user_data.join("Backups/1700000000000/file/a"), "file:///a {}\nx").unwrap();
+    backups::register(&user_data, "emptyWindows", json!({ "backupFolder": "1700000000000" }));
+    assert_eq!(empty_window_backup_folder(&user_data, None, &[]), "1700000000000", "the last session's empty window backup");
+
+    let theme = load_theme(&[scan_extension(&Path::new(env!("VSCODE_SRC")).join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), user_data.join("User"), None)));
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, Path::new(env!("VSCODE_SRC")).to_path_buf(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
+    let folder = empty_window_backup_folder(&user_data, Some(&user_data.join("Backups/1791315756173")), &[]);
+    workbench.update_in(cx, |workbench, window, cx| workbench.start_backups(&user_data, Some(user_data.join("Backups").join(&folder)), window, cx));
+    workbench.read_with(cx, |workbench, _| assert_eq!(workbench.lifecycle.backups.home, Some(user_data.join("Backups/1791315756173"))));
+    let workspaces: Value = serde_json::from_str(&std::fs::read_to_string(user_data.join("Backups/workspaces.json")).unwrap()).unwrap();
+    assert_eq!(workspaces["emptyWindows"], json!([{ "backupFolder": "1700000000000" }, { "backupFolder": "1791315756173" }]));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// rscode#240: File > New Window beside an open empty window does not take that window's backup folder, and with it
+/// its workspace storage: windowsMainService.ts `openInBrowserWindow` gives it a new `createEmptyWorkspaceIdentifier`.
+#[gpui::test]
+fn a_new_empty_window_does_not_take_an_open_windows_backup_folder(cx: &mut TestAppContext) {
+    let dir = scratch();
+    let user_data = dir.join("user");
+    std::fs::create_dir_all(user_data.join("Backups/1700000000000/untitled")).unwrap();
+    std::fs::write(user_data.join("Backups/1700000000000/untitled/a"), "untitled:Untitled-1\nx").unwrap();
+    backups::register(&user_data, "emptyWindows", json!({ "backupFolder": "1700000000000" }));
+    let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), user_data.join("User"), None)));
+    let open_empty_window = |cx: &mut TestAppContext| {
+        let folder = cx.update(|cx| empty_window_backup_folder(&user_data, None, &backup_folders_in_use(cx)));
+        let theme = load_theme(&[scan_extension(&Path::new(env!("VSCODE_SRC")).join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let settings = settings.clone();
+        let window = cx.add_window(|_, cx| Workbench::new(theme, Path::new(env!("VSCODE_SRC")).to_path_buf(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
+        window.update(cx, |workbench, window, cx| workbench.start_backups(&user_data, Some(user_data.join("Backups").join(&folder)), window, cx)).unwrap();
+        folder
+    };
+    let first = open_empty_window(cx);
+    assert_eq!(first, "1700000000000", "the first window takes the last session's empty window backup");
+    let second = open_empty_window(cx);
+    assert_ne!(second, first, "the second window gets a folder of its own");
+    assert!(second.parse::<u128>().is_ok(), "`Date.now()` plus up to a second: {second}");
+    let mut in_use = cx.update(|cx| backup_folders_in_use(cx));
+    in_use.sort();
+    let mut expected = vec![first, second];
+    expected.sort();
+    assert_eq!(in_use, expected);
     std::fs::remove_dir_all(&dir).unwrap();
 }

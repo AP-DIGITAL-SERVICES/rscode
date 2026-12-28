@@ -25,9 +25,13 @@ impl DefaultLogLevels {
     }
 }
 
-/// environmentService.argvResource: `<home>/<product dataFolderName>/argv.json`.
+/// environmentService.argvResource: `<portable>/argv.json` in portable mode, else
+/// `<home>/<product dataFolderName>/argv.json`.
 pub fn argv_file(home: &Path) -> PathBuf {
-    home.join(".rscode/argv.json")
+    match crate::portable::data() {
+        Some(portable) => portable.join("argv.json"),
+        None => home.join(".rscode/argv.json"),
+    }
 }
 
 /// mainImpl.ts `createDefaultArgvConfigSync`, when the file is missing; an existing one is left as it is. The example

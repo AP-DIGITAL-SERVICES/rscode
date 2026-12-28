@@ -91,6 +91,7 @@ test.skipIf(skip)('the files sit where VS Code\'s package puts them, owned by ro
 	}
 	expect(read('usr/share/applications/com.rokartur.rscode.desktop')).toContain('Exec=/usr/share/rscode/rscode %F\n');
 	expect(read('usr/share/applications/com.rokartur.rscode.desktop')).toContain('StartupWMClass=com.rokartur.rscode\n');
+	expect(read('usr/share/applications/com.rokartur.rscode.desktop')).toContain('MimeType=inode/directory;application/x-rscode-workspace;\n');
 	expect(read('usr/share/applications/com.rokartur.rscode.UrlHandler.desktop')).toContain('Exec=/usr/share/rscode/rscode --open-url %U\n');
 	expect(read('usr/share/applications/com.rokartur.rscode.UrlHandler.desktop')).toContain('MimeType=x-scheme-handler/rscode;\n');
 	expect(read('usr/share/bash-completion/completions/rscode')).toBe('complete -F _rscode rscode\n');

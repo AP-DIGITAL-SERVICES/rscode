@@ -152,7 +152,7 @@ fn a_failed_move_in_puts_the_installed_app_back() {
 #[ignore = "needs the packages of port/tools/release/update-check"]
 fn the_packaged_builds_verify_as_the_update_check_expects() {
     let packages = PathBuf::from(std::env::var("UPDATE_CHECK_PACKAGES").expect("UPDATE_CHECK_PACKAGES"));
-    let installed_n = packages.join("N/VSRustium.app");
+    let installed_n = packages.join("N/RSCode.app");
     let dir = scratch("packages");
     // package-app names the zip by version and platform: the one zip in the package's folder.
     let zip = |name: &str| std::fs::read_dir(packages.join(name)).unwrap().map(|entry| entry.unwrap().path()).find(|path| path.extension().is_some_and(|ext| ext == "zip")).unwrap();
@@ -171,7 +171,7 @@ fn the_packaged_builds_verify_as_the_update_check_expects() {
 
     // The helper on an installed N whose update cannot move in: N is put back, still valid.
     std::fs::create_dir_all(dir.join("Applications")).unwrap();
-    let installed = dir.join("Applications/VSRustium.app");
+    let installed = dir.join("Applications/RSCode.app");
     assert!(Command::new("ditto").arg(&installed_n).arg(&installed).status().unwrap().success());
     let mut exited = Command::new("true").spawn().unwrap();
     exited.wait().unwrap();
@@ -181,12 +181,15 @@ fn the_packaged_builds_verify_as_the_update_check_expects() {
     assert!(Command::new("chflags").arg("nouchg").arg(&staged).status().unwrap().success());
     assert!(format!("{:#}", swapped.unwrap_err()).contains("the installed app was put back"));
     verify_signature(&installed, &installed_n).unwrap();
-    let version = Command::new("plutil").args(["-extract", "CFBundleShortVersionString", "raw"]).arg(installed.join("Contents/Info.plist")).output().unwrap();
-    assert_eq!(String::from_utf8_lossy(&version.stdout).trim(), "1.147.0");
+    // product.json, not the plist: the bundle carries the display version (1.147.0.<release>) for macOS update checkers.
+    let version = |app: &Path| -> String {
+        let product: serde_json::Value = serde_json::from_slice(&std::fs::read(app.join("Contents/Resources/app/product.json")).unwrap()).unwrap();
+        product["version"].as_str().unwrap().to_owned()
+    };
+    assert_eq!(version(&installed), "1.147.0");
     // And with the update movable, the helper installs it.
     apply_update(&args).unwrap();
     verify_signature(&installed, &installed_n).unwrap();
-    let version = Command::new("plutil").args(["-extract", "CFBundleShortVersionString", "raw"]).arg(installed.join("Contents/Info.plist")).output().unwrap();
-    assert_eq!(String::from_utf8_lossy(&version.stdout).trim(), "1.148.0");
-    assert!(!dir.join("Applications/.VSRustium.app.old").exists());
+    assert_eq!(version(&installed), "1.148.0");
+    assert!(!dir.join("Applications/.RSCode.app.old").exists());
 }

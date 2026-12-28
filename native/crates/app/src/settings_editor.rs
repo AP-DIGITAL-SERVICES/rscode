@@ -1031,7 +1031,7 @@ pub fn fix_setting_links(text: &str, linkify: bool) -> String {
 /// `renderSettingMarkdown`: the description with its setting links fixed, as a trusted markdown string.
 pub fn description_blocks(description: &str) -> Vec<Block> {
     let value = fix_setting_links(description, true);
-    crate::markdown::parse(&MarkdownString { value: &value, is_trusted: &Value::Bool(true), support_theme_icons: false })
+    crate::markdown::parse(&MarkdownString { value: &value, is_trusted: &Value::Bool(true), support_theme_icons: false, support_html: false })
 }
 
 /// `matchesAllTags` with the setting's `tags` set: its schema tags, `modified` when configured and `hasPolicy`

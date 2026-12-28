@@ -60,7 +60,11 @@ impl Workbench {
             }
             "$setOptions" => {
                 let Some(inset) = self.inset_mut(handle) else { return Outcome::error("Unknown inset") };
-                inset.content_options = arg(1);
+                let options = arg(1);
+                if options == inset.content_options {
+                    return Outcome::done();
+                }
+                inset.content_options = options;
                 if let Some(webview) = &inset.webview {
                     webview.set_local_resource_roots(local_resource_roots(&inset.content_options));
                 }
@@ -145,7 +149,7 @@ impl Workbench {
             return;
         }
         let events = self.webview_events(window, cx);
-        let pre = self.app_root.join("src/vs/workbench/contrib/webview/browser/pre");
+        let pre = webview::pre_dir(&self.app_root);
         let styles = self.webview_styles();
         for index in created {
             let inset = &mut self.webview_panels.insets[index];

@@ -125,5 +125,5 @@ function openWork() {
 		return '';
 	}
 	const parts = [...workItems].filter(([, c]) => c.open > 0).map(([milestone, c]) => `${c.open} for ${workNames[milestone]}`);
-	return `${workOpen} work items are still open: ${parts.join(', ')}. `;
+	return `${workOpen} work ${workOpen === 1 ? "item is" : "items are"} still open: ${parts.join(', ')}. `;
 }

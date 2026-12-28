@@ -252,7 +252,13 @@ fn folding_and_color_limits_warn_with_a_configure_command(cx: &mut TestAppContex
     let (workbench, cx) = open(cx, "limit-folding");
     workbench.update(cx, |workbench, _| {
         let editor = workbench.editors.active_mut().unwrap();
-        editor.text_model_mut().document.lines = (0..12).flat_map(|_| ["a".to_string(), "  b".to_string()]).collect();
+        let end = {
+            let document = editor.document();
+            let line = document.lines.len() - 1;
+            crate::editor::Position::new(line, document.lines[line].chars().count())
+        };
+        let text = "a\n  b\n".repeat(12);
+        editor.execute_edits(vec![(crate::editor::Position::default(), end, text.trim_end_matches('\n').to_owned(), false)], None, crate::editor::EditReason::Unknown("test"));
         editor.folding_limit = 10;
         editor.refresh_folding_ranges();
         let model_id = workbench.editors.active().unwrap().model_id;

@@ -40,18 +40,16 @@ impl FrameWake {
         self.changed.notify_all();
     }
 
-    pub(crate) fn wait(&self, stopped: &AtomicBool, device_notifications: bool) -> bool {
+    fn wait(&self, stopped: &AtomicBool, timeout: Option<Duration>) -> bool {
+        let deadline = timeout.map(|duration| Instant::now() + duration);
         let mut pending = self.pending.lock();
         while !*pending && !stopped.load(Ordering::Acquire) {
-            if device_notifications {
+            if let Some(deadline) = deadline {
+                if self.changed.wait_until(&mut pending, deadline).timed_out() {
+                    break;
+                }
+            } else {
                 self.changed.wait(&mut pending);
-            } else if self
-                .changed
-                .wait_for(&mut pending, Duration::from_secs(1))
-                .timed_out()
-            {
-                // Keep recovery available if Windows cannot register a device notification.
-                break;
             }
         }
         if stopped.load(Ordering::Acquire) {
@@ -62,10 +60,30 @@ impl FrameWake {
     }
 }
 
+fn poll_interval(device_notifications: bool, recheck_cloaked: bool) -> Option<Duration> {
+    if recheck_cloaked {
+        // DWM can uncloak a window without sending it a show or restore message.
+        Some(Duration::from_millis(250))
+    } else if !device_notifications {
+        // Keep recovery available if Windows cannot register a device notification.
+        Some(Duration::from_secs(1))
+    } else {
+        None
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FrameVisibility {
+    Hidden,
+    Cloaked,
+    Presentable,
+}
+
 pub(crate) struct FramePass {
     pub(crate) presentable: bool,
     pub(crate) changed: bool,
     pub(crate) redraw: bool,
+    pub(crate) recheck_cloaked: bool,
 }
 
 pub(crate) struct FrameRequest {
@@ -98,14 +116,17 @@ impl FrameRequest {
         self.wake.request();
     }
 
-    pub(crate) fn poll(&self, is_presentable: impl FnOnce() -> bool) -> FramePass {
-        let presentable = is_presentable();
+    pub(crate) fn poll(&self, visibility: impl FnOnce() -> FrameVisibility) -> FramePass {
+        let visibility = visibility();
+        let presentable = visibility == FrameVisibility::Presentable;
         let requested = presentable && self.take();
         let changed = self.presentable.swap(presentable, Ordering::Relaxed) != presentable;
         FramePass {
             presentable,
             changed,
             redraw: presentable && (requested || changed),
+            recheck_cloaked: visibility == FrameVisibility::Cloaked
+                && self.pending.load(Ordering::Acquire),
         }
     }
 
@@ -127,8 +148,9 @@ impl Worker {
         Self { wake, device_wake }
     }
 
-    pub(crate) fn wait(&self, stopped: &AtomicBool) -> bool {
-        self.wake.wait(stopped, self.device_wake.is_some())
+    pub(crate) fn wait(&self, stopped: &AtomicBool, recheck_cloaked: bool) -> bool {
+        let timeout = poll_interval(self.device_wake.is_some(), recheck_cloaked);
+        self.wake.wait(stopped, timeout)
     }
 
     /// Registers for removal of the device that replaced a lost one.
@@ -303,7 +325,7 @@ pub(crate) fn update_manipulation(handler: &DirectManipulationHandler) {
 
 #[cfg(test)]
 mod tests {
-    use super::{FrameRequest, FrameWake};
+    use super::{FrameRequest, FrameVisibility::*, FrameWake, poll_interval};
     use std::{
         sync::{
             Arc,
@@ -321,14 +343,14 @@ mod tests {
             let request = FrameRequest::new(wake.clone());
             if requested {
                 request.request();
-                assert!(wake.wait(&AtomicBool::new(false), true));
+                assert!(wake.wait(&AtomicBool::new(false), None));
             }
             if consumed {
                 assert!(request.take());
             }
             request.wake_for_frame();
             assert!(*wake.pending.lock());
-            assert!(wake.wait(&AtomicBool::new(false), true));
+            assert!(wake.wait(&AtomicBool::new(false), None));
             assert!(request.take());
             assert!(!request.take());
             assert!(!*wake.pending.lock());
@@ -340,17 +362,70 @@ mod tests {
         let wake = Arc::new(FrameWake::default());
         let request = FrameRequest::new(wake.clone());
         request.wake_for_frame();
-        assert!(wake.wait(&AtomicBool::new(false), true));
-        assert!(!request.poll(|| false).redraw);
+        assert!(wake.wait(&AtomicBool::new(false), None));
+        assert!(!request.poll(|| Hidden).redraw);
         for _ in 0..100 {
             request.request();
             assert!(!*wake.pending.lock());
         }
         request.wake_for_frame();
         assert!(*wake.pending.lock());
-        assert!(wake.wait(&AtomicBool::new(false), true));
-        assert!(request.poll(|| true).redraw);
-        assert!(!request.poll(|| true).redraw);
+        assert!(wake.wait(&AtomicBool::new(false), None));
+        assert!(request.poll(|| Presentable).redraw);
+        assert!(!request.poll(|| Presentable).redraw);
+    }
+
+    #[test]
+    fn a_parked_frame_redraws_once_after_uncloak_without_another_wake() {
+        let wake = Arc::new(FrameWake::default());
+        let request = FrameRequest::new(wake.clone());
+        let stop = Arc::new(AtomicBool::new(false));
+        request.wake_for_frame();
+        assert!(wake.wait(&stop, None));
+        let pass = request.poll(|| Cloaked);
+        assert!(!pass.redraw);
+        let timeout = poll_interval(true, pass.recheck_cloaked);
+        assert_eq!(timeout, Some(Duration::from_millis(250)));
+        assert!(!*wake.pending.lock());
+
+        let (tx, rx) = mpsc::channel();
+        let worker = {
+            let wake = wake.clone();
+            let stop = stop.clone();
+            thread::spawn(move || {
+                let started = std::time::Instant::now();
+                let ready = wake.wait(&stop, timeout);
+                tx.send((ready, started.elapsed())).unwrap();
+            })
+        };
+        let result = rx.recv_timeout(Duration::from_secs(2));
+        stop.store(true, Ordering::Release);
+        wake.request();
+        worker.join().unwrap();
+        let (ready, elapsed) = result.expect("a cloaked frame must be rechecked");
+        assert!(ready);
+        assert!(
+            elapsed >= Duration::from_millis(200),
+            "early wake after {elapsed:?}"
+        );
+        let visible = request.poll(|| Presentable);
+        assert!(visible.redraw);
+        assert!(!visible.recheck_cloaked);
+        assert!(!request.poll(|| Presentable).redraw);
+    }
+
+    #[test]
+    fn only_cloaked_windows_with_pending_frames_need_a_recheck() {
+        let request = FrameRequest::new(Arc::new(FrameWake::default()));
+        assert!(!request.poll(|| Cloaked).recheck_cloaked);
+        request.request();
+        assert!(!request.poll(|| Hidden).recheck_cloaked);
+        assert!(request.poll(|| Cloaked).recheck_cloaked);
+        assert!(request.poll(|| Cloaked).recheck_cloaked);
+        assert!(!request.poll(|| Hidden).recheck_cloaked);
+        assert_eq!(poll_interval(true, false), None);
+        assert_eq!(poll_interval(false, false), Some(Duration::from_secs(1)));
+        assert_eq!(poll_interval(false, true), Some(Duration::from_millis(250)));
     }
 
     #[test]
@@ -358,10 +433,10 @@ mod tests {
         let wake = Arc::new(FrameWake::default());
         let request = FrameRequest::new(wake.clone());
         request.wake_for_frame();
-        assert!(wake.wait(&AtomicBool::new(false), true));
+        assert!(wake.wait(&AtomicBool::new(false), None));
         let hidden = request.poll(|| {
             request.wake_for_frame();
-            false
+            Hidden
         });
         assert!(!hidden.redraw);
         assert!(*wake.pending.lock());
@@ -372,11 +447,11 @@ mod tests {
     fn restoring_a_window_redraws_once_even_if_another_window_woke_the_worker() {
         let request = FrameRequest::new(Arc::new(FrameWake::default()));
         request.wake_for_frame();
-        assert!(request.poll(|| true).redraw);
+        assert!(request.poll(|| Presentable).redraw);
         request.request();
-        assert!(!request.poll(|| false).redraw);
-        assert!(request.poll(|| true).redraw);
-        assert!(!request.poll(|| true).redraw);
+        assert!(!request.poll(|| Hidden).redraw);
+        assert!(request.poll(|| Presentable).redraw);
+        assert!(!request.poll(|| Presentable).redraw);
     }
 
     #[test]
@@ -389,7 +464,7 @@ mod tests {
         assert!(first.take());
         assert!(!first.take());
         assert!(!second.take());
-        assert!(wake.wait(&AtomicBool::new(false), true));
+        assert!(wake.wait(&AtomicBool::new(false), None));
         assert!(!*wake.pending.lock());
     }
 
@@ -402,7 +477,7 @@ mod tests {
             let wake = wake.clone();
             let stop = stop.clone();
             thread::spawn(move || {
-                tx.send(wake.wait(&stop, true)).unwrap();
+                tx.send(wake.wait(&stop, None)).unwrap();
             })
         };
         assert!(matches!(
@@ -425,7 +500,7 @@ mod tests {
             let wake = wake.clone();
             let tx = tx.clone();
             thread::spawn(move || {
-                tx.send((old, wake.wait(&stop, true))).unwrap();
+                tx.send((old, wake.wait(&stop, None))).unwrap();
             })
         });
         old_stop.store(true, Ordering::Release);

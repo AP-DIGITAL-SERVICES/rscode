@@ -34,24 +34,28 @@ mkdir -p "$dir/src" "$dir/native"
 TOOL_DIR="$(cd "$(dirname "$0")" && pwd)"
 RSCODE_SDK_PATH="$(cd "$TOOL_DIR/../../../native/crates/rscode_sdk" && pwd)"
 
+# Escape a value for a JSON string in the generated manifest (backslash and double quote), so a
+# display name containing `"` does not produce invalid JSON.
+json_escape() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
+
 # --- package.json: hybrid manifest (FR-020, design §9.1) ---
 cat > "$dir/package.json" <<EOF
 {
-  "name": "$name",
-  "displayName": "$display_name",
+  "name": "$(json_escape "$name")",
+  "displayName": "$(json_escape "$display_name")",
   "description": "A hybrid Rust-native extension",
   "version": "0.1.0",
-  "publisher": "$publisher",
+  "publisher": "$(json_escape "$publisher")",
   "license": "Apache-2.0",
   "engines": { "vscode": "^1.96.0" },
   "categories": ["Other"],
-  "activationEvents": ["onCommand:$publisher.$name.hello"],
+  "activationEvents": ["onCommand:$(json_escape "$publisher.$name.hello")"],
   "main": "./out/extension.js",
   "contributes": {
     "commands": [
       {
-        "command": "$publisher.$name.hello",
-        "title": "$display_name: Hello"
+        "command": "$(json_escape "$publisher.$name.hello")",
+        "title": "$(json_escape "$display_name: Hello")"
       }
     ]
   },
@@ -85,7 +89,10 @@ function activate(context) {
 function deactivate() {}
 module.exports = { activate, deactivate };
 EOF
-sed -i '' "s/\$PUBLISHER/$publisher/g; s/\$NAME/$name/g; s/\$DISPLAY_NAME/$display_name/g" "$dir/src/extension.js"
+# Portable in-place edit: `sed -i ''` is BSD-only and `sed -i` needs a suffix on BSD, so write a temp
+# file and move it (works on both macOS and Linux, no backup file left behind).
+sed "s/\\\$PUBLISHER/$publisher/g; s/\\\$NAME/$name/g; s/\\\$DISPLAY_NAME/$display_name/g" "$dir/src/extension.js" > "$dir/src/extension.js.tmp"
+mv "$dir/src/extension.js.tmp" "$dir/src/extension.js"
 
 # --- src/lib.rs: the Rust source, one implementation for both tiers ---
 crate_name="${name//-/_}"
