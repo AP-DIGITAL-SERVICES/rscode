@@ -4797,6 +4797,13 @@ export const workspace = {
         return folders.length ? folders : undefined;
     },
 
+    // extHost.api.impl.ts `workspaceFile`: the `.code-workspace` file of a workspace window, from the
+    // workspace data's `configuration` (undefined for a single folder or an empty window).
+    get workspaceFile() {
+        const configuration = state.workspace && state.workspace.configuration;
+        return configuration ? Uri.revive(configuration) : undefined;
+    },
+
     get name() {
         return state.workspaceName || undefined;
     },
