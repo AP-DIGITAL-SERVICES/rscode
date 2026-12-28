@@ -1026,6 +1026,10 @@ export const TerminalExitReason = { Unknown: 0, Shutdown: 1, Process: 2, User: 3
 
 // vscode.d.ts `EnvironmentVariableMutatorType` (extHostTypes.ts): how a collection mutator merges.
 export const EnvironmentVariableMutatorType = { Replace: 1, Append: 2, Prepend: 3 };
+
+// vscode.d.ts `TerminalShellExecutionCommandLineConfidence` (extHostTypes.ts): how sure the shell is
+// about the command line it detected.
+export const TerminalShellExecutionCommandLineConfidence = { Low: 0, Medium: 1, High: 2 };
 export const UIKind = { Desktop: 1, Web: 2 };
 export const ExtensionMode = { Production: 1, Development: 2, Test: 3 };
 export const ExtensionKind = { UI: 1, Workspace: 2 };
@@ -1441,6 +1445,212 @@ onFeed('ExtHostTerminalService', '$acceptProcessResize', ([instanceId, columns, 
 onFeed('ExtHostTerminalService', '$acceptProcessShutdown', ([instanceId]) => {
     const entry = entryForInstance(instanceId);
     if (entry && entry.pty && typeof entry.pty.close === 'function') entry.pty.close();
+});
+
+// ---------------------------------------------------------------------------------------------
+// Shell integration (MainThreadTerminalShellIntegration): upstream extHostTerminalShellIntegration.ts.
+// The parent reports the shell's detected commands and their output (`$shellIntegrationChange`,
+// `$cwdChange`, `$shellExecutionStart`/`Data`/`End`, `$closeTerminal`); this builds the
+// `TerminalShellIntegration` on the terminal and the `TerminalShellExecution` objects, whose
+// `read()` is an async iterable of the execution's output. `executeCommand` sends the line back and
+// returns an execution the matching `$shellExecutionStart` will adopt.
+// ---------------------------------------------------------------------------------------------
+const onDidChangeTerminalShellIntegration = new EventEmitter();
+const onDidStartTerminalShellExecution = new EventEmitter();
+const onDidEndTerminalShellExecution = new EventEmitter();
+const shellIntegrations = new Map();
+
+const SHELL_CONFIDENCE_HIGH = 2;
+
+// A single execution's output stream. Every `read()` gets an iterator that replays the whole buffer
+// (so a reader started after the command finished still sees its output) and completes when the
+// execution ends; `flush()` resolves once every started reader has drained, so the end event fires
+// only after the data events.
+function makeExecutionDataStream() {
+    const chunks = [];
+    let ended = false;
+    let readers = 0;
+    let flushWaiters = [];
+    const pumps = [];
+    function maybeFlush() {
+        if (ended && readers === 0) {
+            const waiters = flushWaiters;
+            flushWaiters = [];
+            for (const resolve of waiters) resolve();
+        }
+    }
+    return {
+        emitData(data) { chunks.push(data); for (const pump of pumps) pump(); },
+        endExecution() { ended = true; for (const pump of pumps) pump(); maybeFlush(); },
+        createIterable() {
+            let index = 0;
+            let finished = false;
+            let waiters = [];
+            function compute() {
+                if (index < chunks.length) return { value: chunks[index++], done: false };
+                if (ended) return { value: undefined, done: true };
+                return null;
+            }
+            function finish() { if (!finished) { finished = true; readers--; maybeFlush(); } }
+            function pump() {
+                while (waiters.length) {
+                    const result = compute();
+                    if (!result) return;
+                    const resolve = waiters.shift();
+                    if (result.done) finish();
+                    resolve(result);
+                }
+            }
+            pumps.push(pump);
+            const iterator = {
+                next() { const result = compute(); if (result) { if (result.done) finish(); return Promise.resolve(result); } return new Promise(resolve => waiters.push(resolve)); },
+                return() { finish(); return Promise.resolve({ value: undefined, done: true }); },
+            };
+            return { [Symbol.asyncIterator]() { readers++; return iterator; } };
+        },
+        flush() { if (ended && readers === 0) return Promise.resolve(); return new Promise(resolve => flushWaiters.push(resolve)); },
+    };
+}
+
+function emptyAsyncIterable() {
+    return { [Symbol.asyncIterator]() { return { next() { return Promise.resolve({ value: undefined, done: true }); } }; } };
+}
+
+function makeShellExecution(commandLine, cwd) {
+    let currentCommandLine = commandLine;
+    let dataStream;
+    let isEnded = false;
+    function ensureStream() { if (!dataStream) dataStream = makeExecutionDataStream(); return dataStream; }
+    const value = {
+        get commandLine() { return currentCommandLine; },
+        get cwd() { return cwd; },
+        read() {
+            if (isEnded && !dataStream) return emptyAsyncIterable();
+            return ensureStream().createIterable();
+        },
+    };
+    return {
+        value,
+        emitData(data) { if (!isEnded) ensureStream().emitData(data); },
+        endExecution(commandLineForEvent) { if (commandLineForEvent) currentCommandLine = commandLineForEvent; if (dataStream) dataStream.endExecution(); isEnded = true; },
+        flush() { return dataStream ? dataStream.flush() : Promise.resolve(); },
+    };
+}
+
+function makeShellIntegration(entry, supportsExecuteCommand) {
+    const pendingExecutions = [];
+    let currentExecution;
+    let cwdUri;
+    function fireEnd(execution, exitCode) {
+        onDidEndTerminalShellExecution.fire({ terminal: entry.value, shellIntegration: value, execution: execution.value, exitCode });
+    }
+    const value = {
+        get cwd() { return cwdUri; },
+        get env() { return undefined; },
+        // extHostTerminalShellIntegration.ts `executeCommand`: a line, or an executable plus args
+        // (an argument with whitespace and no quotes is quoted). The call is sent to the parent and an
+        // execution returned at once; the matching `$shellExecutionStart` adopts it.
+        executeCommand(commandLineOrExecutable, args) {
+            if (!supportsExecuteCommand) throw new Error('This terminal does not support the executeCommand API.');
+            let commandLineValue = commandLineOrExecutable;
+            if (args) {
+                for (const arg of args) {
+                    const wrapInQuotes = !/["'`]/.test(arg) && /\s/.test(arg);
+                    commandLineValue += wrapInQuotes ? ' "' + arg + '"' : ' ' + arg;
+                }
+            }
+            rpc('MainThreadTerminalShellIntegration', '$executeCommand', entry.instanceId, commandLineValue).catch(() => {});
+            const commandLine = { value: commandLineValue, confidence: SHELL_CONFIDENCE_HIGH, isTrusted: true };
+            const execution = makeShellExecution(commandLine, cwdUri);
+            pendingExecutions.push(execution);
+            return execution.value;
+        },
+    };
+    return {
+        value,
+        setCwd(cwd) {
+            const next = cwd === null || cwd === undefined ? undefined : Uri.file(cwd);
+            const changed = cwdUri ? !next || cwdUri.toString() !== next.toString() : cwdUri !== next;
+            if (changed) {
+                cwdUri = next;
+                onDidChangeTerminalShellIntegration.fire({ terminal: entry.value, shellIntegration: value });
+            }
+        },
+        startShellExecution(commandLine, cwd) {
+            if (currentExecution) {
+                currentExecution.endExecution(undefined);
+                const previous = currentExecution;
+                currentExecution = undefined;
+                previous.flush().then(() => fireEnd(previous, undefined));
+            }
+            let execution;
+            if (commandLine.confidence === SHELL_CONFIDENCE_HIGH) {
+                for (let i = 0; i < pendingExecutions.length; i++) {
+                    if (pendingExecutions[i].value.commandLine.value === commandLine.value) {
+                        execution = pendingExecutions[i];
+                        pendingExecutions.splice(i, 1);
+                        break;
+                    }
+                }
+            } else {
+                execution = pendingExecutions.shift();
+            }
+            if (!execution) execution = makeShellExecution(commandLine, cwd || cwdUri);
+            currentExecution = execution;
+            onDidStartTerminalShellExecution.fire({ terminal: entry.value, shellIntegration: value, execution: execution.value });
+        },
+        emitData(data) { if (currentExecution) currentExecution.emitData(data); },
+        endShellExecution(commandLine, exitCode) {
+            if (!currentExecution) return;
+            currentExecution.endExecution(commandLine);
+            const execution = currentExecution;
+            currentExecution = undefined;
+            execution.flush().then(() => fireEnd(execution, exitCode));
+        },
+    };
+}
+
+function shellIntegrationFor(entry, supportsExecuteCommand) {
+    let integration = shellIntegrations.get(entry.instanceId);
+    if (!integration) {
+        integration = makeShellIntegration(entry, supportsExecuteCommand);
+        shellIntegrations.set(entry.instanceId, integration);
+        entry.shellIntegration = integration.value;
+    }
+    return integration;
+}
+
+onFeed('ExtHostTerminalShellIntegration', '$shellIntegrationChange', ([instanceId, supportsExecuteCommand]) => {
+    const entry = entryForInstance(instanceId);
+    if (!entry) return;
+    const integration = shellIntegrationFor(entry, supportsExecuteCommand !== false);
+    onDidChangeTerminalShellIntegration.fire({ terminal: entry.value, shellIntegration: integration.value });
+});
+
+onFeed('ExtHostTerminalShellIntegration', '$cwdChange', ([instanceId, cwd]) => {
+    const entry = entryForInstance(instanceId);
+    if (entry) shellIntegrationFor(entry, true).setCwd(cwd);
+});
+
+onFeed('ExtHostTerminalShellIntegration', '$shellExecutionStart', ([instanceId, supportsExecuteCommand, commandLineValue, confidence, isTrusted, cwd]) => {
+    const entry = entryForInstance(instanceId);
+    if (!entry) return;
+    const integration = shellIntegrationFor(entry, supportsExecuteCommand !== false);
+    integration.startShellExecution({ value: commandLineValue, confidence: confidence, isTrusted: isTrusted }, cwd === null || cwd === undefined ? undefined : Uri.file(cwd));
+});
+
+onFeed('ExtHostTerminalShellIntegration', '$shellExecutionData', ([instanceId, data]) => {
+    const entry = entryForInstance(instanceId);
+    if (entry) shellIntegrationFor(entry, true).emitData(data);
+});
+
+onFeed('ExtHostTerminalShellIntegration', '$shellExecutionEnd', ([instanceId, commandLineValue, confidence, isTrusted, exitCode]) => {
+    const entry = entryForInstance(instanceId);
+    if (entry) shellIntegrationFor(entry, true).endShellExecution({ value: commandLineValue, confidence: confidence, isTrusted: isTrusted }, exitCode === null || exitCode === undefined ? undefined : exitCode);
+});
+
+onFeed('ExtHostTerminalShellIntegration', '$closeTerminal', ([instanceId]) => {
+    shellIntegrations.delete(instanceId);
 });
 
 function lineCharToOffset(lines, eol, line, character) {
@@ -3253,6 +3463,9 @@ export const window = {
     onDidChangeTerminalState: onDidChangeTerminalState.event,
     onDidWriteTerminalData: onDidWriteTerminalData.event,
     onDidChangeTerminalDimensions: onDidChangeTerminalDimensions.event,
+    onDidChangeTerminalShellIntegration: onDidChangeTerminalShellIntegration.event,
+    onDidStartTerminalShellExecution: onDidStartTerminalShellExecution.event,
+    onDidEndTerminalShellExecution: onDidEndTerminalShellExecution.event,
 
     // Singleton declared next to ColorThemeKind above; event never fires until a theme feed lands.
     get activeColorTheme() {
@@ -5514,6 +5727,7 @@ export const defaultExport = {
     ProgressLocation,
     TerminalExitReason,
     EnvironmentVariableMutatorType,
+    TerminalShellExecutionCommandLineConfidence,
     UIKind,
     ExtensionMode,
     ExtensionKind,
