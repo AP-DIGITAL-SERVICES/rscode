@@ -1432,6 +1432,15 @@ export const commands = {
             if (!isUri(uri)) return Promise.reject(new Error('Invalid arguments'));
             return rpc('MainThreadCommands', '$executeCommand', '_executeFoldingRangeProvider', [uriComponents(uri)]).then(list => list ? list.map(foldingRangeFromDto) : undefined);
         }
+        // extHostCommands.ts `_doExecuteCommand`: a command registered in this host (any extension of
+        // it) runs here and keeps the arguments exactly as the caller passed them — object identity
+        // included — while the parent only records the `onCommand:` activation event, fired without
+        // awaiting. Round-tripping such a command through the parent serialized its arguments and lost
+        // that identity (`registerTextEditorCommand`'s `args[3] === commands` in commands.test.ts).
+        if (commandHandlers.has(command)) {
+            rpc('MainThreadCommands', '$fireCommandActivationEvent', command).catch(() => {});
+            return Promise.resolve().then(() => invokeCommandHandler(command, args));
+        }
         return rpc('MainThreadCommands', '$executeCommand', command, args);
     },
 
@@ -4116,9 +4125,48 @@ onFeed('ExtHostWorkspace', '$handleTextSearchResult', ([result, requestId]) => {
     if (sink) sink(result);
 });
 
-onFeed('ExtHostConfiguration', '$acceptConfigurationChanged', (change, data) => {
+// The section a configuration change reports as affected: a changed key equals the section, sits under
+// it, or is one of its parents (a change to `editor` affects `editor.fontSize`).
+function configurationKeysAffect(changedKeys, section) {
+    for (const key of changedKeys || []) {
+        if (key === section || key.startsWith(section + '.') || section.startsWith(key + '.')) return true;
+    }
+    return false;
+}
+
+// The language id of a `ConfigurationScope` (a Uri, a document, or `{ uri, languageId }`), for matching
+// a change's `[language]` override (extHostConfiguration.ts `ConfigurationChangeEvent`).
+function configurationScopeLanguage(scope) {
+    if (!scope || typeof scope !== 'object') return undefined;
+    if (typeof scope.languageId === 'string') return scope.languageId;
+    const uri = isUri(scope) ? scope : scope.uri;
+    const document = uri ? makeTextDocument(uriKeyOf(uri)) : undefined;
+    return document && document.languageId;
+}
+
+// extHostConfiguration.ts `$acceptConfigurationChanged(data, change)`: the runtime stored the new
+// `IConfigurationData`; this fires `onDidChangeConfiguration` with an `affectsConfiguration`. `onFeed`
+// hands the args as one array, so the pair must be destructured: naming the parameters positionally
+// bound the change to the data slot and blanked the whole configuration after any write (the defaults
+// were lost, so `getConfiguration('farboo')` returned nothing after a setting was written).
+onFeed('ExtHostConfiguration', '$acceptConfigurationChanged', ([data, change]) => {
     state.configuration = data;
-    onDidChangeConfiguration.fire({ affectsConfiguration: (section) => !!change[section] });
+    const keys = (change && change.keys) || [];
+    const overrides = (change && change.overrides) || [];
+    onDidChangeConfiguration.fire({
+        affectsConfiguration(section, scope) {
+            if (!section) return true;
+            if (configurationKeysAffect(keys, section)) return true;
+            const language = configurationScopeLanguage(scope);
+            if (!language) return false;
+            for (const entry of overrides) {
+                const identifier = Array.isArray(entry) ? entry[0] : entry && entry.identifier;
+                const overrideKeys = Array.isArray(entry) ? entry[1] : entry && entry.keys;
+                if (identifier === language && configurationKeysAffect(overrideKeys, section)) return true;
+            }
+            return false;
+        },
+    });
 });
 
 // extHostDocuments.ts `$acceptEncodingChanged`: the parent's `onDidChangeEncoding`. Sets the store
