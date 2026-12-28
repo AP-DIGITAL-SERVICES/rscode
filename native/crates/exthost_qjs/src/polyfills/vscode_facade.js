@@ -41,11 +41,47 @@ function isUri(thing) {
     return thing instanceof Uri || (thing && typeof thing === 'object' && thing._tag === 'uri');
 }
 
+// `URI.revive`: a wire `UriComponents` (`{ "$mid": 1, scheme, authority, path, query, fragment }`), an
+// already-revived `Uri`, or a plain string, as the API's `Uri`. Nullish stays undefined so a tab DTO
+// that omits an optional uri never aborts the fold.
+function reviveUri(value) {
+    if (value === undefined || value === null) return undefined;
+    return Uri.revive(value);
+}
+
+// Upstream `paths.posix.normalize` (base/common/path.ts) for `URI.joinPath`: collapse `//`, resolve `.` and
+// `..`, keep a leading `/`. The api's `Uri.joinPath(file, '../new/name')` must not leave a literal `..`,
+// or the file service reads the target as being *inside* the source folder.
+function normalizePosixPath(path) {
+    const isAbsolute = path.startsWith('/');
+    const segments = [];
+    for (const segment of path.split('/')) {
+        if (segment === '' || segment === '.') continue;
+        if (segment === '..') {
+            if (segments.length && segments[segments.length - 1] !== '..') segments.pop();
+            else if (!isAbsolute) segments.push('..');
+        } else {
+            segments.push(segment);
+        }
+    }
+    const joined = segments.join('/');
+    if (isAbsolute) return '/' + joined;
+    return joined || '.';
+}
+
 export class Uri {
     constructor(scheme, authority, path, query, fragment) {
         this.scheme = scheme || '';
         this.authority = authority || '';
-        this.path = path || '';
+        // base/common/uri.ts `_referenceResolution`: for `http`/`https`/`file` an empty path is `/` and a
+        // path without a leading `/` gets one, so `Uri.parse('http://a.com').toString()` is
+        // `http://a.com/` (a link's target keeps the slash the api-tests expect).
+        const resolved = path || '';
+        if (this.scheme === 'http' || this.scheme === 'https' || this.scheme === 'file') {
+            this.path = resolved === '' ? '/' : (resolved[0] === '/' ? resolved : '/' + resolved);
+        } else {
+            this.path = resolved;
+        }
         this.query = query || '';
         this.fragment = fragment || '';
         this._tag = 'uri';
@@ -53,34 +89,12 @@ export class Uri {
 
     static parse(value, strict) {
         if (typeof value !== 'string') throw new TypeError('Uri.parse expects a string');
-        const hash = value.indexOf('#');
-        const fragment = hash >= 0 ? value.slice(hash + 1) : '';
-        let rest = hash >= 0 ? value.slice(0, hash) : value;
-        const schemeMatch = rest.match(/^([a-zA-Z][a-zA-Z0-9+\-.]*):/);
-        if (!schemeMatch) throw new Error('URI malformed');
-        const scheme = schemeMatch[1];
-        rest = rest.slice(schemeMatch[0].length);
-        let authority = '';
-        let path = '';
-        let query = '';
-        if (rest.startsWith('//')) {
-            const authEnd = rest.indexOf('/', 2);
-            if (authEnd < 0) {
-                authority = rest.slice(2);
-                rest = '';
-            } else {
-                authority = rest.slice(2, authEnd);
-                rest = rest.slice(authEnd);
-            }
-        }
-        const q = rest.indexOf('?');
-        if (q >= 0) {
-            query = rest.slice(q + 1);
-            path = rest.slice(0, q);
-        } else {
-            path = rest;
-        }
-        return new Uri(scheme, authority, path, query, fragment);
+        // base/common/uri.ts `_regexp`: the scheme, authority, path, query and fragment are each
+        // optional, so a scheme-less string (`Uri.parse('/foo/bar')`) is a path-only URI with an empty
+        // scheme; the old code threw `URI malformed` for one.
+        const match = /^(([^:/?#]+?):)?(\/\/([^/?#]*))?([^?#]*)(\?([^#]*))?(#(.*))?/.exec(value);
+        if (!match) throw new Error('URI malformed');
+        return new Uri(match[2] || '', match[4] || '', match[5] || '', match[7] || '', match[9] || '');
     }
 
     static file(path) {
@@ -97,7 +111,8 @@ export class Uri {
             else if (p) p = p + '/' + s;
             else p = s;
         }
-        return new Uri(base.scheme, base.authority, p.replace(/\/+/g, '/'), base.query, base.fragment);
+        // Upstream `URI.joinPath` joins with `paths.posix.join`, which resolves `.` and `..`.
+        return new Uri(base.scheme, base.authority, normalizePosixPath(p), base.query, base.fragment);
     }
 
     static from(thing) {
@@ -106,6 +121,13 @@ export class Uri {
             return new Uri(thing.scheme, thing.authority, thing.path, thing.query, thing.fragment);
         }
         throw new Error('Invalid URI argument');
+    }
+
+    // Upstream `URI.revive`: a value from the main thread is either a serialized `UriComponents`
+    // object (`{ $mid, scheme, authority, path, query, fragment }`, what `main_thread_files.rs::uri`
+    // sends) or, in the facade's own tests, a URI string. Accept both.
+    static revive(thing) {
+        return typeof thing === 'string' ? Uri.parse(thing) : Uri.from(thing);
     }
 
     static isUri(thing) {
@@ -160,10 +182,40 @@ export class Uri {
 // anchor extension reads (`context.extensionUri.fsPath`) to locate its bundled CLI.
 globalThis.__rscodeUri = Uri;
 
+// extHostTypes.ts `RelativePattern`: a glob anchored at a folder. `baseUri` names the folder, `pattern` the
+// glob; `toJSON` is the `IRelativePatternDto` the search converters send over the wire.
+export class RelativePattern {
+    constructor(base, pattern) {
+        if (typeof pattern !== 'string') throw new Error('pattern');
+        if (typeof base === 'string') {
+            this.baseUri = Uri.file(base);
+        } else if (isUri(base)) {
+            this.baseUri = base;
+        } else if (base && base.uri) {
+            this.baseUri = base.uri;
+        } else {
+            throw new Error('base');
+        }
+        this.pattern = pattern;
+    }
+
+    get base() {
+        return this.baseUri.fsPath;
+    }
+
+    toJSON() {
+        return { pattern: this.pattern, base: this.base, baseUri: this.baseUri.toJSON() };
+    }
+}
+
+
 export class Position {
     constructor(line, character) {
-        this.line = line | 0;
-        this.character = character | 0;
+        // extHostTypes/position.ts stores the raw coordinates (it rejects only negatives). A bitwise
+        // `| 0` here would truncate a `Number.MAX_VALUE` coordinate to 0, collapsing a whole-document
+        // `Range(0, 0, MAX_VALUE, MAX_VALUE)` (issue #6281) to an empty range; coerce without truncating.
+        this.line = Number(line) || 0;
+        this.character = Number(character) || 0;
     }
 
     static isPosition(thing) {
@@ -216,8 +268,8 @@ export class Range {
             this.start = new Position(startLineOrStart.line, startLineOrStart.character);
             this.end = new Position(startCharacterOrEnd.line, startCharacterOrEnd.character);
         } else {
-            this.start = new Position(startLineOrStart | 0, startCharacterOrEnd | 0);
-            this.end = new Position(endLine | 0, endCharacter | 0);
+            this.start = new Position(startLineOrStart, startCharacterOrEnd);
+            this.end = new Position(endLine, endCharacter);
         }
     }
 
@@ -273,8 +325,8 @@ export class Selection extends Range {
             anchor = anchorLineOrAnchor;
             active = anchorCharacterOrActive;
         } else {
-            anchor = new Position(anchorLineOrAnchor | 0, anchorCharacterOrActive | 0);
-            active = new Position(activeLine | 0, activeCharacter | 0);
+            anchor = new Position(anchorLineOrAnchor, anchorCharacterOrActive);
+            active = new Position(activeLine, activeCharacter);
         }
         super(anchor, active);
         this.anchor = anchor;
@@ -350,6 +402,14 @@ export class TextEdit {
         return new TextEdit(range, '');
     }
 
+    // upstream extHostTypes/textEdit.ts `TextEdit.setEndOfLine`: an edit that carries only the new EOL — an empty
+    // range replaced by nothing, with `newEol` set. `workspaceEditDto` maps `newEol` to the wire `EndOfLineSequence`.
+    static setEndOfLine(eol) {
+        const edit = new TextEdit(new Range(new Position(0, 0), new Position(0, 0)), '');
+        edit.newEol = eol;
+        return edit;
+    }
+
     static isTextEdit(thing) {
         return thing instanceof TextEdit || (thing && typeof thing === 'object' && Range.isRange(thing.range) && typeof thing.newText === 'string');
     }
@@ -359,11 +419,70 @@ export class TextEdit {
     }
 }
 
+// extHostTextEditor.ts `TextEditorEdit`: the callback edits collect into one `$tryApplyEdits` call for the
+// editor's document, each range clamped to the document; `insert`/`delete` force marker movement, `replace`
+// does not. `finalize` freezes the builder, so a use after the callback throws, as upstream.
+class TextEditorEdit {
+    constructor(document, options) {
+        this._document = document;
+        this._documentVersionId = document.version;
+        this._undoStopBefore = options.undoStopBefore;
+        this._undoStopAfter = options.undoStopAfter;
+        this._collectedEdits = [];
+        this._setEndOfLine = undefined;
+        this._finalized = false;
+    }
+
+    finalize() {
+        this._finalized = true;
+        return {
+            documentVersionId: this._documentVersionId,
+            edits: this._collectedEdits,
+            setEndOfLine: this._setEndOfLine,
+            undoStopBefore: this._undoStopBefore,
+            undoStopAfter: this._undoStopAfter,
+        };
+    }
+
+    _throwIfFinalized() {
+        if (this._finalized) throw new Error('Edit is only valid while callback runs');
+    }
+
+    replace(location, value) {
+        this._throwIfFinalized();
+        let range;
+        if (Position.isPosition(location)) range = new Range(location, location);
+        else if (Range.isRange(location)) range = location;
+        else throw new Error('Unrecognized location');
+        this._pushEdit(range, value, false);
+    }
+
+    insert(location, value) {
+        this._throwIfFinalized();
+        this._pushEdit(new Range(location, location), value, true);
+    }
+
+    delete(location) {
+        this._throwIfFinalized();
+        if (!Range.isRange(location)) throw new Error('Unrecognized location');
+        this._pushEdit(location, null, true);
+    }
+
+    _pushEdit(range, text, forceMoveMarkers) {
+        this._collectedEdits.push({ range: this._document.validateRange(range), text, forceMoveMarkers });
+    }
+
+    setEndOfLine(endOfLine) {
+        this._throwIfFinalized();
+        if (endOfLine !== EndOfLine.LF && endOfLine !== EndOfLine.CRLF) throw new Error('endOfLine');
+        this._setEndOfLine = endOfLine;
+    }
+}
+
 export class WorkspaceEdit {
     constructor() {
         this._entries = [];
     }
-
     replace(uri, range, newText) {
         this._entries.push(['replace', isUri(uri) ? uri.toString() : uri, range, newText]);
     }
@@ -372,8 +491,45 @@ export class WorkspaceEdit {
         this._entries.push(['insert', isUri(uri) ? uri.toString() : uri, position, newText]);
     }
 
-    delete(uri) {
-        this._entries.push(['delete', isUri(uri) ? uri.toString() : uri]);
+    // upstream workspaceEdit.ts `WorkspaceEdit.set(uri, edits)`: replace every edit of one resource with the given
+    // `TextEdit`/`SnippetTextEdit`s. Each edit becomes a `text` entry carrying its EOL (from a `TextEdit.setEndOfLine`
+    // marker) or its snippet flags, which `workspaceEditDto` maps to the wire DTO.
+    set(uri, textEdits) {
+        const key = isUri(uri) ? uri.toString() : uri;
+        for (const edit of textEdits || []) {
+            if (SnippetTextEdit.isSnippetTextEdit(edit)) {
+                this._entries.push(['text', key, {
+                    range: edit.range,
+                    text: edit.snippet ? edit.snippet.value : '',
+                    insertAsSnippet: true,
+                    keepWhitespace: !!edit.keepWhitespace,
+                }]);
+            } else {
+                const entry = { range: edit.range, text: edit.newText };
+                if (typeof edit.newEol === 'number') entry.eol = edit.newEol === EndOfLine.CRLF ? 1 : 0;
+                this._entries.push(['text', key, entry]);
+            }
+        }
+    }
+
+    // upstream workspaceEdit.ts `WorkspaceEdit.delete(uri, range)` deletes the text in `range`: it is
+    // `replace(uri, range, '')`, a text edit, never a resource deletion (that is `deleteFile`).
+    delete(uri, range) {
+        this.replace(uri, range, '');
+    }
+
+    // extHostBulkEdits `WorkspaceEdit.createFile`/`renameFile`/`deleteFile`: the resource operations the parent's
+    // bulk edit service runs (`IWorkspaceFileEditDto`), each with its `WorkspaceEditEntryMetadata` options.
+    createFile(uri, options) {
+        this._entries.push(['createFile', isUri(uri) ? uri.toString() : uri, options || {}]);
+    }
+
+    renameFile(oldUri, newUri, options) {
+        this._entries.push(['renameFile', isUri(oldUri) ? oldUri.toString() : oldUri, isUri(newUri) ? newUri.toString() : newUri, options || {}]);
+    }
+
+    deleteFile(uri, options) {
+        this._entries.push(['deleteFile', isUri(uri) ? uri.toString() : uri, options || {}]);
     }
 
     has(uri) {
@@ -483,10 +639,13 @@ export class ThemeIcon {
         this.id = id;
         this.color = color;
     }
-
-    static File = new ThemeIcon('file');
-    static Folder = new ThemeIcon('folder');
 }
+
+// vscode.d.ts `ThemeIcon.File`/`Folder`: assigned outside the class body (like CodeActionKind.*),
+// because the guest engine does not evaluate `static x = ...` class fields — leaving them undefined
+// made `ThemeIcon.File instanceof ThemeIcon` false (the `types` api-test).
+ThemeIcon.File = new ThemeIcon('file');
+ThemeIcon.Folder = new ThemeIcon('folder');
 
 // vscode.d.ts `ColorThemeKind`: the numeric enum `window.activeColorTheme.kind` reports.
 // The facade has no theme RPC feed yet (task 42's port.anchor smoke path is the first consumer
@@ -526,6 +685,7 @@ CodeActionKind.QuickFix = new CodeActionKind('quickfix');
 CodeActionKind.Refactor = new CodeActionKind('refactor');
 CodeActionKind.RefactorExtract = new CodeActionKind('refactor.extract');
 CodeActionKind.RefactorInline = new CodeActionKind('refactor.inline');
+CodeActionKind.RefactorMove = new CodeActionKind('refactor.move');
 CodeActionKind.RefactorRewrite = new CodeActionKind('refactor.rewrite');
 CodeActionKind.Source = new CodeActionKind('source');
 CodeActionKind.SourceOrganizeImports = new CodeActionKind('source.organizeImports');
@@ -593,17 +753,28 @@ export class CompletionItem {
     }
 }
 
+// `escapeMarkdownSyntaxTokens` (`base/common/htmlContent.ts`): backslash every markdown syntax token and
+// every leading `-` of a list line, so plain text appended through `appendText` renders literally.
+function escapeMarkdownSyntaxTokens(text) {
+    return text.replace(/[\\`*_{}[\]()#+!~]/g, '\\$&').replace(/^([ \t]*)-/gm, '$1\\-');
+}
+
 export class MarkdownString {
     constructor(value, supportThemeIcons) {
         this.value = value || '';
         this.supportThemeIcons = !!supportThemeIcons;
         this.supportHtml = false;
+        // `isTrusted` defaults to `undefined`, as upstream's base MarkdownString leaves it (the vscode
+        // facade's `isTrusted` setter accepts a boolean or trusted-options object).
+        this.isTrusted = undefined;
         this.baseUri = undefined;
-        this.isTrusted = false;
     }
 
     appendText(value) {
-        this.value += value;
+        this.value += escapeMarkdownSyntaxTokens(value)
+            .replace(/([ \t]+)/g, (_match, g1) => '&nbsp;'.repeat(g1.length))
+            .replace(/\>/gm, '\\>')
+            .replace(/\n/g, '\n\n');
         return this;
     }
 
@@ -612,15 +783,117 @@ export class MarkdownString {
         return this;
     }
 
-    appendCodeblock(value, language) {
-        this.value += '```' + (language || '') + '\n' + value + '\n```';
+    appendCodeblock(code, language) {
+        this.value += '\n```' + (language || '') + '\n' + code + '\n```\n';
         return this;
+    }
+
+    static isMarkdownString(thing) {
+        if (thing instanceof MarkdownString) {
+            return true;
+        }
+        if (!thing || typeof thing !== 'object') {
+            return false;
+        }
+        return thing.appendCodeblock && thing.appendMarkdown && thing.appendText && thing.value !== undefined;
     }
 }
 
 export class SnippetString {
     constructor(value) {
+        this._tabstop = 1;
         this.value = value || '';
+    }
+
+    static isSnippetString(thing) {
+        return thing instanceof SnippetString || (!!thing && typeof thing === 'object' && typeof thing.value === 'string');
+    }
+
+    // extHostTypes/snippetString.ts `_escape`.
+    static _escape(value) {
+        return value.replace(/\$|}|\\/g, '\\$&');
+    }
+
+    appendText(string) {
+        this.value += SnippetString._escape(string);
+        return this;
+    }
+
+    appendTabstop(number = this._tabstop++) {
+        this.value += '$';
+        this.value += number;
+        return this;
+    }
+
+    appendPlaceholder(value, number = this._tabstop++) {
+        if (typeof value === 'function') {
+            const nested = new SnippetString();
+            nested._tabstop = this._tabstop;
+            value(nested);
+            this._tabstop = nested._tabstop;
+            value = nested.value;
+        } else {
+            value = SnippetString._escape(value);
+        }
+        this.value += '${';
+        this.value += number;
+        this.value += ':';
+        this.value += value;
+        this.value += '}';
+        return this;
+    }
+
+    appendChoice(values, number = this._tabstop++) {
+        const value = values.map(s => s.replace(/[|\\,]/g, '\\$&')).join(',');
+        this.value += '${';
+        this.value += number;
+        this.value += '|';
+        this.value += value;
+        this.value += '|}';
+        return this;
+    }
+
+    appendVariable(name, defaultValue) {
+        if (typeof defaultValue === 'function') {
+            const nested = new SnippetString();
+            nested._tabstop = this._tabstop;
+            defaultValue(nested);
+            this._tabstop = nested._tabstop;
+            defaultValue = nested.value;
+        } else if (typeof defaultValue === 'string') {
+            defaultValue = defaultValue.replace(/\$|}/g, '\\$&');
+        }
+        this.value += '${';
+        this.value += name;
+        if (defaultValue) {
+            this.value += ':';
+            this.value += defaultValue;
+        }
+        this.value += '}';
+        return this;
+    }
+}
+
+// upstream extHostTypes/snippetTextEdit.ts: a text edit whose text is a snippet. `workspaceEditDto` sends its
+// `insertAsSnippet`/`keepWhitespace` flags, which the workbench's snippet controller reads.
+export class SnippetTextEdit {
+    static isSnippetTextEdit(thing) {
+        if (thing instanceof SnippetTextEdit) return true;
+        if (!thing) return false;
+        return Range.isRange(thing.range) && SnippetString.isSnippetString(thing.snippet);
+    }
+
+    static replace(range, snippet) {
+        return new SnippetTextEdit(range, snippet);
+    }
+
+    static insert(position, snippet) {
+        return SnippetTextEdit.replace(new Range(position, position), snippet);
+    }
+
+    constructor(range, snippet) {
+        this.range = range;
+        this.snippet = snippet;
     }
 }
 
@@ -631,10 +904,6 @@ export class DocumentDropOrPasteEditKind {
     constructor(value) {
         this.value = value || '';
     }
-
-    static Empty = new DocumentDropOrPasteEditKind('');
-    static Text = new DocumentDropOrPasteEditKind('text');
-    static TextUpdateImports = new DocumentDropOrPasteEditKind('text.updateImports');
 
     append(...parts) {
         return new DocumentDropOrPasteEditKind(this.value ? [this.value, ...parts].join('.') : parts.join('.'));
@@ -655,6 +924,11 @@ export class DocumentDropOrPasteEditKind {
     }
 }
 
+// Assigned outside the class body: the guest engine does not evaluate `static x = ...` fields.
+DocumentDropOrPasteEditKind.Empty = new DocumentDropOrPasteEditKind('');
+DocumentDropOrPasteEditKind.Text = new DocumentDropOrPasteEditKind('text');
+DocumentDropOrPasteEditKind.TextUpdateImports = new DocumentDropOrPasteEditKind('text.updateImports');
+
 export const TerminalCompletionItemKind = {
     File: 0, Folder: 1, Method: 2, Alias: 3, Argument: 4,
     Option: 5, OptionValue: 6, Flag: 7, SymbolicLinkFile: 8,
@@ -664,19 +938,36 @@ export const TerminalCompletionItemKind = {
 
 export const ExternalUriOpenerPriority = { None: 0, Option: 1, Default: 2, Preferred: 3 };
 
+// `files.ts markAsFileSystemProviderError`: the wire `name` of a provider error is `<code> (FileSystemError)`
+// with the *provider* code (`FileNotFound` -> `EntryNotFound`), not the API terminator. The host reads that
+// name back with `toFileSystemProviderErrorCode`, so it must carry the provider spelling.
+const FS_PROVIDER_CODE = {
+    FileExists: 'EntryExists',
+    FileNotFound: 'EntryNotFound',
+    FileNotADirectory: 'EntryNotADirectory',
+    FileIsADirectory: 'EntryIsADirectory',
+    FileExceedsStorageQuota: 'EntryExceedsStorageQuota',
+    FileTooLarge: 'EntryTooLarge',
+    FileWriteLocked: 'EntryWriteLocked',
+    NoPermissions: 'NoPermissions',
+    Unavailable: 'Unavailable',
+    Unknown: 'Unknown',
+};
+
 export class FileSystemError extends Error {
-    constructor(messageOrUri, code, name) {
+    constructor(messageOrUri, code) {
         super(typeof messageOrUri === 'string' ? messageOrUri : `FileSystemError`);
-        this.name = name || 'FileSystemError';
-        this.code = code || '';
+        // `code` keeps the API terminator (`FileNotFound`); `name` carries the provider name for the wire.
+        this.code = code || 'Unknown';
+        this.name = this.code === 'Unknown' || !FS_PROVIDER_CODE[this.code] ? 'FileSystemError' : `${FS_PROVIDER_CODE[this.code]} (FileSystemError)`;
     }
 
-    static FileExists(messageOrUri) { return new FileSystemError(messageOrUri, 'FileExists', 'FileExists'); }
-    static FileNotFound(messageOrUri) { return new FileSystemError(messageOrUri, 'FileNotFound', 'FileNotFound'); }
-    static FileNotADirectory(messageOrUri) { return new FileSystemError(messageOrUri, 'FileNotADirectory', 'FileNotADirectory'); }
-    static FileIsADirectory(messageOrUri) { return new FileSystemError(messageOrUri, 'FileIsADirectory', 'FileIsADirectory'); }
-    static NoPermissions(messageOrUri) { return new FileSystemError(messageOrUri, 'NoPermissions', 'NoPermissions'); }
-    static Unavailable(messageOrUri) { return new FileSystemError(messageOrUri, 'Unavailable', 'Unavailable'); }
+    static FileExists(messageOrUri) { return new FileSystemError(messageOrUri, 'FileExists'); }
+    static FileNotFound(messageOrUri) { return new FileSystemError(messageOrUri, 'FileNotFound'); }
+    static FileNotADirectory(messageOrUri) { return new FileSystemError(messageOrUri, 'FileNotADirectory'); }
+    static FileIsADirectory(messageOrUri) { return new FileSystemError(messageOrUri, 'FileIsADirectory'); }
+    static NoPermissions(messageOrUri) { return new FileSystemError(messageOrUri, 'NoPermissions'); }
+    static Unavailable(messageOrUri) { return new FileSystemError(messageOrUri, 'Unavailable'); }
 }
 
 export const ViewColumn = {
@@ -694,6 +985,13 @@ export const ViewColumn = {
 };
 
 export const EndOfLine = { LF: 1, CRLF: 2 };
+// extHostTypes.ts `TextEditorLineNumbersStyle` and editorOptions.ts `TextEditorCursorStyle` values.
+export const TextEditorLineNumbersStyle = { Off: 0, On: 1, Relative: 2, Interval: 3 };
+export const TextEditorCursorStyle = { Line: 1, Block: 2, Underline: 3, LineThin: 4, BlockOutline: 5, UnderlineThin: 6 };
+// searchExtTypes.ts `ExcludeSettingOptions`: whether a search honors `files.exclude` and `search.exclude`.
+export const ExcludeSettingOptions = { None: 1, FilesExclude: 2, SearchAndFilesExclude: 3 };
+// extHostTypes.ts `TextDocumentSaveReason`: Manual = 1, AfterDelay = 2, FocusOut = 3.
+export const TextDocumentSaveReason = { Manual: 1, AfterDelay: 2, FocusOut: 3 };
 export const ConfigurationTarget = { Global: 1, Workspace: 2, WorkspaceFolder: 3 };
 export const TreeItemCollapsibleState = { None: 0, Collapsed: 1, Expanded: 2 };
 
@@ -709,7 +1007,11 @@ export class TreeItem {
 }
 
 export const QuickPickItemKind = { Separator: -1, Default: 0 };
+// `QuickInputButtons.Back` (upstream `quickInput.ts`): the one built-in button, its handle -1.
+export const QuickInputButtons = { Back: { iconPath: { id: 'arrow-left' }, tooltip: 'Back' } };
 export const StatusBarAlignment = { Left: 0, Right: 1 };
+// extHostTypes.ts `InputBoxValidationSeverity`: the severity of an `InputBoxValidationMessage`.
+export const InputBoxValidationSeverity = { Info: 1, Warning: 2, Error: 3 };
 export const ProgressLocation = { SourceControl: 1, Window: 10, Notification: 15 };
 export const UIKind = { Desktop: 1, Web: 2 };
 export const ExtensionMode = { Production: 1, Development: 2, Test: 3 };
@@ -740,6 +1042,18 @@ function rangeToDto(range) {
     };
 }
 
+// extHostTypeConverters.Range.to: the parent's 1-based IRange to an API Range.
+function rangeFromDto(dto) {
+    return new Range((dto.startLineNumber || 1) - 1, (dto.startColumn || 1) - 1, (dto.endLineNumber || 1) - 1, (dto.endColumn || 1) - 1);
+}
+
+// extHostTypeConverters.DocumentLink.to: a parent `ILink` (`{range, url?, tooltip?}`) to a DocumentLink.
+function documentLinkFromDto(dto) {
+    const link = new DocumentLink(rangeFromDto(dto.range), dto.url ? Uri.parse(dto.url) : undefined);
+    if (dto.tooltip !== undefined) link.tooltip = dto.tooltip;
+    return link;
+}
+
 // SerializedDocumentFilter: a language string, or the filter object as the parent scores it.
 function selectorToDto(selector) {
     const entries = Array.isArray(selector) ? selector : [selector];
@@ -755,11 +1069,37 @@ function folderFromUri(uri) {
 
 const commandHandlers = new Map();
 
-registerHostHandler('ExtHostCommands', '$executeContributedCommand', (args) => {
-    const [id, commandArgs] = args || [];
+// extHostCommands.ts `_executeContributedCommand`: the handler runs with the arguments spread, in this
+// host for a command the extension registered (identity preserved) or for one the parent forwarded.
+function invokeCommandHandler(id, args) {
     const fn = commandHandlers.get(id);
     if (!fn) throw new Error(`command '${id}' not found`);
-    return fn.apply(undefined, commandArgs || []);
+    return fn.apply(undefined, args);
+}
+
+registerHostHandler('ExtHostCommands', '$executeContributedCommand', (args) => {
+    // extHostCommands.ts `$executeContributedCommand(id, ...args)`: the parent sends the command id
+    // first and each argument after it (main_thread_commands.rs folds `[id, ...args]`), so the callback
+    // gets the arguments spread, not a single array.
+    const [id, ...commandArgs] = args || [];
+    return invokeCommandHandler(id, commandArgs);
+});
+
+// extHostQuickOpen.ts `$validateInput`: the parent asks the open input box's `validateInput` about a
+// value. Returns the string, a `{ content, severity }` message, or nothing when there is no validator.
+let activeInputValidate;
+registerHostHandler('ExtHostQuickOpen', '$validateInput', ([input]) => {
+    if (typeof activeInputValidate !== 'function') return undefined;
+    return Promise.resolve(activeInputValidate(input)).then(result => {
+        if (!result || typeof result === 'string') return result;
+        // extHostQuickOpen.ts maps an `InputBoxValidationMessage` to `{ content, severity }`; the
+        // parent's `blocks_accept` reads severity Error (3) to reject the accept.
+        const severity = result.severity === InputBoxValidationSeverity.Info ? 1
+            : result.severity === InputBoxValidationSeverity.Warning ? 2
+            : result.severity === InputBoxValidationSeverity.Error ? 3
+            : result.message ? 3 : 0;
+        return { content: result.message, severity };
+    });
 });
 
 export const commands = {
@@ -778,17 +1118,62 @@ export const commands = {
     },
 
     executeCommand(command, ...args) {
+        // extHostApiCommands.ts / extHostTypeConverters.ts: `vscode.open` and `vscode.diff` are API
+        // commands whose `columnOrOptions` argument the extension host converts (ViewColumn.from +
+        // TextEditorOpenOptions.from) before the workbench's `_workbench.open`/`_workbench.diff` run.
+        // Upstream registers them at the API boundary, so the validation and the conversion belong
+        // here, not in the workbench: route straight to the internal command. A rejected promise is
+        // upstream's `Invalid arguments` on a bad arg, and a `void` result crosses the wire as `null`.
+        if (command === 'vscode.open') {
+            const [resource, columnOrOptions, label] = args;
+            if (!(isUri(resource) || (typeof resource === 'string' && /^https?:/i.test(resource)))) {
+                return Promise.reject(new Error('Invalid arguments'));
+            }
+            if (!(columnOrOptions === undefined || columnOrOptions === null || typeof columnOrOptions === 'number' || typeof columnOrOptions === 'object')) {
+                return Promise.reject(new Error('Invalid arguments'));
+            }
+            if (label !== undefined && typeof label !== 'string') return Promise.reject(new Error('Invalid arguments'));
+            return rpc('MainThreadCommands', '$executeCommand', '_workbench.open', [resource, apiOpenColumnAndOptions(columnOrOptions, true), label]).then(voidResult);
+        }
+        if (command === 'vscode.diff') {
+            const [left, right, title, columnOrOptions] = args;
+            if (!isUri(left) || !isUri(right)) return Promise.reject(new Error('Invalid arguments'));
+            if (title !== undefined && typeof title !== 'string') return Promise.reject(new Error('Invalid arguments'));
+            if (!(columnOrOptions === undefined || columnOrOptions === null || typeof columnOrOptions === 'object')) {
+                return Promise.reject(new Error('Invalid arguments'));
+            }
+            return rpc('MainThreadCommands', '$executeCommand', '_workbench.diff', [left, right, title, apiOpenColumnAndOptions(columnOrOptions, false), undefined]).then(voidResult);
+        }
+        // extHostApiCommands.ts registers `vscode.execute*Provider` at the API boundary, mapping to the
+        // workbench's internal `_execute*Provider` and converting the arguments and results. The port's
+        // workbench has the internal command; the public name must be mapped here or `executeCommand`
+        // reaches the parent with a name it never registered (`command '...' not found`).
+        if (command === 'vscode.executeLinkProvider') {
+            const [uri, linkResolveCount] = args;
+            if (!isUri(uri)) return Promise.reject(new Error('Invalid arguments'));
+            if (!(linkResolveCount === undefined || typeof linkResolveCount === 'number')) return Promise.reject(new Error('Invalid arguments'));
+            return rpc('MainThreadCommands', '$executeCommand', '_executeLinkProvider', [uriComponents(uri), linkResolveCount]).then(list => (list || []).map(documentLinkFromDto));
+        }
         return rpc('MainThreadCommands', '$executeCommand', command, args);
     },
 
     getCommands(filterInternal) {
-        return rpc('MainThreadCommands', '$getCommands', !!filterInternal).then(list => list || []);
+        // extHostCommands.ts `getCommands(filterInternal)`: the default lists internal (`_`-prefixed)
+        // commands; `filterInternal` hides them.
+        return rpc('MainThreadCommands', '$getCommands', !!filterInternal).then(list =>
+            (list || []).filter(id => !(filterInternal && typeof id === 'string' && id[0] === '_')));
     },
 
     registerTextEditorCommand(command, callback, thisArg) {
+        // extHost.api.impl.ts `registerTextEditorCommand`: the registered handler takes the active text
+        // editor (not from the command's own arguments), runs the callback inside its `edit`, and
+        // passes `(textEditor, edit, ...args)`. With no active editor the command does nothing.
         return commands.registerCommand(command, (...args) => {
-            const [textEditor, edit] = args;
-            return callback.apply(thisArg, [textEditor, edit, ...args.slice(2)]);
+            const activeTextEditor = window.activeTextEditor;
+            if (!activeTextEditor) return undefined;
+            return activeTextEditor.edit(edit => {
+                callback.apply(thisArg, [activeTextEditor, edit, ...args]);
+            });
         });
     },
 };
@@ -798,10 +1183,50 @@ const visibleEditorsChanged = new EventEmitter();
 const activeTerminalChanged = new EventEmitter();
 const closedTerminal = new EventEmitter();
 const textEditorSelectionChanged = new EventEmitter();
+const textEditorViewColumnChanged = new EventEmitter();
 
-onFeed('ExtHostDocumentsAndEditors', '$acceptDocumentsAndEditorsDelta', () => {
+// Fires once per document the delta added, with its key. `ensureDocumentData` waits on it when
+// `$tryOpenDocument` resolves before `host_sync` flushed the delta for the model it just opened.
+const documentAdded = new EventEmitter();
+
+// Fires once per editor the delta added, with its id. `showTextDocument` waits on it when
+// `$tryShowTextDocument` answers before `host_sync` flushed the delta for the editor it just opened.
+const editorAdded = new EventEmitter();
+
+onFeed('ExtHostDocumentsAndEditors', '$acceptDocumentsAndEditorsDelta', ([delta]) => {
+    for (const doc of (delta && delta.addedDocuments) || []) documentAdded.fire(uriKeyOf(doc.uri));
+    for (const editor of (delta && delta.addedEditors) || []) editorAdded.fire(editor && editor.id);
     activeEditorChanged.fire(window.activeTextEditor);
     visibleEditorsChanged.fire(window.visibleTextEditors);
+});
+
+// extHostTextEditors.ts `$acceptEditorPositionData`: each editor whose group column changed fires
+// `onDidChangeTextEditorViewColumn` with the API `ViewColumn` (1-based). The runtime feed handler
+// folded the new column into the store and kept the previous one for this comparison.
+onFeed('ExtHostEditors', '$acceptEditorPositionData', ([positions]) => {
+    if (!positions) return;
+    for (const id in positions) {
+        const ed = state.editors.get(id);
+        if (!ed || ed.viewColumnPrevious === ed.viewColumn) continue;
+        const textEditor = makeTextEditor(id);
+        if (!textEditor) continue;
+        textEditorViewColumnChanged.fire({ textEditor, viewColumn: viewColumnTo(ed.viewColumn) });
+    }
+});
+
+// extHostTextEditors.ts `$acceptEditorPropertiesChanged`: when the parent changed an editor's
+// selections, fire `onDidChangeTextEditorSelection` with the selections and the change kind mapped
+// from `data.selections.source` (extHostTypes TextEditorSelectionChangeKind.fromValue).
+onFeed('ExtHostEditors', '$acceptEditorPropertiesChanged', ([id, data]) => {
+    if (!data || !data.selections) return;
+    const ed = state.editors.get(id);
+    const textEditor = ed ? makeTextEditor(id) : undefined;
+    if (!textEditor) return;
+    textEditorSelectionChanged.fire({
+        textEditor,
+        selections: ed.selections.map(selectionFromWire),
+        kind: selectionChangeKindFromValue(data.selections.source),
+    });
 });
 
 onFeed('ExtHostTerminalService', '$acceptTerminalClosed', ([id, exitCode]) => {
@@ -828,19 +1253,26 @@ function offsetToLineChar(lines, eol, offset) {
 function makeTextDocument(key) {
     const data = state.documents.get(key);
     if (!data) return undefined;
-    const eol = data.eol === '\r\n' ? EndOfLine.CRLF : EndOfLine.LF;
+    // Upstream hands out one `ExtHostDocumentData.document` object per open document, so two reads of
+    // the same open document are `===`. Cache the api object on the store entry; a close/reopen makes
+    // a new entry (and object), while a version bump keeps the entry and the object.
+    if (data._apiDocument) return data._apiDocument;
     // The wire document uri is either the UriComponents DTO the parent renders (revived by
     // Uri.from) or, in the unit fixture, the plain string form the feed carried.
     const revivedUri = isUri(data.uri) ? data.uri : typeof data.uri === 'string' ? Uri.parse(data.uri) : Uri.from(data.uri);
-    return {
+    const apiDocument = {
         uri: revivedUri,
-        languageId: data.languageId,
-        version: data.version,
-        isDirty: !!data.isDirty,
-        isClosed: false,
-        isUntitled: false,
-        eol,
-        lineCount: data.lines.length,
+        // ExtHostDocumentData.document exposes these as live getters reading the store entry, so the
+        // cached object always reports the current language, version, dirty and line count.
+        get languageId() { return data.languageId; },
+        get version() { return data.version; },
+        get isDirty() { return !!data.isDirty; },
+        get isClosed() { return false; },
+        get isUntitled() { return revivedUri.scheme === 'untitled'; },
+        get eol() { return data.eol === '\r\n' ? EndOfLine.CRLF : EndOfLine.LF; },
+        get encoding() { return data.encoding || 'utf8'; },
+        get fileName() { return revivedUri.fsPath; },
+        get lineCount() { return data.lines.length; },
         getText(range) {
             const text = data.lines.join(data.eol);
             if (!range) return text;
@@ -866,6 +1298,33 @@ function makeTextDocument(key) {
         positionAt(offset) {
             return offsetToLineChar(data.lines, data.eol, offset);
         },
+        // extHostDocumentData.ts `_validatePosition`/`_validateRange`: an out-of-bounds position is clamped
+        // into the document (the caller keeps the original object when nothing moved), a range clamped at both
+        // ends and ordered. Used by `TextEditorEdit` before an edit crosses.
+        validatePosition(position) {
+            if (Position.isPosition(position)) {
+                if (data.lines.length === 0) return position.with(0, 0);
+                let line = position.line;
+                let character = position.character;
+                if (line < 0) return new Position(0, 0);
+                if (line >= data.lines.length) {
+                    const last = data.lines.length - 1;
+                    return new Position(last, data.lines[last].length);
+                }
+                const maxCharacter = data.lines[line].length;
+                if (character < 0) return new Position(line, 0);
+                if (character > maxCharacter) return new Position(line, maxCharacter);
+                return position;
+            }
+            return position;
+        },
+        validateRange(range) {
+            if (!Range.isRange(range)) throw new Error('Invalid argument');
+            const start = this.validatePosition(range.start);
+            const end = this.validatePosition(range.end);
+            if (start === range.start && end === range.end) return range;
+            return new Range(start.line, start.character, end.line, end.character);
+        },
         getWordRangeAtPosition(position, regex) {
             const re = regex || /[a-zA-Z0-9_]+/g;
             const line = data.lines[position.line] || '';
@@ -878,30 +1337,732 @@ function makeTextDocument(key) {
             return undefined;
         },
         save() {
-            return rpc('MainThreadDocuments', '$save', data.uri).then(() => true);
+            // extHostDocumentData.ts `save` -> `MainThreadDocuments.$trySaveDocument`; an untitled
+            // document saves to its path through the workbench's save dialog, the reply the result.
+            return rpc('MainThreadDocuments', '$trySaveDocument', uriComponents(revivedUri)).then(ok => !!ok);
         },
     };
+    data._apiDocument = apiDocument;
+    return apiDocument;
+}
+
+// extHostDocuments.ts `ensureDocumentData`: an already-open document resolves from the store; otherwise
+// `$tryOpenDocument` opens the model and the reply's canonical uri names the document the parent added.
+function ensureDocumentData(uri, options) {
+    const cached = makeTextDocument(uriKeyOf(uri));
+    if (cached && (!options || !options.encoding || cached.encoding === options.encoding)) return Promise.resolve(cached);
+    return rpc('MainThreadDocuments', '$tryOpenDocument', uriComponents(uri), options || {}).then(uriData => waitForDocument(uriKeyOf(Uri.revive(uriData))));
+}
+
+// `$tryOpenDocument` resolves with the canonical uri, but the delta that carries the document's content
+// is a separate message `host_sync` sends: wait for the `addedDocuments` delta when the store is still empty.
+function waitForDocument(key) {
+    const doc = makeTextDocument(key);
+    if (doc) return Promise.resolve(doc);
+    return new Promise(resolve => {
+        const subscription = documentAdded.event(addedKey => {
+            if (addedKey !== key) return;
+            const added = makeTextDocument(key);
+            if (!added) return;
+            subscription.dispose();
+            resolve(added);
+        });
+    });
+}
+
+// `$tryShowTextDocument` resolves with the editor's id, but the delta that carries the editor object
+// is a separate message `host_sync` sends: fall back to the `addedEditors` delta when the editor the
+// id names is not in the store yet.
+function waitForEditor(id) {
+    const editor = makeTextEditor(id);
+    if (editor) return Promise.resolve(editor);
+    return new Promise(resolve => {
+        const subscription = editorAdded.event(addedId => {
+            if (addedId !== id) return;
+            const added = makeTextEditor(id);
+            if (!added) return;
+            subscription.dispose();
+            resolve(added);
+        });
+    });
+}
+
+// extHostTextEditor.ts `ExtHostTextEditorOptions`: the API `TextEditorOptions` is a stable object of
+// accessor properties backed by the editor's resolved configuration; setting one validates the value
+// and, when it changed, pushes a bulk update to `MainThreadTextEditors.$trySetOptions`.
+function validateTabSize(value) {
+    if (value === 'auto') return 'auto';
+    if (typeof value === 'number') { const r = Math.floor(value); return r > 0 ? r : null; }
+    if (typeof value === 'string') { const r = parseInt(value, 10); return isNaN(r) ? null : (r > 0 ? r : null); }
+    return null;
+}
+
+function validateIndentSize(value) {
+    if (value === 'tabSize') return 'tabSize';
+    if (typeof value === 'number') { const r = Math.floor(value); return r > 0 ? r : null; }
+    if (typeof value === 'string') { const r = parseInt(value, 10); return isNaN(r) ? null : (r > 0 ? r : null); }
+    return null;
+}
+
+function validateInsertSpaces(value) {
+    if (value === 'auto') return 'auto';
+    return value === 'false' ? false : Boolean(value);
+}
+
+function setEditorOption(id, ed, key, raw) {
+    let value;
+    if (key === 'tabSize') { value = validateTabSize(raw); if (value === null) return; }
+    else if (key === 'indentSize') { value = validateIndentSize(raw); if (value === null) return; }
+    else if (key === 'insertSpaces') { value = validateInsertSpaces(raw); }
+    else { value = raw; }
+    const current = ed.options || {};
+    if (typeof value !== 'string' && current[key] === value) return;
+    if (ed.options) ed.options[key] = value;
+    rpc('MainThreadTextEditors', '$trySetOptions', id, { [key]: value }).catch(() => {});
+}
+
+function assignEditorOptions(id, ed, next) {
+    if (!next || typeof next !== 'object') return;
+    const current = ed.options || {};
+    const update = {};
+    if (typeof next.tabSize !== 'undefined') {
+        const tabSize = validateTabSize(next.tabSize);
+        if (tabSize === 'auto') update.tabSize = 'auto';
+        else if (typeof tabSize === 'number' && current.tabSize !== tabSize) update.tabSize = tabSize;
+    }
+    if (typeof next.indentSize !== 'undefined') {
+        const indentSize = validateIndentSize(next.indentSize);
+        if (indentSize === 'tabSize') update.indentSize = 'tabSize';
+        else if (typeof indentSize === 'number' && current.indentSize !== indentSize) update.indentSize = indentSize;
+    }
+    if (typeof next.insertSpaces !== 'undefined') {
+        const insertSpaces = validateInsertSpaces(next.insertSpaces);
+        if (insertSpaces === 'auto') update.insertSpaces = 'auto';
+        else if (current.insertSpaces !== insertSpaces) update.insertSpaces = insertSpaces;
+    }
+    if (typeof next.cursorStyle !== 'undefined' && current.cursorStyle !== next.cursorStyle) update.cursorStyle = next.cursorStyle;
+    if (typeof next.lineNumbers !== 'undefined' && current.lineNumbers !== next.lineNumbers) update.lineNumbers = next.lineNumbers;
+    if (Object.keys(update).length === 0) return;
+    if (ed.options) Object.assign(ed.options, update);
+    rpc('MainThreadTextEditors', '$trySetOptions', id, update).catch(() => {});
+}
+
+// The stable `editor.options` view: getters read the live configuration, setters validate and push.
+function editorOptionsView(id, ed) {
+    if (!ed.optionsView) {
+        const view = {};
+        const define = (key, setter) => Object.defineProperty(view, key, {
+            enumerable: true,
+            get() { return (ed.options || {})[key]; },
+            set(raw) { setter(raw); },
+        });
+        define('tabSize', v => setEditorOption(id, ed, 'tabSize', v));
+        define('indentSize', v => setEditorOption(id, ed, 'indentSize', v));
+        define('insertSpaces', v => setEditorOption(id, ed, 'insertSpaces', v));
+        define('cursorStyle', v => setEditorOption(id, ed, 'cursorStyle', v));
+        define('lineNumbers', v => setEditorOption(id, ed, 'lineNumbers', v));
+        ed.optionsView = view;
+    }
+    return ed.optionsView;
 }
 
 function makeTextEditor(id) {
     const ed = state.editors.get(id);
-    if (!ed) return undefined;
+    if (!ed) { state.editorWrappers.delete(id); return undefined; }
+    // Upstream keeps one `ExtHostTextEditor` per id, so `showTextDocument` and the
+    // `activeTextEditor`/`visibleTextEditors` getters hand back the same object instance.
+    const cached = state.editorWrappers.get(id);
+    if (cached) return cached;
     const doc = makeTextDocument(ed.documentKey);
     if (!doc) return undefined;
-    return {
+    const editor = {
         document: doc,
-        selection: Selection.isSelection(ed.selections[0]) ? ed.selections[0] : new Selection(0, 0, 0, 0),
-        selections: ed.selections.map(s => Selection.isSelection(s) ? s : new Selection(0, 0, 0, 0)),
-        options: ed.options || {},
-        viewColumn: ed.viewColumn,
-        visibleRanges: ed.visibleRanges.map(r => Range.isRange(r) ? r : new Range(0, 0, 0, 0)),
+        // extHostTextEditor.ts exposes the selection, options and visible ranges as live getters over
+        // the model `_acceptEditorPropertiesChanged` mutates, so an editor object handed out before
+        // the parent's selection/options delta still reports them once it lands.
+        get selection() { return ed.selections.length ? selectionFromWire(ed.selections[0]) : new Selection(0, 0, 0, 0); },
+        set selection(value) {
+            // extHostTextEditor.ts `set selection`: reject a non-Selection, store it and push the
+            // selections to `$trySetSelections`.
+            if (!(value instanceof Selection)) throw new Error('selection must be a Selection');
+            ed.selections = [wireSelection(value)];
+            rpc('MainThreadTextEditors', '$trySetSelections', id, ed.selections).catch(() => {});
+        },
+        get selections() { return ed.selections.map(selectionFromWire); },
+        set selections(value) {
+            if (!Array.isArray(value) || value.some(s => !(s instanceof Selection))) throw new Error('selections must be an array of Selection');
+            if (value.length === 0) value = [new Selection(0, 0, 0, 0)];
+            ed.selections = value.map(wireSelection);
+            rpc('MainThreadTextEditors', '$trySetSelections', id, ed.selections).catch(() => {});
+        },
+        get options() { return editorOptionsView(id, ed); },
+        set options(value) { assignEditorOptions(id, ed, value); },
+        // extHostTextEditor.ts stores the parent's `EditorGroupColumn` (0-based) and exposes it as an API
+        // `ViewColumn` (1-based): `TypeConverters.ViewColumn.to`, so One is 1, never the group index.
+        get viewColumn() { return typeof ed.viewColumn === 'number' ? ed.viewColumn + 1 : undefined; },
+        get visibleRanges() { return ed.visibleRanges.map(r => Range.isRange(r) ? r : new Range(0, 0, 0, 0)); },
         edit(callback, options) {
-            const edit = new WorkspaceEdit();
+            // extHostTextEditor.ts `edit`: the callback fills a `TextEditorEdit` for this editor's document,
+            // then `_applyEdit` sends the collected edits to `MainThreadTextEditors.$tryApplyEdits`. Overlapping
+            // ranges are rejected before the edit crosses, as upstream.
+            if (ed.disposed) return Promise.reject(new Error('TextEditor#edit not possible on closed editors'));
+            const opts = Object.assign({ undoStopBefore: true, undoStopAfter: true }, options || {});
+            const edit = new TextEditorEdit(doc, opts);
             callback(edit);
-            return workspace.applyEdit(edit, options);
+            const editData = edit.finalize();
+            if (editData.edits.length === 0 && !editData.setEndOfLine) return Promise.resolve(true);
+            const ranges = editData.edits.map(e => e.range);
+            ranges.sort((a, b) => a.end.isEqual(b.end) ? a.start.compareTo(b.start) : a.end.compareTo(b.end));
+            for (let i = 0, count = ranges.length - 1; i < count; i++) {
+                if (ranges[i + 1].start.isBefore(ranges[i].end)) {
+                    return Promise.reject(new Error('Overlapping ranges are not allowed!'));
+                }
+            }
+            const edits = editData.edits.map(e => ({ range: wireRange(e.range), text: e.text, forceMoveMarkers: e.forceMoveMarkers }));
+            // The setter validated an API `EndOfLine` (LF:1, CRLF:2); the parent's `push_eol` takes the wire
+            // `EndOfLineSequence` (LF:0, CRLF:1), like `workspaceEditDto`.
+            const setEndOfLine = typeof editData.setEndOfLine === 'number' ? (editData.setEndOfLine === EndOfLine.CRLF ? 1 : 0) : editData.setEndOfLine;
+            const options2 = { setEndOfLine, undoStopBefore: editData.undoStopBefore, undoStopAfter: editData.undoStopAfter };
+            return rpc('MainThreadTextEditors', '$tryApplyEdits', id, editData.documentVersionId, edits, options2).then(r => !!r);
+        },
+        // extHostTextEditor.ts insertSnippet: the parent replaces the snippet placeholders in the
+        // given ranges (the editor's selections when `where` is absent). `snippet.value` is the
+        // SnippetString body; the ranges cross as 1-based wire ranges.
+        insertSnippet(snippet, where, options) {
+            if (ed.disposed) return Promise.reject(new Error('TextEditor#insertSnippet not possible on closed editors'));
+            const value = snippet && typeof snippet.value === 'string' ? snippet.value : String(snippet);
+            let ranges;
+            if (!where || (Array.isArray(where) && where.length === 0)) {
+                ranges = this.selections.map(wireRange);
+            } else if (Array.isArray(where)) {
+                ranges = where.map(wireRange);
+            } else {
+                ranges = [wireRange(where)];
+            }
+            const opts = Object.assign({ undoStopBefore: true, undoStopAfter: true }, options || {});
+            return rpc('MainThreadTextEditors', '$tryInsertSnippet', id, doc.version, value, ranges, opts).then(r => !!r);
         },
     };
+    state.editorWrappers.set(id, editor);
+    return editor;
 }
+
+// A vscode `Position` (caret) or `Range`/`Selection` (start/end) as the parent's wire range: 1-based
+// line/column, the shape `host_requests::range` reads.
+function wireRange(where) {
+    const position = where && where.start ? where.start : where;
+    const end = where && where.end ? where.end : position;
+    return {
+        startLineNumber: position.line + 1,
+        startColumn: position.character + 1,
+        endLineNumber: end.line + 1,
+        endColumn: end.character + 1,
+    };
+}
+
+// extHostTypeConverters.Selection.to: a `Selection` (0-based) as a wire `ISelection` (1-based), the shape
+// `MainThreadTextEditors.$trySetSelections` reads (`selectionStartLineNumber`/`positionLineNumber`).
+function wireSelection(selection) {
+    const anchor = selection.anchor || selection.start;
+    const active = selection.active || selection.end;
+    return {
+        selectionStartLineNumber: anchor.line + 1,
+        selectionStartColumn: anchor.character + 1,
+        positionLineNumber: active.line + 1,
+        positionColumn: active.character + 1,
+    };
+}
+
+// extHostTypeConverters.Selection.to: a wire `ISelection` (1-based) as a 0-based `Selection`.
+function selectionFromWire(selection) {
+    if (Selection.isSelection(selection)) return selection;
+    if (!selection) return new Selection(0, 0, 0, 0);
+    return new Selection(
+        (selection.selectionStartLineNumber || 1) - 1,
+        (selection.selectionStartColumn || 1) - 1,
+        (selection.positionLineNumber || 1) - 1,
+        (selection.positionColumn || 1) - 1
+    );
+}
+
+// extHostTypeConverters.ViewColumn.from: a `ViewColumn` (or column number) as the parent's
+// `EditorGroupColumn` (-1 active, -2 side, else zero-based index).
+function viewColumnFrom(column) {
+    if (typeof column === 'number' && column >= 1) return column - 1;
+    if (column === -2) return -2;
+    return -1;
+}
+
+// extHostTypeConverters.ViewColumn.to: the parent's `EditorGroupColumn` (0-based) as an API `ViewColumn`.
+function viewColumnTo(position) {
+    if (typeof position === 'number' && position >= 0) return position + 1;
+    throw new Error("invalid 'EditorGroupColumn'");
+}
+
+// configurationModels.ts `ConfigurationModel.merge`: a deep merge of `contents`. The host's model
+// keeps `contents` nested (`ConfigurationModel.to_json`), and the `[lang]` override blocks live as
+// literal keys in it, so the API's `lookUp` reaches them directly.
+function deepMergeConfiguration(target, source) {
+    if (!source || typeof source !== 'object') return target;
+    for (const key of Object.keys(source)) {
+        const value = source[key];
+        if (value && typeof value === 'object' && !Array.isArray(value) && target[key] && typeof target[key] === 'object' && !Array.isArray(target[key])) {
+            deepMergeConfiguration(target[key], value);
+        } else {
+            target[key] = value && typeof value === 'object' ? deepMergeConfiguration(Array.isArray(value) ? [] : {}, value) : value;
+        }
+    }
+    return target;
+}
+
+// extHostConfiguration.ts `Configuration.getValue(undefined)`: the resolved configuration tree, the
+// merge of every layer `IConfigurationData` carries in resolution order (defaults, policy,
+// application, userLocal, userRemote, workspace, folder, layout).
+function mergedConfiguration() {
+    const data = state.configuration || {};
+    const tree = {};
+    const layer = (model) => { if (model && typeof model === 'object') deepMergeConfiguration(tree, model.contents || {}); };
+    layer(data.defaults);
+    layer(data.policy);
+    layer(data.application);
+    layer(data.userLocal);
+    layer(data.userRemote);
+    layer(data.workspace);
+    for (const entry of data.folders || []) layer(entry && entry[1]);
+    layer(data.layout);
+    return tree;
+}
+
+// extHostConfiguration.ts `lookUp`: a dotted key navigated through the tree.
+function lookUpConfiguration(tree, key) {
+    if (!key) return undefined;
+    const parts = key.split('.');
+    let node = tree;
+    for (let i = 0; node && i < parts.length; i++) node = node[parts[i]];
+    return node;
+}
+
+// extHostApiCommands.ts `vscode.open`/`vscode.diff`: the `columnOrOptions` argument becomes the
+// `[EditorGroupColumn, ITextEditorOptions]` pair `_workbench.open`/`_workbench.diff` take, through
+// `ViewColumn.from` (the facade's viewColumnFrom) and `TextEditorOpenOptions.from`. `allowNumber` is
+// true for `vscode.open` (a bare column number) and false for `vscode.diff` (an options object only).
+function apiOpenColumnAndOptions(columnOrOptions, allowNumber) {
+    if (columnOrOptions === undefined || columnOrOptions === null) return undefined;
+    if (typeof columnOrOptions === 'number') {
+        return allowNumber ? [viewColumnFrom(columnOrOptions), undefined] : undefined;
+    }
+    const options = {
+        pinned: typeof columnOrOptions.preview === 'boolean' ? !columnOrOptions.preview : undefined,
+        inactive: columnOrOptions.background,
+        preserveFocus: columnOrOptions.preserveFocus,
+        selection: columnOrOptions.selection && typeof columnOrOptions.selection === 'object' ? wireRange(columnOrOptions.selection) : undefined,
+        override: typeof columnOrOptions.override === 'boolean' ? 'default' : undefined,
+    };
+    return [viewColumnFrom(columnOrOptions.viewColumn), options];
+}
+
+// extHostApiCommands.ts `ApiCommandResult.Void`: `vscode.open`/`vscode.diff` resolve `undefined`; the
+// workbench's `null` reply (JSON's encoding of undefined) folds back to it.
+function voidResult(value) {
+    return value === null ? undefined : value;
+}
+
+// extHostTypes.ts `TextEditorSelectionChangeKind`: Keyboard 1, Mouse 2, Command 3, with
+// `fromValue` mapping the parent's `TextEditorSelectionSource` strings.
+const TextEditorSelectionChangeKind = { Keyboard: 1, Mouse: 2, Command: 3 };
+function selectionChangeKindFromValue(source) {
+    switch (source) {
+        case 'keyboard': return TextEditorSelectionChangeKind.Keyboard;
+        case 'mouse': return TextEditorSelectionChangeKind.Mouse;
+        case 'api':
+        case 'code.navigation':
+        case 'code.jump':
+            return TextEditorSelectionChangeKind.Command;
+    }
+    return undefined;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Quick input (MainThreadQuickOpen): `window.createQuickPick`/`createInputBox`, upstream
+// extHostQuickOpen.ts's `ExtHostQuickPick`/`ExtHostInputBox`. A session sends `$createOrUpdate`
+// with the pending properties (upstream batches while visible) and receives the parent's events
+// through the `ExtHostQuickOpen` feed (`$onDidAccept`, `$onDidChangeValue`, `$onDidHide`, …).
+// ---------------------------------------------------------------------------------------------
+
+const quickInputSessions = new Map();
+let nextQuickInputId = 1;
+
+// A `vscode.Uri` as the main thread's `uri_parts`/`main_thread_files::uri` read it: the serialized
+// `UriComponents` object (`{$mid, scheme, authority, path, query, fragment}`), never a string.
+function uriComponents(uri) {
+    const u = Uri.revive(uri);
+    return { $mid: 1, scheme: u.scheme, authority: u.authority, path: u.path, query: u.query, fragment: u.fragment };
+}
+
+// extHostWorkspace.ts `toEncodeDecodeParameters`: an optional `uri` (as its `UriComponents`) and an optional
+// `encoding` string as `{ encoding }`; both `undefined` when absent.
+function encodeDecodeParameters(args) {
+    const uri = isUri(args && args.uri) ? uriComponents(args.uri) : undefined;
+    const encoding = args && typeof args.encoding === 'string' ? args.encoding : undefined;
+    return [uri, encoding ? { encoding } : undefined];
+}
+
+// extHostTypeConverters.WorkspaceEdit.from: a façade `WorkspaceEdit`'s entries as an `IWorkspaceEditDto`. A
+// text edit (replace/insert) carries the resource, the wire range, the text and the document's version at
+// conversion; a resource edit (delete/createFile/renameFile/deleteFile) carries `oldResource`/`newResource`
+// and the entry's options. Both `applyEdit` and a will-participant's reply use it.
+function workspaceEditDto(edit) {
+    const versionFor = uri => {
+        const doc = state.documents.get(uriKeyOf(Uri.revive(uri)));
+        return doc && typeof doc.version === 'number' ? doc.version : undefined;
+    };
+    const edits = edit.entries().map(([op, first, second, third]) => {
+        if (op === 'delete') return { oldResource: uriComponents(first) };
+        if (op === 'createFile') return { newResource: uriComponents(first), options: createFileOptionsDto(second) };
+        if (op === 'renameFile') return { oldResource: uriComponents(first), newResource: uriComponents(second), options: third || {} };
+        if (op === 'deleteFile') return { oldResource: uriComponents(first), options: second || {} };
+        if (op === 'text') {
+            const source = second;
+            const textEdit = { range: wireRange(source.range), text: source.text };
+            if (typeof source.eol === 'number') textEdit.eol = source.eol;
+            if (source.insertAsSnippet) textEdit.insertAsSnippet = true;
+            if (typeof source.keepWhitespace === 'boolean') textEdit.keepWhitespace = source.keepWhitespace;
+            return { resource: uriComponents(first), textEdit, versionId: versionFor(first) };
+        }
+        return { resource: uriComponents(first), textEdit: { range: wireRange(second), text: third }, versionId: versionFor(first) };
+    });
+    return { edits };
+}
+
+// extHostBulkEdits `WorkspaceEdit.createFile` options: a `Uint8Array` `contents` becomes the wire
+// `{ type: 'base64', value }` the main thread decodes; every other option passes through unchanged.
+function createFileOptionsDto(options) {
+    const opts = options || {};
+    const out = {};
+    for (const key of Object.keys(opts)) out[key] = opts[key];
+    if (opts.contents !== undefined && opts.contents !== null) out.contents = { type: 'base64', value: fsBase64(fsToBuffer(opts.contents)) };
+    else delete out.contents;
+    return out;
+}
+
+// `IconPath.from`: a ThemeIcon keeps its id, a string/Uri becomes one file, a `{ light, dark }`
+// pair stays a pair. The parent's `icon_file` reads the Uri DTO's scheme/path.
+function iconPathDto(iconPath) {
+    if (!iconPath) return undefined;
+    if (typeof iconPath === 'string') { const d = uriComponents(Uri.file(iconPath)); return { light: d, dark: d }; }
+    if (iconPath instanceof ThemeIcon || (typeof iconPath.id === 'string' && !isUri(iconPath))) return { id: iconPath.id };
+    if (isUri(iconPath)) { const d = uriComponents(iconPath); return { light: d, dark: d }; }
+    if (iconPath.light && iconPath.dark) return { light: uriComponents(iconPath.light), dark: uriComponents(iconPath.dark) };
+    return undefined;
+}
+
+function quickInputButtonDto(button, handle) {
+    return {
+        iconPathDto: iconPathDto(button.iconPath),
+        tooltip: button.tooltip,
+        handle: handle,
+        location: typeof button.location === 'number' ? button.location : undefined,
+        toggle: button.toggle && typeof button.toggle.checked === 'boolean' ? { checked: button.toggle.checked } : undefined,
+    };
+}
+
+function quickPickItemDto(item, handle) {
+    if (item.kind === QuickPickItemKind.Separator) return { type: 'separator', label: item.label };
+    return {
+        handle: handle,
+        label: item.label,
+        iconPathDto: iconPathDto(item.iconPath),
+        description: item.description,
+        detail: item.detail,
+        picked: item.picked,
+        alwaysShow: item.alwaysShow,
+        resourceUri: item.resourceUri ? uriComponents(item.resourceUri) : undefined,
+        buttons: Array.isArray(item.buttons) ? item.buttons.map((button, i) => quickInputButtonDto(button, i)) : undefined,
+    };
+}
+
+// The shared `QuickInput` body (upstream `ExtHostQuickInput`); `kind` picks the transfer `type`.
+function makeQuickInput(kind) {
+    const id = nextQuickInputId++;
+    const pending = { id: id, type: kind };
+    const handlesToButtons = new Map();
+    const onDidAccept = new EventEmitter();
+    const onDidChangeValue = new EventEmitter();
+    const onDidTriggerButton = new EventEmitter();
+    const onDidHide = new EventEmitter();
+    const onDidDispose = new EventEmitter();
+    let updateTimer = null;
+    let visible = false;
+    let expectingHide = false;
+    let disposed = false;
+
+    function dispatch() {
+        const params = Object.assign({}, pending);
+        for (const key of Object.keys(pending)) if (key !== 'id') delete pending[key];
+        globalThis.__rscodeRpc('MainThreadQuickOpen', '$createOrUpdate', params).catch(() => {});
+    }
+    function update(properties) {
+        if (disposed) return;
+        for (const key of Object.keys(properties)) pending[key] = properties[key] === undefined ? null : properties[key];
+        if ('visible' in properties) {
+            if (updateTimer) { clearTimeout(updateTimer); updateTimer = null; }
+            dispatch();
+        } else if (visible && !updateTimer) {
+            updateTimer = setTimeout(() => { updateTimer = null; dispatch(); }, 0);
+        }
+    }
+
+    const session = {
+        onDidAccept: onDidAccept.event,
+        onDidChangeValue: onDidChangeValue.event,
+        onDidTriggerButton: onDidTriggerButton.event,
+        onDidHide: onDidHide.event,
+        onDidDispose: onDidDispose.event,
+        show() { visible = true; expectingHide = true; update({ visible: true }); },
+        hide() { visible = false; update({ visible: false }); },
+        dispose() {
+            if (disposed) return;
+            disposed = true;
+            fireDidHide();
+            if (updateTimer) { clearTimeout(updateTimer); updateTimer = null; }
+            onDidDispose.fire();
+            onDidDispose.dispose();
+            globalThis.__rscodeRpc('MainThreadQuickOpen', '$dispose', id).catch(() => {});
+            quickInputSessions.delete(id);
+        },
+        _id: id,
+        _fireDidAccept() { onDidAccept.fire(); },
+        _fireDidChangeValue(value) { value_ = value; onDidChangeValue.fire(value); },
+        _fireDidHide() { fireDidHide(); },
+        _fireDidTriggerButton(handle, checked) {
+            const button = handlesToButtons.get(handle);
+            if (button) {
+                if (checked !== undefined && button.toggle) button.toggle.checked = checked;
+                onDidTriggerButton.fire(button);
+            }
+        },
+        _update: update,
+    };
+
+    function fireDidHide() {
+        if (expectingHide) {
+            expectingHide = visible;
+            onDidHide.fire();
+        }
+    }
+
+    // The value is the only shared field with a backing store (the parent echoes it back).
+    let value_ = '';
+    Object.defineProperties(session, {
+        title: { get: () => session._title, set: (v) => { session._title = v; update({ title: v }); }, enumerable: true },
+        step: { get: () => session._step, set: (v) => { session._step = v; update({ step: v }); }, enumerable: true },
+        totalSteps: { get: () => session._totalSteps, set: (v) => { session._totalSteps = v; update({ totalSteps: v }); }, enumerable: true },
+        enabled: { get: () => session._enabled !== false, set: (v) => { session._enabled = v; update({ enabled: v }); }, enumerable: true },
+        busy: { get: () => !!session._busy, set: (v) => { session._busy = v; update({ busy: v }); }, enumerable: true },
+        ignoreFocusOut: { get: () => session._ignoreFocusOut !== false, set: (v) => { session._ignoreFocusOut = v; update({ ignoreFocusOut: v }); }, enumerable: true },
+        value: { get: () => value_, set: (v) => { value_ = v; update({ value: v }); }, enumerable: true },
+        valueSelection: { get: () => session._valueSelection, set: (v) => { session._valueSelection = v; update({ valueSelection: v }); }, enumerable: true },
+        placeholder: { get: () => session._placeholder, set: (v) => { session._placeholder = v; update({ placeholder: v }); }, enumerable: true },
+        prompt: { get: () => session._prompt, set: (v) => { session._prompt = v; update({ prompt: v }); }, enumerable: true },
+        buttons: {
+            get: () => session._buttons || [],
+            set: (buttons) => {
+                session._buttons = buttons.slice();
+                handlesToButtons.clear();
+                buttons.forEach((button, i) => handlesToButtons.set(button === QuickInputButtons.Back ? -1 : i, button));
+                update({ buttons: buttons.map((button, i) => quickInputButtonDto(button, button === QuickInputButtons.Back ? -1 : i)) });
+            },
+            enumerable: true,
+        },
+    });
+    return session;
+}
+
+function makeQuickPick() {
+    const session = makeQuickInput('quickPick');
+    const handlesToItems = new Map();
+    const itemsToHandles = new Map();
+    const onDidChangeActive = new EventEmitter();
+    const onDidChangeSelection = new EventEmitter();
+    const onDidTriggerItemButton = new EventEmitter();
+    session.onDidChangeActive = onDidChangeActive.event;
+    session.onDidChangeSelection = onDidChangeSelection.event;
+    session.onDidTriggerItemButton = onDidTriggerItemButton.event;
+    Object.defineProperties(session, {
+        items: {
+            get: () => session._items || [],
+            set: (items) => {
+                session._items = items.slice();
+                handlesToItems.clear();
+                itemsToHandles.clear();
+                items.forEach((item, i) => { handlesToItems.set(i, item); itemsToHandles.set(item, i); });
+                session._update({ items: items.map((item, i) => quickPickItemDto(item, i)) });
+            },
+            enumerable: true,
+        },
+        canSelectMany: { get: () => !!session._canSelectMany, set: (v) => { session._canSelectMany = v; session._update({ canSelectMany: v }); }, enumerable: true },
+        matchOnDescription: { get: () => session._matchOnDescription !== false, set: (v) => { session._matchOnDescription = v; session._update({ matchOnDescription: v }); }, enumerable: true },
+        matchOnDetail: { get: () => session._matchOnDetail !== false, set: (v) => { session._matchOnDetail = v; session._update({ matchOnDetail: v }); }, enumerable: true },
+        sortByLabel: { get: () => session._sortByLabel !== false, set: (v) => { session._sortByLabel = v; session._update({ sortByLabel: v }); }, enumerable: true },
+        keepScrollPosition: { get: () => !!session._keepScrollPosition, set: (v) => { session._keepScrollPosition = v; session._update({ keepScrollPosition: v }); }, enumerable: true },
+        activeItems: {
+            get: () => session._activeItems || [],
+            set: (items) => {
+                session._activeItems = items.filter(item => itemsToHandles.has(item));
+                session._update({ activeItems: session._activeItems.map(item => itemsToHandles.get(item)) });
+            },
+            enumerable: true,
+        },
+        selectedItems: {
+            get: () => session._selectedItems || [],
+            set: (items) => {
+                session._selectedItems = items.filter(item => itemsToHandles.has(item));
+                session._update({ selectedItems: session._selectedItems.map(item => itemsToHandles.get(item)) });
+            },
+            enumerable: true,
+        },
+    });
+    session._fireDidChangeActive = (handles) => {
+        const items = handles.map(handle => handlesToItems.get(handle)).filter(Boolean);
+        session._activeItems = items;
+        onDidChangeActive.fire(items);
+    };
+    session._fireDidChangeSelection = (handles) => {
+        const items = handles.map(handle => handlesToItems.get(handle)).filter(Boolean);
+        session._selectedItems = items;
+        onDidChangeSelection.fire(items);
+    };
+    session._fireDidTriggerItemButton = (itemHandle, buttonHandle, checked) => {
+        const item = handlesToItems.get(itemHandle);
+        if (!item || !item.buttons || !item.buttons.length) return;
+        const button = item.buttons[buttonHandle];
+        if (button) {
+            if (checked !== undefined && button.toggle) button.toggle.checked = checked;
+            onDidTriggerItemButton.fire({ button: button, item: item });
+        }
+    };
+    return session;
+}
+
+function makeInputBox() {
+    const session = makeQuickInput('inputBox');
+    Object.defineProperties(session, {
+        password: { get: () => !!session._password, set: (v) => { session._password = v; session._update({ password: v }); }, enumerable: true },
+        validationMessage: {
+            get: () => session._validationMessage,
+            set: (validationMessage) => {
+                session._validationMessage = validationMessage;
+                if (!validationMessage) session._update({ validationMessage: undefined, severity: 0 });
+                else if (typeof validationMessage === 'string') session._update({ validationMessage: validationMessage, severity: 0 });
+                else session._update({ validationMessage: validationMessage.message, severity: validationMessage.severity || 0 });
+            },
+            enumerable: true,
+        },
+    });
+    return session;
+}
+
+// The parent's QuickOpen events land here, keyed by session id (upstream `ExtHostQuickOpen.$on*`).
+onFeed('ExtHostQuickOpen', '$onDidChangeActive', ([id, handles]) => { const s = quickInputSessions.get(id); if (s && s._fireDidChangeActive) s._fireDidChangeActive(handles || []); });
+onFeed('ExtHostQuickOpen', '$onDidChangeSelection', ([id, handles]) => { const s = quickInputSessions.get(id); if (s && s._fireDidChangeSelection) s._fireDidChangeSelection(handles || []); });
+onFeed('ExtHostQuickOpen', '$onDidAccept', ([id]) => { const s = quickInputSessions.get(id); if (s) s._fireDidAccept(); });
+onFeed('ExtHostQuickOpen', '$onDidChangeValue', ([id, value]) => { const s = quickInputSessions.get(id); if (s) s._fireDidChangeValue(value); });
+onFeed('ExtHostQuickOpen', '$onDidHide', ([id]) => { const s = quickInputSessions.get(id); if (s) s._fireDidHide(); });
+onFeed('ExtHostQuickOpen', '$onDidTriggerButton', ([id, handle, checked]) => { const s = quickInputSessions.get(id); if (s) s._fireDidTriggerButton(handle, checked); });
+onFeed('ExtHostQuickOpen', '$onDidTriggerItemButton', ([id, itemHandle, buttonHandle, checked]) => { const s = quickInputSessions.get(id); if (s && s._fireDidTriggerItemButton) s._fireDidTriggerItemButton(itemHandle, buttonHandle, checked); });
+
+function createQuickPick() {
+    const session = makeQuickPick();
+    quickInputSessions.set(session._id, session);
+    return session;
+}
+
+function createInputBox() {
+    const session = makeInputBox();
+    quickInputSessions.set(session._id, session);
+    return session;
+}
+
+// The marker a token-cancelled (or widget-closed) pick/input resolves with, and the promise that
+// resolves it once `token` fires. An absent token yields a promise that never settles, so it can
+// join a `Promise.race` without effect.
+function tokenCancellation(token, marker) {
+    return new Promise(resolve => {
+        if (!token) return;
+        if (token.isCancellationRequested) {
+            resolve(marker);
+            return;
+        }
+        if (typeof token.onCancellationRequested === 'function') {
+            token.onCancellationRequested(() => resolve(marker));
+        }
+    });
+}
+
+// `window.showQuickPick` (upstream `ExtHostQuickOpenImpl.showQuickPick`): `$show` opens the picker
+// (its reply is the picked handle, or the handles when `canPickMany`), `$setItems` brings the items
+// once the promise settles, and the parent's `$onItemSelected` feed drives `onDidSelectItem`. A
+// `CancellationToken` cancels the pick: upstream passes it to `$show`, whose reply comes back
+// `undefined`; the port races the token in the facade instead, so the promise resolves `undefined`
+// whether the token fires before the items arrive or after they are shown.
+let nextQuickPickInstance = 0;
+let quickPickOnDidSelectItem = null;
+
+function showQuickPickImpl(itemsOrItemsPromise, options, token) {
+    options = options || {};
+    // Cancelled before the picker opens: upstream's `$show` would reply `undefined` immediately; the
+    // port skips the round trip so no picker is ever shown.
+    if (token && token.isCancellationRequested) return Promise.resolve(undefined);
+    const instance = ++nextQuickPickInstance;
+    quickPickOnDidSelectItem = null;
+    const closed = {};
+    const cancelled = tokenCancellation(token, closed);
+    const widget = rpc('MainThreadQuickOpen', '$show', instance, {
+        title: options.title,
+        placeHolder: options.placeHolder,
+        prompt: options.prompt,
+        matchOnDescription: options.matchOnDescription,
+        matchOnDetail: options.matchOnDetail,
+        ignoreFocusLost: options.ignoreFocusOut,
+        canPickMany: options.canPickMany,
+    });
+    const itemsPromise = Promise.resolve(itemsOrItemsPromise);
+    const widgetClosedPromise = widget.then(() => closed);
+    return Promise.race([widgetClosedPromise, itemsPromise, cancelled]).then(result => {
+        if (result === closed) return undefined;
+        return itemsPromise.then(items => {
+            const pickItems = items.map((item, handle) => {
+                if (typeof item === 'string') return { label: item, handle: handle };
+                if (item.kind === QuickPickItemKind.Separator) return { type: 'separator', label: item.label };
+                return {
+                    label: item.label,
+                    iconPathDto: iconPathDto(item.iconPath),
+                    description: item.description,
+                    detail: item.detail,
+                    picked: item.picked,
+                    alwaysShow: item.alwaysShow,
+                    resourceUri: item.resourceUri ? uriComponents(item.resourceUri) : undefined,
+                    handle: handle,
+                };
+            });
+            if (typeof options.onDidSelectItem === 'function') {
+                quickPickOnDidSelectItem = (handle) => options.onDidSelectItem(items[handle]);
+            }
+            rpc('MainThreadQuickOpen', '$setItems', instance, pickItems).catch(() => {});
+            return Promise.race([widget, cancelled]).then(handle => {
+                if (handle === closed) return undefined;
+                if (typeof handle === 'number') return items[handle];
+                if (Array.isArray(handle)) return handle.map(h => items[h]);
+                return undefined;
+            });
+        });
+    }, err => {
+        rpc('MainThreadQuickOpen', '$setError', instance, err && err.message ? err.message : String(err)).catch(() => {});
+        throw err;
+    });
+}
+
+onFeed('ExtHostQuickOpen', '$onItemSelected', ([handle]) => { if (quickPickOnDidSelectItem) quickPickOnDidSelectItem(handle); });
 
 // ---------------------------------------------------------------------------------------------
 // Webview panel serializers (MainThreadWebviewPanels): a registered viewType revives the panels
@@ -1411,6 +2572,341 @@ onFeed('ExtHostBrowsers', '$onCDPSessionClosed', ([sessionId]) => {
 });
 
 
+// ---------------------------------------------------------------------------------------------
+// Tab groups (MainThreadEditorTabs): upstream extHostEditorTabs.ts. The facade mirrors the API's
+// `TabGroups`/`TabGroup`/`Tab` over the raw tab model the parent feeds (`$acceptEditorTabModel`
+// for a full resync, `$acceptTabOperation` per change), reusing the frozen objects by id so a
+// `Map`/`WeakMap` an extension keys on a tab or group survives a resync. The `input` values are
+// instances of the API's own `TabInput*` classes so `tab.input instanceof TabInputText` holds.
+// ---------------------------------------------------------------------------------------------
+
+// The public `TabInput*` classes (extHostTypes.ts, exposed by extHost.api.impl.ts).
+class TabInputText { constructor(uri) { this.uri = uri; } }
+class TabInputTextDiff { constructor(original, modified) { this.original = original; this.modified = modified; } }
+class TabInputTextMerge { constructor(base, input1, input2, result) { this.base = base; this.input1 = input1; this.input2 = input2; this.result = result; } }
+class TabInputCustom { constructor(uri, viewType) { this.uri = uri; this.viewType = viewType; } }
+class TabInputWebview { constructor(viewType) { this.viewType = viewType; } }
+class TabInputNotebook { constructor(uri, notebookType) { this.uri = uri; this.notebookType = notebookType; } }
+class TabInputNotebookDiff { constructor(original, modified, notebookType) { this.original = original; this.modified = modified; this.notebookType = notebookType; } }
+class TabInputTerminal { constructor() {} }
+class TabInputInteractiveWindow { constructor(uri, inputBoxUri) { this.uri = uri; this.inputBoxUri = inputBoxUri; } }
+class TabInputChat { constructor() {} }
+class TabInputTextMultiDiff { constructor(textDiffs) { this.textDiffs = textDiffs; } }
+
+// TabInputKind (extHost.protocol.ts): a wire `input` as the API's `TabInput*` instance.
+function tabInputFromDto(dto) {
+    const input = dto && dto.input;
+    if (!input) return undefined;
+    switch (input.kind) {
+        case 1: return new TabInputText(reviveUri(input.uri));
+        case 2: return new TabInputTextDiff(reviveUri(input.original), reviveUri(input.modified));
+        case 3: return new TabInputTextMerge(reviveUri(input.base), reviveUri(input.input1), reviveUri(input.input2), reviveUri(input.result));
+        case 6: return new TabInputCustom(reviveUri(input.uri), input.viewType);
+        case 7: return new TabInputWebview(input.viewType);
+        case 4: return new TabInputNotebook(reviveUri(input.uri), input.notebookType);
+        case 5: return new TabInputNotebookDiff(reviveUri(input.original), reviveUri(input.modified), input.notebookType);
+        case 8: return new TabInputTerminal();
+        case 9: return new TabInputInteractiveWindow(reviveUri(input.uri), reviveUri(input.inputBoxUri));
+        case 10: return new TabInputChat();
+        case 11: return new TabInputTextMultiDiff((input.diffEditors || []).map(diff => new TabInputTextDiff(reviveUri(diff.original), reviveUri(diff.modified))));
+        default: return undefined;
+    }
+}
+
+class ExtHostEditorTab {
+    constructor(dto, parentGroup, activeTabIdGetter) {
+        this._activeTabIdGetter = activeTabIdGetter;
+        this._parentGroup = parentGroup;
+        this.acceptDtoUpdate(dto);
+    }
+    get apiObject() {
+        if (!this._apiObject) {
+            const that = this;
+            const obj = {
+                // A getter so at most one tab per group is active without iterating.
+                get isActive() { return that._dto.id === that._activeTabIdGetter(); },
+                get label() { return that._dto.label; },
+                get input() { return that._input; },
+                get isDirty() { return that._dto.isDirty; },
+                get isPinned() { return that._dto.isPinned; },
+                get isPreview() { return that._dto.isPreview; },
+                get group() { return that._parentGroup.apiObject; },
+            };
+            this._apiObject = Object.freeze(obj);
+        }
+        return this._apiObject;
+    }
+    get tabId() { return this._dto.id; }
+    acceptDtoUpdate(dto) {
+        this._dto = dto;
+        this._input = tabInputFromDto(dto);
+    }
+}
+
+class ExtHostEditorTabGroup {
+    constructor(dto, activeGroupIdGetter) {
+        this._dto = dto;
+        this._activeGroupIdGetter = activeGroupIdGetter;
+        this._tabs = [];
+        this._activeTabId = '';
+        this._reconcileTabs(dto);
+    }
+    get apiObject() {
+        if (!this._apiObject) {
+            const that = this;
+            const obj = {
+                get isActive() { return that._dto.groupId === that._activeGroupIdGetter(); },
+                get viewColumn() { return viewColumnTo(that._dto.viewColumn); },
+                get activeTab() { const tab = that._tabs.find(candidate => candidate.tabId === that._activeTabId); return tab && tab.apiObject; },
+                get tabs() { return Object.freeze(that._tabs.map(tab => tab.apiObject)); },
+            };
+            this._apiObject = Object.freeze(obj);
+        }
+        return this._apiObject;
+    }
+    get groupId() { return this._dto.groupId; }
+    get tabs() { return this._tabs; }
+    acceptGroupDtoUpdate(dto) { this._dto = dto; }
+    acceptModelUpdate(dto) {
+        this._dto = dto;
+        this._reconcileTabs(dto);
+    }
+    _reconcileTabs(dto) {
+        const existingTabsById = new Map();
+        for (const tab of this._tabs) existingTabsById.set(tab.tabId, tab);
+        this._activeTabId = '';
+        this._tabs = (dto.tabs || []).map(tabDto => {
+            if (tabDto.isActive) this._activeTabId = tabDto.id;
+            const existing = existingTabsById.get(tabDto.id);
+            if (existing) { existing.acceptDtoUpdate(tabDto); return existing; }
+            return new ExtHostEditorTab(tabDto, this, () => this.activeTabId());
+        });
+    }
+    acceptTabOperation(operation) {
+        const TAB_OPEN = 0, TAB_CLOSE = 1, TAB_MOVE = 3;
+        if (operation.kind === TAB_OPEN) {
+            const tab = new ExtHostEditorTab(operation.tabDto, this, () => this.activeTabId());
+            this._tabs.splice(operation.index, 0, tab);
+            if (operation.tabDto.isActive) this._activeTabId = tab.tabId;
+            return tab;
+        }
+        if (operation.kind === TAB_CLOSE) {
+            const tab = this._tabs.splice(operation.index, 1)[0];
+            if (tab && tab.tabId === this._activeTabId) this._activeTabId = '';
+            return tab;
+        }
+        if (operation.kind === TAB_MOVE) {
+            const tab = this._tabs.splice(operation.oldIndex, 1)[0];
+            if (tab) this._tabs.splice(operation.index, 0, tab);
+            return tab;
+        }
+        const tab = this._tabs.find(candidate => candidate.tabId === operation.tabDto.id);
+        if (!tab) return undefined;
+        if (operation.tabDto.isActive) this._activeTabId = operation.tabDto.id;
+        else if (this._activeTabId === operation.tabDto.id) this._activeTabId = '';
+        tab.acceptDtoUpdate(operation.tabDto);
+        return tab;
+    }
+    activeTabId() { return this._activeTabId; }
+}
+
+function isTabGroup(thing) {
+    return !!thing && thing.tabs !== undefined;
+}
+function findExtHostTabFromApi(apiTab) {
+    for (const group of extHostTabGroups) {
+        for (const tab of group.tabs) {
+            if (tab.apiObject === apiTab) return tab;
+        }
+    }
+    return undefined;
+}
+function findExtHostTabGroupFromApi(apiTabGroup) {
+    return extHostTabGroups.find(candidate => candidate.apiObject === apiTabGroup);
+}
+
+const tabsChanged = new EventEmitter();
+const tabGroupsChanged = new EventEmitter();
+let extHostTabGroups = [];
+let extHostActiveGroupId;
+// The parent's first `$acceptEditorTabModel` (the handshake's empty group) crosses during the
+// session's pre-start, which the runtime's feed handler catches into `state.tabModel` even when the
+// facade module has not registered its own listener yet. Seed the groups from it on first use so the
+// initial group (and its active id) is never missing, then let the per-operation feeds mutate.
+let tabModelSeeded = false;
+function ensureTabGroups() {
+    if (tabModelSeeded || !state.tabModel) return;
+    acceptTabModel(state.tabModel);
+}
+
+// extHostEditorTabs.ts `$acceptEditorTabModel`: a full resync reuses the existing group and tab
+// objects so their frozen `apiObject` identity holds, then reports opened/closed/changed groups.
+function acceptTabModel(tabGroups) {
+    tabModelSeeded = true;
+    tabGroups = tabGroups || [];
+    const groupIdsAfter = new Set(tabGroups.map(dto => dto.groupId));
+    const closed = [];
+    const opened = [];
+    const changed = [];
+    for (const group of extHostTabGroups) {
+        if (!groupIdsAfter.has(group.groupId)) closed.push(group.apiObject);
+    }
+    const existingGroupsById = new Map();
+    for (const group of extHostTabGroups) existingGroupsById.set(group.groupId, group);
+    extHostTabGroups = tabGroups.map(tabGroup => {
+        const existing = existingGroupsById.get(tabGroup.groupId);
+        if (existing) {
+            existing.acceptModelUpdate(tabGroup);
+            changed.push(existing.apiObject);
+            return existing;
+        }
+        const group = new ExtHostEditorTabGroup(tabGroup, () => extHostActiveGroupId);
+        opened.push(group.apiObject);
+        return group;
+    });
+    const active = tabGroups.find(group => group.isActive === true);
+    if (active && extHostActiveGroupId !== active.groupId) extHostActiveGroupId = active.groupId;
+    tabGroupsChanged.fire(Object.freeze({ opened, closed, changed }));
+}
+
+function acceptTabOperation(operation) {
+    const group = extHostTabGroups.find(candidate => candidate.groupId === operation.groupId);
+    if (!group) return;
+    const tab = group.acceptTabOperation(operation);
+    if (!tab) return;
+    if (operation.kind === 0) tabsChanged.fire(Object.freeze({ opened: [tab.apiObject], closed: [], changed: [] }));
+    else if (operation.kind === 1) tabsChanged.fire(Object.freeze({ opened: [], closed: [tab.apiObject], changed: [] }));
+    else tabsChanged.fire(Object.freeze({ opened: [], closed: [], changed: [tab.apiObject] }));
+}
+
+onFeed('ExtHostEditorTabs', '$acceptEditorTabModel', ([model]) => acceptTabModel(model));
+onFeed('ExtHostEditorTabs', '$acceptTabOperation', ([operation]) => { ensureTabGroups(); if (operation) acceptTabOperation(operation); });
+
+function makeTabGroups() {
+    const obj = {
+        onDidChangeTabGroups: tabGroupsChanged.event,
+        onDidChangeTabs: tabsChanged.event,
+        get all() { ensureTabGroups(); return Object.freeze(extHostTabGroups.map(group => group.apiObject)); },
+        get activeTabGroup() {
+            ensureTabGroups();
+            const group = extHostTabGroups.find(candidate => candidate.groupId === extHostActiveGroupId);
+            if (!group) throw new Error('No active tab group');
+            return group.apiObject;
+        },
+        // extHostEditorTabs.ts `close`: a group's `tabs` is defined, a tab's is not.
+        close(tabOrTabGroup, preserveFocus) {
+            const items = Array.isArray(tabOrTabGroup) ? tabOrTabGroup : [tabOrTabGroup];
+            if (!items.length) return Promise.resolve(true);
+            if (isTabGroup(items[0])) {
+                const ids = [];
+                for (const group of items) {
+                    const extHostGroup = findExtHostTabGroupFromApi(group);
+                    if (!extHostGroup) return Promise.reject(new Error('Group close: Invalid group not found!'));
+                    ids.push(extHostGroup.groupId);
+                }
+                return rpc('MainThreadEditorTabs', '$closeGroup', ids, preserveFocus);
+            }
+            const ids = [];
+            for (const tab of items) {
+                const extHostTab = findExtHostTabFromApi(tab);
+                if (!extHostTab) return Promise.reject(new Error('Tab close: Invalid tab not found!'));
+                ids.push(extHostTab.tabId);
+            }
+            return rpc('MainThreadEditorTabs', '$closeTab', ids, preserveFocus);
+        },
+    };
+    return Object.freeze(obj);
+}
+const tabGroups = makeTabGroups();
+
+// ---------------------------------------------------------------------------------------------
+// Status bar (MainThreadStatusBar): upstream extHostStatusBar.ts `ExtHostStatusBarEntry`. The parent
+// folds `contributes.statusBarItems` into `$acceptStaticEntries` once at startup — before this facade
+// module loads — so the entries live in the runtime state store (vscode_runtime.js
+// `ExtHostStatusBar:$acceptStaticEntries`) and a `createStatusBarItem(id)` whose id matches a
+// contribution reflects the contribution's properties.
+// ---------------------------------------------------------------------------------------------
+function staticStatusItem(entryId) {
+    for (const item of state.staticStatusItems || []) {
+        if (item && item.entryId === entryId) return item;
+    }
+    return undefined;
+}
+
+let statusBarIdGen = 0;
+function makeStatusBarItem(id, alignment, priority) {
+    const extension = currentExtension();
+    const extensionId = extension.id;
+    // extHostStatusBar.ts `validatePriority`: a non-number or NaN priority is undefined; ±Infinity,
+    // unsupported on the JSON wire, is clamped to ±Number.MAX_VALUE.
+    if (typeof priority !== 'number' || isNaN(priority)) {
+        priority = undefined;
+    } else if (priority === Infinity) {
+        priority = Number.MAX_VALUE;
+    } else if (priority === -Infinity) {
+        priority = -Number.MAX_VALUE;
+    }
+    if (typeof alignment !== 'number') alignment = StatusBarAlignment.Left;
+    let entryId;
+    let visible = false;
+    let name;
+    let text = '';
+    let tooltip;
+    let color;
+    let command;
+    let accessibilityInformation;
+    if (typeof id === 'string' && id) {
+        entryId = extensionId + '.' + id;
+        const item = staticStatusItem(entryId);
+        if (item) {
+            // A static contribution fixes alignment, priority and the rest; later setters may change text.
+            alignment = item.alignLeft ? StatusBarAlignment.Left : StatusBarAlignment.Right;
+            priority = item.priority;
+            visible = true;
+            name = item.name;
+            text = item.text;
+            tooltip = item.tooltip;
+            command = item.command;
+            accessibilityInformation = item.accessibilityInformation;
+        }
+    } else {
+        entryId = String(statusBarIdGen++);
+    }
+    const update = () => {
+        if (!visible) return;
+        const finalId = typeof id === 'string' && id ? extensionId + '.' + id : extensionId;
+        const finalName = name || `${extension.displayName || extension.name || extensionId} (Extension)`;
+        let commandDto;
+        if (typeof command === 'string') commandDto = { id: command, title: '' };
+        else if (command) commandDto = { id: command.command, title: command.title || '', arguments: command.arguments };
+        const tooltipValue = tooltip && typeof tooltip === 'object' && typeof tooltip.value === 'string' ? { value: tooltip.value } : tooltip;
+        rpc('MainThreadStatusBar', '$setEntry', entryId, finalId, extensionId, finalName, text, tooltipValue, false, commandDto, color, undefined, alignment === StatusBarAlignment.Left, priority, accessibilityInformation).catch(() => {});
+    };
+    const item = {
+        get id() { return typeof id === 'string' && id ? id : extensionId; },
+        get alignment() { return alignment; },
+        get priority() { return priority; },
+        get name() { return name; },
+        set name(value) { name = value; update(); },
+        get text() { return text; },
+        set text(value) { text = value; update(); },
+        get tooltip() { return tooltip; },
+        set tooltip(value) { tooltip = value; update(); },
+        get color() { return color; },
+        set color(value) { color = value; update(); },
+        get command() { return command; },
+        set command(value) { command = value; update(); },
+        get accessibilityInformation() { return accessibilityInformation; },
+        set accessibilityInformation(value) { accessibilityInformation = value; update(); },
+        show() { visible = true; update(); },
+        hide() { visible = false; rpc('MainThreadStatusBar', '$disposeEntry', entryId).catch(() => {}); },
+        dispose() { visible = false; rpc('MainThreadStatusBar', '$disposeEntry', entryId).catch(() => {}); },
+    };
+    // A static contribution is visible from the start; push its state so the bar shows it.
+    if (visible) update();
+    return item;
+}
+
 export const window = {
     get activeTextEditor() {
         return state.activeEditorId ? makeTextEditor(state.activeEditorId) : undefined;
@@ -1425,6 +2921,16 @@ export const window = {
         return out;
     },
 
+    // extHost.api.impl.ts `get tabGroups() { return extHostEditorTabs.tabGroups; }`.
+    get tabGroups() {
+        return tabGroups;
+    },
+
+    // extHost.api.impl.ts `get state() { return extHostWindow.getState(); }` (WindowState).
+    get state() {
+        return windowState;
+    },
+
     get activeNotebookEditor() {
         return undefined;
     },
@@ -1433,9 +2939,27 @@ export const window = {
         return [];
     },
 
-    showTextDocument(document, options) {
+    showTextDocument(document, columnOrOptions, preserveFocus) {
         const uri = isUri(document) ? document : (document && document.uri);
-        return rpc('MainThreadTextEditors', '$showTextDocument', uri, options || {});
+        // extHostTextEditors.showTextDocument: the API's `columnOrOptions` becomes the parent's
+        // `ITextDocumentShowOptions` (`position` an `EditorGroupColumn`, `pinned` the inverse of
+        // `preview`, a 1-based `selection`); the reply is the shown editor's id, whose editor object
+        // the API returns.
+        let options;
+        if (typeof columnOrOptions === 'number') {
+            options = { position: viewColumnFrom(columnOrOptions), preserveFocus };
+        } else if (columnOrOptions && typeof columnOrOptions === 'object') {
+            options = {
+                position: viewColumnFrom(columnOrOptions.viewColumn),
+                preserveFocus: columnOrOptions.preserveFocus,
+                selection: columnOrOptions.selection ? wireRange(columnOrOptions.selection) : undefined,
+                pinned: typeof columnOrOptions.preview === 'boolean' ? !columnOrOptions.preview : undefined,
+            };
+        } else {
+            options = { preserveFocus: false };
+        }
+        return rpc('MainThreadTextEditors', '$tryShowTextDocument', uriComponents(uri), options)
+            .then(id => waitForEditor(id));
     },
 
     showInformationMessage(message, ...items) {
@@ -1476,28 +3000,21 @@ export const window = {
         };
     },
 
-    createStatusBarItem(alignment, priority) {
-        const id = Math.random().toString(36).slice(2);
-        const align = alignment === StatusBarAlignment.Right ? 1 : 0;
-        rpc('MainThreadStatusBar', '$setEntry', id, '', '', align, priority || 0, undefined, undefined, undefined, undefined).catch(() => {});
-        return {
-            id,
-            alignment: alignment || StatusBarAlignment.Left,
-            priority: priority || 0,
-            text: '',
-            tooltip: undefined,
-            color: undefined,
-            command: undefined,
-            show() {
-                rpc('MainThreadStatusBar', '$setEntry', id, this.text, this.tooltip, align, this.priority, this.command, this.color, undefined, undefined).catch(() => {});
-            },
-            hide() {
-                rpc('MainThreadStatusBar', '$setEntry', id, '', '', align, this.priority, undefined, undefined, undefined, undefined).catch(() => {});
-            },
-            dispose() {
-                rpc('MainThreadStatusBar', '$dispose', id).catch(() => {});
-            },
-        };
+    // extHost.api.impl.ts `createStatusBarItem`: the first argument is the id (string) or the
+    // alignment (number), the second the alignment or priority.
+    createStatusBarItem(alignmentOrId, priorityOrAlignment, priorityArg) {
+        let id;
+        let alignment;
+        let priority;
+        if (typeof alignmentOrId === 'string') {
+            id = alignmentOrId;
+            alignment = priorityOrAlignment;
+            priority = priorityArg;
+        } else {
+            alignment = alignmentOrId;
+            priority = priorityOrAlignment;
+        }
+        return makeStatusBarItem(id, alignment, priority);
     },
 
     createTerminal(nameOrOptions, shellPath, shellArgs) {
@@ -1527,6 +3044,7 @@ export const window = {
     onDidChangeActiveTextEditor: activeEditorChanged.event,
     onDidChangeVisibleTextEditors: visibleEditorsChanged.event,
     onDidChangeTextEditorSelection: textEditorSelectionChanged.event,
+    onDidChangeTextEditorViewColumn: textEditorViewColumnChanged.event,
     onDidChangeActiveTerminal: activeTerminalChanged.event,
     onDidCloseTerminal: closedTerminal.event,
 
@@ -1536,12 +3054,49 @@ export const window = {
     },
     onDidChangeActiveColorTheme: new EventEmitter().event,
 
-    showQuickPick(items, options) {
-        return rpc('MainThreadQuickOpen', '$pick', items, options || {});
+    showQuickPick(items, options, token) {
+        return showQuickPickImpl(items, options, token);
     },
 
-    showInputBox(options) {
-        return rpc('MainThreadQuickOpen', '$input', options || {});
+    // extHostQuickOpen.ts `showWorkspaceFolderPick`: run `_workbench.pickWorkspaceFolder`, then return the
+    // matching `WorkspaceFolder`. The port's picker answers the picked folder's zero-based index (upstream
+    // answers the folder object), so a numeric reply is mapped back through the workspace folders.
+    showWorkspaceFolderPick(options) {
+        return commands.executeCommand('_workbench.pickWorkspaceFolder', options).then(selected => {
+            if (selected === undefined || selected === null) return undefined;
+            const folders = facadeWorkspaceFolders();
+            if (!folders.length) return undefined;
+            if (typeof selected === 'number') return folders[selected];
+            const uri = selected.uri;
+            return folders.find(folder => folder.uri.toString() === (uri && uri.toString()));
+        });
+    },
+
+    createQuickPick() {
+        return createQuickPick();
+    },
+
+    createInputBox() {
+        return createInputBox();
+    },
+
+    showInputBox(options, token) {
+        // Cancelled before the box opens: upstream's `$input` would reply `undefined`; skip the trip.
+        if (token && token.isCancellationRequested) return Promise.resolve(undefined);
+        const cancelledMarker = {};
+        const cancelled = tokenCancellation(token, cancelledMarker);
+        // extHostQuickOpen.ts `showInput`: remember the validator and tell the parent whether one exists,
+        // so its accept path asks `$validateInput` before finishing.
+        const validate = options && typeof options.validateInput === 'function' ? options.validateInput : undefined;
+        if (validate) activeInputValidate = validate;
+        return Promise.race([rpc('MainThreadQuickOpen', '$input', options || {}, !!validate), cancelled]).then(value => {
+            if (validate && activeInputValidate === validate) activeInputValidate = undefined;
+            if (value === cancelledMarker) return undefined;
+            // Upstream `$input` replies `string | undefined` (mainThreadQuickOpen.ts): Esc and a closed box
+            // resolve `undefined`, never `null`. The app's Hide path answers the wire's empty reply, which the
+            // guest runtime decodes as JSON `null`; fold it back to `undefined` here (window.test.ts:765/:773).
+            return value === null ? undefined : value;
+        });
     },
 
     showOpenDialog(options) {
@@ -1845,9 +3400,40 @@ const onDidDeleteFiles = new EventEmitter();
 const onDidRenameFiles = new EventEmitter();
 const onDidGrantWorkspaceTrust = new EventEmitter();
 
+// extHostDocuments.ts: a document the delta added fires `onDidOpenTextDocument`, one the delta removed
+// fires `onDidCloseTextDocument` with the same (cached) document object `openTextDocument` handed out.
+documentAdded.event(key => {
+    const doc = makeTextDocument(key);
+    if (doc) onDidOpenTextDocument.fire(doc);
+});
+globalThis.__rscodeDocumentRemoved = key => {
+    const doc = makeTextDocument(key);
+    if (doc) onDidCloseTextDocument.fire(doc);
+};
+
+// extHostDocuments.ts `$acceptModelLanguageChanged`: a language change is a remove + add of the SAME
+// document object — `onDidCloseTextDocument` fires with the old language, the object's language
+// updates in place, then `onDidOpenTextDocument` fires with the new one (the language-switch test
+// asserts the object identity and both languages).
+onFeed('ExtHostDocuments', '$acceptModelLanguageChanged', ([uri, languageId]) => {
+    const key = uriKeyOf(uri);
+    const doc = makeTextDocument(key);
+    if (doc) onDidCloseTextDocument.fire(doc);
+    const data = state.documents.get(key);
+    if (data) data.languageId = languageId;
+    if (doc) onDidOpenTextDocument.fire(doc);
+});
+
 onFeed('ExtHostWorkspace', '$acceptWorkspaceFoldersData', (folders) => {
     state.workspaceFolders = (folders || []).map(f => ({ uri: Uri.from(f.uri), name: f.name, index: f.index }));
     workspaceFoldersChanged.fire({ added: state.workspaceFolders, removed: [] });
+});
+
+// extHostWorkspace.ts `$handleTextSearchResult(result, requestId)`: one file's matches for a `findTextInFiles`
+// query, delivered live as the search runs.
+onFeed('ExtHostWorkspace', '$handleTextSearchResult', ([result, requestId]) => {
+    const sink = activeTextSearchCallbacks.get(requestId);
+    if (sink) sink(result);
 });
 
 onFeed('ExtHostConfiguration', '$acceptConfigurationChanged', (change, data) => {
@@ -1855,35 +3441,137 @@ onFeed('ExtHostConfiguration', '$acceptConfigurationChanged', (change, data) => 
     onDidChangeConfiguration.fire({ affectsConfiguration: (section) => !!change[section] });
 });
 
-onFeed('ExtHostDocuments', '$acceptModelChanged', (uri, changes, version) => {
-    const key = isUri(uri) ? uri.toString() : uri;
+// extHostDocuments.ts `$acceptEncodingChanged`: the parent's `onDidChangeEncoding`. Sets the store
+// entry's encoding (the api document's `encoding` getter reads it) and fires the change event with no
+// content changes, the shape the reopen-with-encoding flow waits on.
+onFeed('ExtHostDocuments', '$acceptEncodingChanged', ([uri, encoding]) => {
+    const key = uriKeyOf(uri);
     const doc = state.documents.get(key);
     if (!doc) return;
-    for (const c of changes) {
-        const text = doc.lines.join(doc.eol);
-        const start = lineCharToOffset(doc.lines, doc.eol, c.range.start.line, c.range.start.character);
-        const end = lineCharToOffset(doc.lines, doc.eol, c.range.end.line, c.range.end.character);
-        doc.lines = (text.slice(0, start) + c.text + text.slice(end)).split(doc.eol);
-        doc.version = version;
-        onDidChangeTextDocument.fire({ document: makeTextDocument(key), contentChanges: changes, reason: undefined });
-    }
+    doc.encoding = encoding;
+    onDidChangeTextDocument.fire({
+        document: makeTextDocument(key),
+        contentChanges: [],
+        reason: undefined,
+    });
+});
+
+// extHostDocumentData.ts `_acceptChanges`: the runtime's own handler already spliced the stored lines
+// from the same event; here the api event fires, its changes the wire's (1-based) shape as 0-based.
+onFeed('ExtHostDocuments', '$acceptModelChanged', ([uri, event]) => {
+    const key = uriKeyOf(uri);
+    const doc = state.documents.get(key);
+    if (!doc) return;
+    const changes = (event && event.changes) || [];
+    onDidChangeTextDocument.fire({
+        document: makeTextDocument(key),
+        contentChanges: changes.map(c => ({
+            range: c.range ? new Range(c.range.startLineNumber - 1, c.range.startColumn - 1, c.range.endLineNumber - 1, c.range.endColumn - 1) : new Range(0, 0, 0, 0),
+            rangeOffset: 0,
+            rangeLength: c.rangeLength || 0,
+            text: c.text || '',
+        })),
+        reason: event && event.detailedReason,
+    });
 });
 
 onFeed('ExtHostDocuments', '$acceptDirtyStateChanged', ([uri, isDirty]) => {
-    const key = isUri(uri) ? uri.toString() : uri;
+    const key = uriKeyOf(uri);
     const doc = state.documents.get(key);
     if (doc) doc.isDirty = isDirty;
 });
 
-onFeed('ExtHostDocuments', '$acceptModelSaved', (uri) => {
-    const key = isUri(uri) ? uri.toString() : uri;
+onFeed('ExtHostDocuments', '$acceptModelSaved', ([uri]) => {
+    const key = uriKeyOf(uri);
     onDidSaveTextDocument.fire(makeTextDocument(key));
+});
+
+// extHostDocumentSaveParticipant.ts `$participateInSave(resource, reason)`: fire `onWillSaveTextDocument`
+// for every listener, join the `TextEdit[]` each `waitUntil` yields, and apply them as an
+// `IWorkspaceEditDto` through MainThreadBulkEdits. The dto matches the parent converter: each edit carries
+// its resource, wire range, `text`, and `eol` as the wire `EndOfLineSequence` (LF:0, CRLF:1). An edit set
+// that stayed empty replies without a call, and a document that moved under the listener is dropped.
+registerHostHandler('ExtHostDocumentSaveParticipant', '$participateInSave', async ([resource, reason]) => {
+    const uri = Uri.revive(resource);
+    const doc = makeTextDocument(uriKeyOf(uri));
+    if (!doc) return [];
+    const waitUntil = [];
+    const event = {
+        document: doc,
+        reason: typeof reason === 'number' ? reason : TextDocumentSaveReason.Manual,
+        waitUntil: thenable => { if (thenable) waitUntil.push(Promise.resolve(thenable)); },
+    };
+    onWillSaveTextDocument.fire(event);
+    const values = await Promise.all(waitUntil);
+    const edits = [];
+    for (const value of values) {
+        if (!Array.isArray(value)) continue;
+        for (const edit of value) {
+            if (!(edit instanceof TextEdit)) continue;
+            const textEdit = { range: wireRange(edit.range), text: edit.newText };
+            if (typeof edit.newEol === 'number') textEdit.eol = edit.newEol === EndOfLine.CRLF ? 1 : 0;
+            edits.push({ resource: uriComponents(uri), versionId: undefined, textEdit });
+        }
+    }
+    if (edits.length === 0) return [];
+    return rpc('MainThreadBulkEdits', '$tryApplyWorkspaceEdit', { edits }, undefined, false, undefined, undefined).then(() => [true]);
 });
 
 onFeed('ExtHostFileSystemEventService', '$onFileEvent', (events) => {
     if (events.created) onDidCreateFiles.fire({ files: events.created.map(u => isUri(u) ? u : Uri.from(u)) });
     if (events.deleted) onDidDeleteFiles.fire({ files: events.deleted.map(u => isUri(u) ? u : Uri.from(u)) });
     if (events.renamed) onDidRenameFiles.fire({ files: events.renamed.map(r => ({ oldUri: isUri(r.oldUri) ? r.oldUri : Uri.from(r.oldUri), newUri: isUri(r.newUri) ? r.newUri : Uri.from(r.newUri) })) });
+});
+
+// ---- File operation participants (upstream extHostFileSystemEventService) ----
+// `files.FileOperation`: CREATE, DELETE, MOVE, COPY. A file operation the workspace runs (a `workspace.fs`
+// call, an `applyEdit` resource edit, delete/rename) fires the matching `onDid*Files` here, and the `onWill*Files`
+// emitter through `$onWillRunFileOperation`, where a listener's `waitUntil(WorkspaceEdit)` feeds a reply the
+// parent applies before the operation itself.
+const OP_CREATE = 0, OP_DELETE = 1, OP_MOVE = 2, OP_COPY = 3;
+const onWillCreateFiles = new EventEmitter();
+const onWillDeleteFiles = new EventEmitter();
+const onWillRenameFiles = new EventEmitter();
+
+function willEmittersFor(operation) {
+    if (operation === OP_MOVE) return { will: onWillRenameFiles, did: onDidRenameFiles };
+    if (operation === OP_DELETE) return { will: onWillDeleteFiles, did: onDidDeleteFiles };
+    return { will: onWillCreateFiles, did: onDidCreateFiles };
+}
+
+// The event data a will-emitter carries: the affected files (a `{ oldUri, newUri }` pair for a move, a Uri
+// otherwise) plus `waitUntil`, which collects the listener's thenables so the reply can await them.
+function fileOperationEvent(operation, files) {
+    const pairs = files || [];
+    if (operation === OP_MOVE) return { files: pairs.map(f => ({ oldUri: Uri.from(f.source), newUri: Uri.from(f.target) })) };
+    return { files: pairs.map(f => Uri.from(f.target)) };
+}
+
+// `$onDidRunFileOperation` is the parent's notification after an operation ran: the same `onDid*Files` events
+// the disk's `$onFileEvent` fires, so a `workspace.fs` change and a watched change look alike to a listener.
+onFeed('ExtHostFileSystemEventService', '$onDidRunFileOperation', ([operation, files]) => {
+    willEmittersFor(operation).did.fire(fileOperationEvent(operation, files));
+});
+
+// `$onWillRunFileOperation` is the parent's cancellable request before an operation runs: fire the matching
+// `onWill*Files` emitter, await every `waitUntil` thenable and reply with the `WorkspaceEdit`s it collected as
+// the parent's `IWillRunFileOperationParticipation`, or `undefined` when none.
+registerHostHandler('ExtHostFileSystemEventService', '$onWillRunFileOperation', ([operation, files]) => {
+    const emitter = willEmittersFor(operation).will;
+    const thenables = [];
+    const data = fileOperationEvent(operation, files);
+    data.waitUntil = thenable => { if (thenable) thenables.push(Promise.resolve(thenable)); };
+    emitter.fire(data);
+    if (thenables.length === 0) return undefined;
+    return Promise.all(thenables).then(results => {
+        const edits = [];
+        for (const result of results) {
+            if (result instanceof WorkspaceEdit) edits.push(...workspaceEditDto(result).edits);
+        }
+        if (edits.length === 0) return undefined;
+        const extension = currentExtension();
+        return { edit: { edits }, extensionNames: [extension.displayName || extension.id || 'unknown'] };
+    });
 });
 
 // ---- File system providers + workspace.fs (upstream extHostFileSystem + extHostFileSystemConsumer) ----
@@ -1895,6 +3583,21 @@ const FS_CAP_PROVIDER_READONLY = 1 << 11;      // Readonly
 // scheme → { handle, provider }, registered through `registerFileSystemProvider`.
 const fsProviders = new Map();
 let nextFsProviderHandle = 1;
+// handle → provider, registered through `registerTextDocumentContentProvider` (upstream
+// `ExtHostDocumentContentProvider`); the parent asks back through `$provideTextDocumentContent`.
+const contentProviders = new Map();
+let nextContentProviderHandle = 1;
+// The workbench's own schemes (`Schemas`, network.ts); a provider cannot claim one.
+const BUILTIN_SCHEMES = new Set([
+    'inmemory', 'vscode', 'private', 'walkThrough', 'walkThroughSnippet',
+    'vscode-onboarding-sample', 'http', 'https', 'file', 'mailto', 'untitled', 'data',
+    'command', 'vscode-remote', 'vscode-remote-resource', 'vscode-managed-remote-resource',
+    'vscode-userdata', 'vscode-custom-editor', 'vscode-window-canvas',
+    'vscode-notebook-cell', 'vscode-notebook-cell-metadata', 'vscode-notebook-cell-metadata-diff',
+    'vscode-notebook-cell-output', 'vscode-notebook-cell-output-diff', 'vscode-notebook-metadata',
+    'vscode-interactive-input', 'vscode-settings', 'vscode-layout-settings',
+    'vscode-workspace-trust', 'vscode-terminal', 'vscode-image-carousel', 'vscode-chat-code-block',
+]);
 // scheme → readonly flag for `isWritableFileSystem` (locally registered schemes only).
 const fsWritableByScheme = new Map();
 // Local + main-thread capability snapshot for `workspace.fs`'s shortcut and readonly checks.
@@ -1920,21 +3623,37 @@ function fsFromBase64(s) {
     return new Uint8Array(Buffer.from(s, 'base64'));
 }
 
+// buffer.ts `VSBuffer.wrap`: in Node the host wraps file bytes as a zero-copy Buffer before handing them to a
+// provider, so a provider that reads its own write back (and `.slice()`s it, as `workspace.fs` does) yields a
+// Buffer — the shape `assert.deepStrictEqual(actual, Buffer.from(...))` needs. Mirror it for the wire decode.
+function vsBufferWrap(bytes) {
+    if (bytes instanceof Uint8Array && !Buffer.isBuffer(bytes)) {
+        return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    }
+    return bytes;
+}
+
 // Map a thrown provider or main-thread error to a facade `FileSystemError`, mirroring
 // `extHostFileSystemConsumer._handleError`. A facade `FileSystemError` passes through.
+// The main thread reports upstream's `FileSystemProviderErrorCode` names (`EntryNotFound` …).
 function fsMapError(err) {
     if (err instanceof FileSystemError) throw err;
-    const code = (err && (err.code || err.name)) || '';
+    const raw = (err && (err.code || err.name)) || '';
+    const code = String(raw).replace(/ \(FileSystemError\)$/, '');
     const message = (err && err.message) || String(err);
     if (err && (err.name === 'ENOPRO' || message.includes('ENOPRO'))) throw FileSystemError.Unavailable(message);
     switch (code) {
+        case 'EntryExists': throw FileSystemError.FileExists(message);
+        case 'EntryNotFound': throw FileSystemError.FileNotFound(message);
+        case 'EntryNotADirectory': throw FileSystemError.FileNotADirectory(message);
+        case 'EntryIsADirectory': throw FileSystemError.FileIsADirectory(message);
         case 'FileExists': throw FileSystemError.FileExists(message);
         case 'FileNotFound': throw FileSystemError.FileNotFound(message);
         case 'FileNotADirectory': throw FileSystemError.FileNotADirectory(message);
         case 'FileIsADirectory': throw FileSystemError.FileIsADirectory(message);
         case 'NoPermissions': throw FileSystemError.NoPermissions(message);
         case 'Unavailable': throw FileSystemError.Unavailable(message);
-        default: throw new FileSystemError(message, code || 'Unknown', code || 'Unknown');
+        default: throw new FileSystemError(message, code || 'Unknown');
     }
 }
 
@@ -1953,7 +3672,7 @@ function fsCheckWritable(uri) {
 const fsFacade = {
     async stat(uri) {
         if (fsViaShortcut(uri)) {
-            try { return await rpc('MainThreadFileSystem', '$stat', uri.toString()); } catch (e) { fsMapError(e); }
+            try { return await rpc('MainThreadFileSystem', '$stat', uriComponents(uri)); } catch (e) { fsMapError(e); }
         }
         const entry = fsProviders.get(uri.scheme);
         if (!entry) throw FileSystemError.Unavailable(`ENOPRO: No file system provider found for resource '${uri.toString()}'`);
@@ -1961,7 +3680,7 @@ const fsFacade = {
     },
     async readDirectory(uri) {
         if (fsViaShortcut(uri)) {
-            try { return await rpc('MainThreadFileSystem', '$readdir', uri.toString()); } catch (e) { fsMapError(e); }
+            try { return await rpc('MainThreadFileSystem', '$readdir', uriComponents(uri)); } catch (e) { fsMapError(e); }
         }
         const entry = fsProviders.get(uri.scheme);
         if (!entry) throw FileSystemError.Unavailable(`ENOPRO: No file system provider found for resource '${uri.toString()}'`);
@@ -1970,7 +3689,7 @@ const fsFacade = {
     async createDirectory(uri) {
         fsCheckWritable(uri);
         if (fsViaShortcut(uri)) {
-            try { return await rpc('MainThreadFileSystem', '$mkdir', uri.toString()); } catch (e) { fsMapError(e); }
+            try { return await rpc('MainThreadFileSystem', '$mkdir', uriComponents(uri)); } catch (e) { fsMapError(e); }
         }
         const entry = fsProviders.get(uri.scheme);
         if (!entry) throw FileSystemError.Unavailable(`ENOPRO: No file system provider found for resource '${uri.toString()}'`);
@@ -1979,7 +3698,7 @@ const fsFacade = {
     async readFile(uri) {
         if (fsViaShortcut(uri)) {
             try {
-                const r = await rpc('MainThreadFileSystem', '$readFile', uri.toString());
+                const r = await rpc('MainThreadFileSystem', '$readFile', uriComponents(uri));
                 return r && typeof r.$vsbuffer === 'string' ? fsFromBase64(r.$vsbuffer) : (r instanceof Uint8Array ? r : new Uint8Array(0));
             } catch (e) { fsMapError(e); }
         }
@@ -1990,7 +3709,7 @@ const fsFacade = {
     async writeFile(uri, content) {
         fsCheckWritable(uri);
         if (fsViaShortcut(uri)) {
-            try { return await rpc('MainThreadFileSystem', '$writeFile', uri.toString(), { $vsbuffer: fsBase64(fsToBuffer(content)) }); } catch (e) { fsMapError(e); }
+            try { return await rpc('MainThreadFileSystem', '$writeFile', uriComponents(uri), { $vsbuffer: fsBase64(fsToBuffer(content)) }); } catch (e) { fsMapError(e); }
         }
         const entry = fsProviders.get(uri.scheme);
         if (!entry) throw FileSystemError.Unavailable(`ENOPRO: No file system provider found for resource '${uri.toString()}'`);
@@ -2000,7 +3719,7 @@ const fsFacade = {
         fsCheckWritable(uri);
         const opts = { recursive: !!(options && options.recursive), useTrash: !!(options && options.useTrash) };
         if (fsViaShortcut(uri)) {
-            try { return await rpc('MainThreadFileSystem', '$delete', uri.toString(), opts); } catch (e) { fsMapError(e); }
+            try { return await rpc('MainThreadFileSystem', '$delete', uriComponents(uri), opts); } catch (e) { fsMapError(e); }
         }
         const entry = fsProviders.get(uri.scheme);
         if (!entry) throw FileSystemError.Unavailable(`ENOPRO: No file system provider found for resource '${uri.toString()}'`);
@@ -2011,7 +3730,7 @@ const fsFacade = {
         fsCheckWritable(target);
         const overwrite = !!(options && options.overwrite);
         if (fsViaShortcut(source) && fsViaShortcut(target)) {
-            try { return await rpc('MainThreadFileSystem', '$rename', source.toString(), target.toString(), { overwrite }); } catch (e) { fsMapError(e); }
+            try { return await rpc('MainThreadFileSystem', '$rename', uriComponents(source), uriComponents(target), { overwrite }); } catch (e) { fsMapError(e); }
         }
         if (source.scheme !== target.scheme) throw FileSystemError.NoPermissions('Cannot rename across file systems');
         const entry = fsProviders.get(source.scheme);
@@ -2022,7 +3741,7 @@ const fsFacade = {
         fsCheckWritable(target);
         const overwrite = !!(options && options.overwrite);
         if (fsViaShortcut(source) && fsViaShortcut(target)) {
-            try { return await rpc('MainThreadFileSystem', '$copy', source.toString(), target.toString(), { overwrite }); } catch (e) { fsMapError(e); }
+            try { return await rpc('MainThreadFileSystem', '$copy', uriComponents(source), uriComponents(target), { overwrite }); } catch (e) { fsMapError(e); }
         }
         if (source.scheme === target.scheme && fsProviders.has(source.scheme)) {
             const entry = fsProviders.get(source.scheme);
@@ -2078,6 +3797,36 @@ function fsProviderByHandle(handle) {
     return undefined;
 }
 
+// `workspace.registerTextDocumentContentProvider` (upstream `ExtHostDocumentContentProvider`):
+// forward `$registerTextContentProvider` with a handle, answer the parent's `$provideTextDocumentContent`
+// from the provider, and forward the provider's `onDidChange` as `$onVirtualDocumentChange`.
+function registerTextDocumentContentProviderImpl(scheme, provider) {
+    // extHostDocumentContentProviders.ts: a scheme the workbench already owns cannot be shadowed by a
+    // provider. Upstream guards on `Object.keys(Schemas)`, whose keys are the scheme strings themselves
+    // (network.ts `Schemas`), so the test's 'untitled' and 'file' throw as built-ins.
+    if (BUILTIN_SCHEMES.has(scheme)) {
+        throw new Error(`scheme '${scheme}' already registered`);
+    }
+    const handle = nextContentProviderHandle++;
+    contentProviders.set(handle, provider);
+    rpc('MainThreadDocumentContentProviders', '$registerTextContentProvider', handle, scheme).catch(e => console.error(e));
+
+    let changeSub = null;
+    if (provider && typeof provider.onDidChange === 'function') {
+        changeSub = provider.onDidChange(uri => {
+            Promise.resolve(provider.provideTextDocumentContent(Uri.revive(uri))).then(value => {
+                if (typeof value === 'string') rpc('MainThreadDocumentContentProviders', '$onVirtualDocumentChange', uriComponents(uri), value).catch(e => console.error(e));
+            }, err => console.error(err));
+        });
+    }
+
+    return new Disposable(() => {
+        contentProviders.delete(handle);
+        if (changeSub && typeof changeSub.dispose === 'function') changeSub.dispose();
+        rpc('MainThreadDocumentContentProviders', '$unregisterTextContentProvider', handle).catch(e => console.error(e));
+    });
+}
+
 // A provider error rejects with the error itself; the runtime's `errorJson` ships `{ name, message }`
 // across the wire, which `main_thread_files::Providers::remote` reads on `CallResult::Err` and
 // `files::provider_error_code` maps back to the right `FileSystemError`. A success resolves with the
@@ -2090,53 +3839,62 @@ function fsNoProvider(handle) {
 // provider's own promise: resolve = reply body, reject = the wire error.
 registerHostHandler('ExtHostFileSystem', '$stat', ([handle, resource]) => {
     const provider = fsProviderByHandle(handle);
-    return provider ? provider.stat(Uri.parse(resource)) : fsNoProvider(handle);
+    return provider ? provider.stat(Uri.revive(resource)) : fsNoProvider(handle);
 });
 
 registerHostHandler('ExtHostFileSystem', '$readdir', ([handle, resource]) => {
     const provider = fsProviderByHandle(handle);
-    return provider ? provider.readDirectory(Uri.parse(resource)) : fsNoProvider(handle);
+    return provider ? provider.readDirectory(Uri.revive(resource)) : fsNoProvider(handle);
 });
 
 registerHostHandler('ExtHostFileSystem', '$readFile', ([handle, resource]) => {
     const provider = fsProviderByHandle(handle);
     if (!provider) return fsNoProvider(handle);
-    return Promise.resolve(provider.readFile(Uri.parse(resource))).then(c => ({ $vsbuffer: fsBase64(fsToBuffer(c)) }));
+    return Promise.resolve(provider.readFile(Uri.revive(resource))).then(c => ({ $vsbuffer: fsBase64(fsToBuffer(c)) }));
 });
 
 registerHostHandler('ExtHostFileSystem', '$writeFile', ([handle, resource, content, opts]) => {
     const provider = fsProviderByHandle(handle);
     if (!provider) return fsNoProvider(handle);
-    const bytes = content && typeof content.$vsbuffer === 'string' ? fsFromBase64(content.$vsbuffer) : fsToBuffer(content);
-    return Promise.resolve(provider.writeFile(Uri.parse(resource), bytes, opts || {})).then(() => undefined);
+    const bytes = vsBufferWrap(content && typeof content.$vsbuffer === 'string' ? fsFromBase64(content.$vsbuffer) : fsToBuffer(content));
+    return Promise.resolve(provider.writeFile(Uri.revive(resource), bytes, opts || {})).then(() => undefined);
 });
 
 registerHostHandler('ExtHostFileSystem', '$delete', ([handle, resource, opts]) => {
     const provider = fsProviderByHandle(handle);
     if (!provider) return fsNoProvider(handle);
-    return Promise.resolve(provider.delete(Uri.parse(resource), opts || {})).then(() => undefined);
+    return Promise.resolve(provider.delete(Uri.revive(resource), opts || {})).then(() => undefined);
 });
 
 registerHostHandler('ExtHostFileSystem', '$rename', ([handle, source, target, opts]) => {
     const provider = fsProviderByHandle(handle);
     if (!provider) return fsNoProvider(handle);
-    return Promise.resolve(provider.rename(Uri.parse(source), Uri.parse(target), opts || {})).then(() => undefined);
+    return Promise.resolve(provider.rename(Uri.revive(source), Uri.revive(target), opts || {})).then(() => undefined);
 });
 
 registerHostHandler('ExtHostFileSystem', '$copy', ([handle, source, target, opts]) => {
     const provider = fsProviderByHandle(handle);
     if (!provider) return fsNoProvider(handle);
     if (typeof provider.copy !== 'function') return Promise.reject(FileSystemError.NoPermissions('Provider does not implement copy'));
-    return Promise.resolve(provider.copy(Uri.parse(source), Uri.parse(target), opts || {})).then(() => undefined);
+    return Promise.resolve(provider.copy(Uri.revive(source), Uri.revive(target), opts || {})).then(() => undefined);
 });
 
 registerHostHandler('ExtHostFileSystem', '$mkdir', ([handle, resource]) => {
     const provider = fsProviderByHandle(handle);
     if (!provider) return fsNoProvider(handle);
-    return Promise.resolve(provider.createDirectory(Uri.parse(resource))).then(() => undefined);
+    return Promise.resolve(provider.createDirectory(Uri.revive(resource))).then(() => undefined);
 });
 
 onFeed('ExtHostFileSystem', '$watch', () => undefined);
+
+// Host → content provider (upstream `ExtHostDocumentContentProvider.$provideTextDocumentContent`): the
+// parent asks a scheme's provider for a resource's text; the reply is the string `main_thread.rs`
+// `provide_text_content` reads, or a rejection carrying the provider's error.
+registerHostHandler('ExtHostDocumentContentProviders', '$provideTextDocumentContent', ([handle, uri]) => {
+    const provider = contentProviders.get(handle);
+    if (!provider) return Promise.reject(new Error(`No text document content provider for handle ${handle}`));
+    return Promise.resolve(provider.provideTextDocumentContent(Uri.revive(uri)));
+});
 onFeed('ExtHostFileSystem', '$unwatch', () => undefined);
 onFeed('ExtHostFileSystem', '$onActivate', () => undefined);
 
@@ -2149,6 +3907,153 @@ function facadeWorkspaceFolders() {
     const data = state.workspace;
     const folders = data && data.folders;
     return (folders || []).map(f => ({ uri: Uri.from(f.uri), name: f.name, index: f.index }));
+}
+
+// extHostTypeConverters.ts `GlobPattern.from`: a string stays a string, a `RelativePattern` (or an object of
+// its shape) becomes `{ pattern, folder }`, where `folder` is the `baseUri` the search anchors on. `undefined`
+// and `null` are preserved so `findFiles` can tell an unset exclude from a null one.
+function parseGlobPattern(pattern) {
+    if (pattern === null || pattern === undefined) return pattern;
+    if (typeof pattern === 'string') return { pattern, folder: undefined };
+    if (pattern && typeof pattern === 'object') {
+        const folder = pattern.baseUri !== undefined ? pattern.baseUri : pattern.base;
+        return { pattern: pattern.pattern, folder: folder === undefined ? undefined : Uri.revive(folder) };
+    }
+    return pattern;
+}
+
+// extHostWorkspace.ts `globsToISearchPatternBuilder`: each exclude as a `{ pattern, uri }` builder; an empty
+// string and a malformed entry are dropped.
+function excludePatternBuilders(excludes) {
+    return (excludes || []).map(exclude => {
+        const parsed = parseGlobPattern(exclude);
+        if (parsed === undefined || parsed === null || parsed.pattern === '') return undefined;
+        return { pattern: parsed.pattern, uri: parsed.folder ? uriComponents(parsed.folder) : undefined };
+    }).filter(builder => builder !== undefined);
+}
+
+// extHostWorkspace.ts `_findFilesImpl`: one file query per file pattern, each spanning the exclude patterns,
+// the exclude settings and the ignore-file flags, merged and de-duplicated by comparison key. `findFiles`
+// passes a single `include` with the legacy `useIgnoreFiles.local = false`; `findFiles2` passes its patterns
+// and options through.
+function findFilesImpl(queryType, value, options, token) {
+    options = options || {};
+    if (token && token.isCancellationRequested) return Promise.resolve([]);
+    const patterns = queryType === 'include' ? [value] : (value || []);
+    const useExcludeSettings = options.useExcludeSettings;
+    const queries = patterns.map(pattern => {
+        const parsed = parseGlobPattern(pattern);
+        const folder = parsed && parsed.folder ? uriComponents(parsed.folder) : null;
+        const queryOptions = {
+            excludePattern: excludePatternBuilders(options.exclude),
+            maxResults: options.maxResults,
+            ignoreGlobCase: options.caseInsensitive,
+            disregardIgnoreFiles: typeof options.useIgnoreFiles?.local === 'boolean' ? !options.useIgnoreFiles.local : undefined,
+            disregardGlobalIgnoreFiles: typeof options.useIgnoreFiles?.global === 'boolean' ? !options.useIgnoreFiles.global : undefined,
+            disregardParentIgnoreFiles: typeof options.useIgnoreFiles?.parent === 'boolean' ? !options.useIgnoreFiles.parent : undefined,
+            disregardExcludeSettings: useExcludeSettings !== undefined && useExcludeSettings === ExcludeSettingOptions.None,
+            disregardSearchExcludeSettings: useExcludeSettings !== undefined && useExcludeSettings !== ExcludeSettingOptions.SearchAndFilesExclude,
+            ignoreSymlinks: typeof options.followSymlinks === 'boolean' ? !options.followSymlinks : undefined,
+        };
+        if (queryType === 'include') queryOptions.includePattern = parsed ? parsed.pattern : undefined;
+        else {
+            queryOptions.filePattern = parsed ? parsed.pattern : undefined;
+            queryOptions.shouldGlobSearch = true;
+        }
+        return rpc('MainThreadWorkspace', '$startFileSearch', folder, queryOptions).then(result => Array.isArray(result) ? result.map(Uri.revive) : []);
+    });
+    return Promise.all(queries).then(results => {
+        const seen = new Map();
+        for (const uri of results.flat()) {
+            const key = uri.toString();
+            if (!seen.has(key)) seen.set(key, uri);
+        }
+        return Array.from(seen.values());
+    });
+}
+
+// extHostWorkspace.ts `findFiles`: `undefined`/`null` on `exclude` mean different things. `null` searches the
+// `files.exclude` folders too; an unset exclude honors `files.exclude` (`ExcludeSettingOptions.FilesExclude`)
+// but not `search.exclude`. The legacy caller never respects `.gitignore` (`useIgnoreFiles.local = false`).
+function findFilesLegacy(include, exclude, maxResults, token) {
+    let excludePattern = '';
+    let useFileExcludes = true;
+    if (exclude === null) {
+        useFileExcludes = false;
+    } else if (exclude !== undefined) {
+        excludePattern = typeof exclude === 'string' ? exclude : parseGlobPattern(exclude).pattern;
+    }
+    const options = {
+        exclude: excludePattern === '' ? [] : [excludePattern],
+        maxResults,
+        useExcludeSettings: useFileExcludes ? ExcludeSettingOptions.FilesExclude : ExcludeSettingOptions.None,
+        useIgnoreFiles: { local: false },
+    };
+    return findFilesImpl('include', include, options, token);
+}
+
+// extHostWorkspace.ts `_activeSearchCallbacks`: the `findTextInFiles` progress sinks, keyed by the request
+// id the query carries. The host pushes each file match at `$handleTextSearchResult [match, requestId]`.
+const activeTextSearchCallbacks = new Map();
+let nextTextSearchRequestId = 1;
+
+// extHostWorkspace.ts `findTextInFiles`: one text query over the include's folder, the options mapped to an
+// `ITextQueryBuilderOptions`, and each match sent to the caller as a `TextSearchMatch`/`TextSearchContext`.
+function findTextInFilesBase(query, options, callback, token) {
+    if (token && token.isCancellationRequested) return Promise.resolve({ limitHit: false });
+    const requestId = nextTextSearchRequestId++;
+    let isCanceled = false;
+    if (token && typeof token.onCancellationRequested === 'function') {
+        token.onCancellationRequested(() => { isCanceled = true; });
+    }
+    activeTextSearchCallbacks.set(requestId, payload => {
+        if (isCanceled) return;
+        const uri = Uri.revive(payload.resource);
+        for (const raw of payload.results || []) {
+            callback(textSearchProgress(raw, uri));
+        }
+    });
+    const include = options.include !== undefined ? parseGlobPattern(options.include) : undefined;
+    const excludePattern = typeof options.exclude === 'string' ? options.exclude : (options.exclude ? parseGlobPattern(options.exclude).pattern : undefined);
+    const queryOptions = {
+        ignoreSymlinks: typeof options.followSymlinks === 'boolean' ? !options.followSymlinks : undefined,
+        disregardIgnoreFiles: typeof options.useIgnoreFiles === 'boolean' ? !options.useIgnoreFiles : undefined,
+        disregardGlobalIgnoreFiles: typeof options.useGlobalIgnoreFiles === 'boolean' ? !options.useGlobalIgnoreFiles : undefined,
+        disregardParentIgnoreFiles: typeof options.useParentIgnoreFiles === 'boolean' ? !options.useParentIgnoreFiles : undefined,
+        disregardExcludeSettings: typeof options.useDefaultExcludes === 'boolean' ? !options.useDefaultExcludes : true,
+        disregardSearchExcludeSettings: typeof options.useSearchExclude === 'boolean' ? !options.useSearchExclude : true,
+        fileEncoding: options.encoding,
+        maxResults: options.maxResults,
+        previewOptions: options.previewOptions || { matchLines: 100, charsPerLine: 10000 },
+        surroundingContext: options.afterContext,
+        includePattern: include ? include.pattern : undefined,
+        excludePattern: excludePattern ? [{ pattern: excludePattern }] : undefined,
+    };
+    const folder = include && include.folder ? uriComponents(include.folder) : null;
+    const settle = () => activeTextSearchCallbacks.delete(requestId);
+    return rpc('MainThreadWorkspace', '$startTextSearch', query, folder, queryOptions, requestId).then(result => {
+        settle();
+        return { limitHit: !isCanceled && !!(result && result.limitHit) };
+    }, error => {
+        settle();
+        throw error;
+    });
+}
+
+// extHostWorkspace.ts `findTextInFiles`'s progress callback: a match carries the preview text and the ranges
+// (source and preview), a context line its text and line number.
+function textSearchProgress(raw, uri) {
+    const locations = Array.isArray(raw.rangeLocations) ? raw.rangeLocations : (raw.rangeLocations ? [raw.rangeLocations] : []);
+    // search.ts `resultIsMatch`: both a truthy `rangeLocations` and a truthy `previewText` mark a match;
+    // anything else is a context line.
+    if (raw.rangeLocations && raw.previewText) {
+        return {
+            uri,
+            preview: { text: raw.previewText, matches: locations.map(m => new Range(m.preview.startLineNumber, m.preview.startColumn, m.preview.endLineNumber, m.preview.endColumn)) },
+            ranges: locations.map(location => new Range(location.source.startLineNumber, location.source.startColumn, location.source.endLineNumber, location.source.endColumn)),
+        };
+    }
+    return { uri, text: raw.text, lineNumber: raw.lineNumber };
 }
 
 export const workspace = {
@@ -2168,6 +4073,13 @@ export const workspace = {
         return state.workspaceName || undefined;
     },
 
+    // extHost.api.impl.ts `isAgentManaged`: `!!initData.environment.isSessionsWindow`, false on a normal
+    // (non-agent) window — the api-tests single-folder run reads it as `false`.
+    get isAgentManaged() {
+        const environment = state.session && state.session.environment;
+        return !!(environment && environment.isSessionsWindow);
+    },
+
     get textDocuments() {
         const out = [];
         for (const key of state.documents.keys()) {
@@ -2178,50 +4090,69 @@ export const workspace = {
     },
 
     getConfiguration(section, resource) {
-        const cfg = state.configuration || {};
-        return {
-            get(key, defaultValue) {
-                const full = section ? `${section}.${key}` : key;
-                const parts = full.split('.');
-                let v = cfg;
-                for (const p of parts) {
-                    if (v && typeof v === 'object') v = v[p];
-                    else return defaultValue;
-                }
-                return v !== undefined ? v : defaultValue;
-            },
+        // extHostConfiguration.ts `getConfiguration`: the API's configuration is the merge of every
+        // layer MainThreadConfiguration's `IConfigurationData` carries, not one raw layer. The old code
+        // walked `state.configuration` (the `{defaults, policy, application, userLocal, userRemote,
+        // workspace, folders, layout}` envelope) as if it were the resolved values, so a setting read
+        // through `getConfiguration('farboo')` found nothing (`config0`, `nested.config1` came back
+        // undefined) and the `[lang]` override block was never reachable. Merge the layers' `contents`
+        // (each nested; the host's `ConfigurationModel.to_json` keeps it so), in resolution order.
+        const tree = mergedConfiguration();
+        const selected = section ? lookUpConfiguration(tree, section) : tree;
+        const result = {
             has(key) {
-                const full = section ? `${section}.${key}` : key;
-                const parts = full.split('.');
-                let v = cfg;
-                for (const p of parts) {
-                    if (v && typeof v === 'object' && p in v) v = v[p];
-                    else return false;
-                }
-                return true;
+                return typeof lookUpConfiguration(selected, key) !== 'undefined';
+            },
+            get(key, defaultValue) {
+                const value = lookUpConfiguration(selected, key);
+                return typeof value === 'undefined' ? defaultValue : value;
             },
             inspect(key) {
-                return { key, defaultValue: undefined, globalValue: undefined, workspaceValue: undefined, workspaceFolderValue: undefined };
+                const full = section ? `${section}.${key}` : key;
+                const value = lookUpConfiguration(tree, full);
+                return { key: full, defaultValue: value, globalValue: undefined, workspaceValue: undefined, workspaceFolderValue: undefined };
             },
             update(key, value, target) {
                 const full = section ? `${section}.${key}` : key;
                 return rpc('MainThreadConfiguration', '$updateConfigurationOption', target || ConfigurationTarget.Global, full, value, { resource });
             },
         };
+        // extHostConfiguration.ts `mixin(result, config, false)`: the section's resolved values become
+        // the object's own properties (so `config['config0']` reads the value), without shadowing the
+        // methods. `Object.freeze` is upstream's freeze: assigning a property throws in strict mode.
+        if (selected && typeof selected === 'object') {
+            for (const key of Object.keys(selected)) {
+                if (!(key in result)) result[key] = selected[key];
+            }
+        }
+        return Object.freeze(result);
     },
 
-    openTextDocument(uriOrPath) {
-        const arg = typeof uriOrPath === 'string' ? Uri.file(uriOrPath) : uriOrPath;
-        return rpc('MainThreadDocuments', '$tryOpenDocument', arg).then(key => makeTextDocument(key));
+    // extHost.api.impl.ts `openTextDocument`: a string becomes a file uri, a Uri is used as is, an
+    // options object (or no argument) creates a new untitled document (`$tryCreateDocument`), anything
+    // else is an illegal argument. The uri is then opened through `ensureDocumentData`.
+    openTextDocument(uriOrFileNameOrOptions, options) {
+        options = options !== undefined ? options : uriOrFileNameOrOptions;
+        let uriPromise;
+        if (typeof uriOrFileNameOrOptions === 'string') {
+            uriPromise = Promise.resolve(Uri.file(uriOrFileNameOrOptions));
+        } else if (isUri(uriOrFileNameOrOptions)) {
+            uriPromise = Promise.resolve(uriOrFileNameOrOptions);
+        } else if (!options || typeof options === 'object') {
+            uriPromise = rpc('MainThreadDocuments', '$tryCreateDocument', options || {}).then(data => Uri.revive(data));
+        } else {
+            return Promise.reject(new Error('illegal argument - uriOrFileNameOrOptions'));
+        }
+        return uriPromise.then(uri => ensureDocumentData(uri, options));
     },
 
     applyEdit(edit, options) {
-        const changes = edit.entries().map(([op, uri, rangeOrPos, newText]) => {
-            if (op === 'replace') return { resource: uri, edit: { range: rangeOrPos, newText } };
-            if (op === 'insert') return { resource: uri, edit: { position: rangeOrPos, newText } };
-            if (op === 'delete') return { resource: uri, edit: undefined };
-        });
-        return rpc('MainThreadWorkspace', '$applyEdit', { edits: changes }, options || {}).then(r => r);
+        // extHostBulkEdits.ts `applyWorkspaceEdit`: the façade's `WorkspaceEdit` entries convert to the
+        // parent's `IWorkspaceEditDto` (`extHostTypeConverters.WorkspaceEdit.from`). The parent's
+        // MainThreadBulkEdits serves `$tryApplyWorkspaceEdit(dto, undoRedoGroupId?, isRefactoring?,
+        // undoStopBefore?, undoStopAfter?)` and answers whether the edit applied.
+        const metadata = options || {};
+        return rpc('MainThreadBulkEdits', '$tryApplyWorkspaceEdit', workspaceEditDto(edit), undefined, false, metadata.undoStopBefore, metadata.undoStopAfter).then(r => r);
     },
 
     saveAll(includeUntitled) {
@@ -2229,7 +4160,7 @@ export const workspace = {
     },
 
     getWorkspaceFolder(uri) {
-        const folders = state.workspaceFolders || [];
+        const folders = facadeWorkspaceFolders();
         const target = isUri(uri) ? uri.toString() : String(uri);
         let best;
         for (const f of folders) {
@@ -2260,7 +4191,29 @@ export const workspace = {
     },
 
     findFiles(include, exclude, maxResults, token) {
-        return rpc('MainThreadWorkspace', '$startFileSearch', include, exclude, { maxResults, useIgnoreFiles: true }).then(r => r || []);
+        return findFilesLegacy(include, exclude, maxResults, token);
+    },
+
+    // extHostWorkspace.ts `findFiles2`: the proposed twin of `findFiles`; the file patterns and the options
+    // (exclude, exclude settings, ignore files, follow-symlinks, case) drive the same `_findFilesImpl`.
+    findFiles2(filePatterns, options, token) {
+        return findFilesImpl('filePatterns', filePatterns, options, token);
+    },
+
+    // extHost.api.impl.ts `findTextInFiles`: the options are optional — a function in their place is the
+    // callback, with the token shifted right. Each match streams through the callback.
+    findTextInFiles(query, optionsOrCallback, callbackOrToken, token) {
+        let options;
+        let callback;
+        if (optionsOrCallback && typeof optionsOrCallback === 'object') {
+            options = optionsOrCallback;
+            callback = callbackOrToken;
+        } else {
+            options = {};
+            callback = optionsOrCallback;
+            token = callbackOrToken;
+        }
+        return findTextInFilesBase(query, options || {}, callback, token);
     },
 
     findTextDocument(uri) {
@@ -2272,6 +4225,22 @@ export const workspace = {
         return rpc('MainThreadWorkspace', '$updateWorkspaceFolders', start, deleteCount, workspaceFoldersToAdd).then(r => r);
     },
 
+    // extHostWorkspace.ts `decode`/`encode` with `toEncodeDecodeParameters`: `args` carries an optional `uri`
+    // (as its `UriComponents`) and an optional `encoding` string. The host detects, resolves and converts the
+    // bytes itself (`$decodeText`/`$encodeText`), so the guest never needs the full encoding set: the buffer goes
+    // out as `{"$vsbuffer": base64}` and an encode comes back as bytes (the wire reply lands as a `Uint8Array`).
+    decode(content, args) {
+        const [uri, options] = encodeDecodeParameters(args);
+        return rpc('MainThreadWorkspace', '$decodeText', uri, options, { $vsbuffer: fsBase64(fsToBuffer(content)) });
+    },
+
+    encode(content, args) {
+        const [uri, options] = encodeDecodeParameters(args);
+        // Upstream `extHostWorkspace.encode` answers `VSBuffer.fromString(...).buffer`, which is a Node `Buffer`
+        // on the Node host; its `toString()` is the decoded text, and the API test asserts exactly that.
+        return rpc('MainThreadWorkspace', '$encodeText', uri, options, String(content)).then(bytes => Buffer.from(bytes));
+    },
+
     onDidChangeWorkspaceFolders: workspaceFoldersChanged.event,
     onDidChangeConfiguration: onDidChangeConfiguration.event,
     onDidOpenTextDocument: onDidOpenTextDocument.event,
@@ -2280,6 +4249,9 @@ export const workspace = {
     onDidSaveTextDocument: onDidSaveTextDocument.event,
     onWillSaveTextDocument: onWillSaveTextDocument.event,
     onDidCreateFiles: onDidCreateFiles.event,
+    onWillCreateFiles: onWillCreateFiles.event,
+    onWillDeleteFiles: onWillDeleteFiles.event,
+    onWillRenameFiles: onWillRenameFiles.event,
     onDidDeleteFiles: onDidDeleteFiles.event,
     onDidRenameFiles: onDidRenameFiles.event,
     onDidGrantWorkspaceTrust: onDidGrantWorkspaceTrust.event,
@@ -2289,7 +4261,7 @@ export const workspace = {
     },
 
     registerTextDocumentContentProvider(scheme, provider) {
-        return notImplemented('workspace.registerTextDocumentContentProvider');
+        return registerTextDocumentContentProviderImpl(scheme, provider);
     },
 
     registerFileSystemProvider(scheme, provider, options) {
@@ -2548,6 +4520,13 @@ registerHostHandler('ExtHostLanguageFeatures', '$resolveCompletionItem', async (
 });
 
 export const languages = {
+    // extHostDocuments.ts `setTextDocumentLanguage`: `$changeLanguage` on the parent, which fires
+    // `$acceptModelLanguageChanged` (the facade's close/open around the language update). The
+    // document the promise resolves with is the same api object, already carrying the new language.
+    setTextDocumentLanguage(document, languageId) {
+        return rpc('MainThreadLanguages', '$changeLanguage', uriComponents(document.uri), languageId).then(() => document);
+    },
+
     createDiagnosticCollection(name) {
         const owner = name || currentExtension().id;
         if (!diagnosticsMap.has(owner)) diagnosticsMap.set(owner, new Map());
@@ -2845,6 +4824,164 @@ registerHostHandler('ExtHostDebugService', '$resolveDebugConfigurationWithSubsti
 
 export const DebugConfigurationProviderTriggerKind = { Initial: 1, Dynamic: 2 };
 
+// ---------------------------------------------------------------------------------------------
+// Debug breakpoints (MainThreadDebugService): upstream `extHostDebugService.ts`. `addBreakpoints`/
+// `removeBreakpoints` keep the API list in the extension host and fire `onDidChangeBreakpoints`
+// locally (synchronously, before the DTOs reach the parent); `$acceptBreakpointsDelta` folds in
+// breakpoints the debug UI or another extension changed and fires the event again for those.
+// ---------------------------------------------------------------------------------------------
+
+let breakpointIdGen = 0;
+const breakpointIds = new WeakMap();
+
+class Breakpoint {
+    constructor(enabled = true, condition, hitCondition, logMessage, mode) {
+        this.enabled = enabled;
+        this.condition = condition;
+        this.hitCondition = hitCondition;
+        this.logMessage = logMessage;
+        this.mode = mode;
+    }
+    // extHostTypes.ts `Breakpoint.id`: a stable id, generated once per breakpoint.
+    get id() {
+        let id = breakpointIds.get(this);
+        if (!id) {
+            id = 'rscode-bp-' + (++breakpointIdGen);
+            breakpointIds.set(this, id);
+        }
+        return id;
+    }
+}
+
+export class SourceBreakpoint extends Breakpoint {
+    constructor(location, enabled, condition, hitCondition, logMessage, mode) {
+        super(enabled, condition, hitCondition, logMessage, mode);
+        if (location === null || location === undefined) throw new Error('location');
+        this.location = location;
+    }
+}
+
+export class FunctionBreakpoint extends Breakpoint {
+    constructor(functionName, enabled, condition, hitCondition, logMessage, mode) {
+        super(enabled, condition, hitCondition, logMessage, mode);
+        this.functionName = functionName;
+    }
+}
+
+export class DataBreakpoint extends Breakpoint {
+    constructor(label, dataId, canPersist = false, enabled, condition, hitCondition, logMessage, mode) {
+        super(enabled, condition, hitCondition, logMessage, mode);
+        this.label = label;
+        this.dataId = dataId;
+        this.canPersist = canPersist;
+    }
+}
+
+const breakpointMap = new Map();
+const breakpointsChanged = new EventEmitter();
+function fireBreakpointChanges(added, removed, changed) {
+    breakpointsChanged.fire(Object.freeze({ added, removed, changed }));
+}
+function setBreakpointId(bp, id) {
+    breakpointIds.set(bp, id);
+    return bp;
+}
+
+// extHostDebugService.ts `$acceptBreakpointsDelta`: the API object a delta entry describes. The id is
+// the one the parent knows the breakpoint by, so `breakpointMap` keys stay aligned with the parent.
+function breakpointFromDto(bpd) {
+    let bp;
+    if (bpd.type === 'function') {
+        bp = new FunctionBreakpoint(bpd.functionName, bpd.enabled, bpd.condition, bpd.hitCondition, bpd.logMessage, bpd.mode);
+    } else if (bpd.type === 'data') {
+        bp = new DataBreakpoint(bpd.label, bpd.dataId, bpd.canPersist, bpd.enabled, bpd.condition, bpd.hitCondition, bpd.logMessage, bpd.mode);
+    } else {
+        bp = new SourceBreakpoint(new Location(Uri.revive(bpd.uri), new Range(bpd.line, bpd.character, bpd.line, bpd.character)), bpd.enabled, bpd.condition, bpd.hitCondition, bpd.logMessage, bpd.mode);
+    }
+    return setBreakpointId(bp, bpd.id);
+}
+
+registerHostHandler('ExtHostDebugService', '$acceptBreakpointsDelta', (delta) => {
+    const added = [];
+    const removed = [];
+    const changed = [];
+    for (const bpd of (delta && delta.added) || []) {
+        const id = bpd.id;
+        if (id && !breakpointMap.has(id)) {
+            const bp = breakpointFromDto(bpd);
+            breakpointMap.set(id, bp);
+            added.push(bp);
+        }
+    }
+    for (const id of (delta && delta.removed) || []) {
+        const bp = breakpointMap.get(id);
+        if (bp) {
+            breakpointMap.delete(id);
+            removed.push(bp);
+        }
+    }
+    for (const bpd of (delta && delta.changed) || []) {
+        const bp = bpd.id ? breakpointMap.get(bpd.id) : undefined;
+        if (!bp) continue;
+        if (bp instanceof FunctionBreakpoint && bpd.type === 'function') {
+            bp.enabled = bpd.enabled;
+            bp.condition = bpd.condition;
+            bp.hitCondition = bpd.hitCondition;
+            bp.logMessage = bpd.logMessage;
+            bp.functionName = bpd.functionName;
+        } else if (bp instanceof SourceBreakpoint && bpd.type !== 'function' && bpd.type !== 'data') {
+            bp.enabled = bpd.enabled;
+            bp.condition = bpd.condition;
+            bp.hitCondition = bpd.hitCondition;
+            bp.logMessage = bpd.logMessage;
+            if (bpd.line !== undefined) bp.location = new Location(Uri.revive(bpd.uri), new Range(bpd.line, bpd.character, bpd.line, bpd.character));
+        }
+        changed.push(bp);
+    }
+    if (added.length || removed.length || changed.length) fireBreakpointChanges(added, removed, changed);
+});
+
+// extHostDebugService.ts `addBreakpoints`: filter the new ones, fire the local change, then the DTOs.
+function addBreakpoints(breakpoints0) {
+    const breakpoints = (breakpoints0 || []).filter(bp => {
+        const id = bp.id;
+        if (!breakpointMap.has(id)) {
+            breakpointMap.set(id, bp);
+            return true;
+        }
+        return false;
+    });
+    fireBreakpointChanges(breakpoints, [], []);
+    const dtos = [];
+    const byUri = new Map();
+    for (const bp of breakpoints) {
+        if (bp instanceof SourceBreakpoint) {
+            const key = bp.location.uri.toString();
+            let dto = byUri.get(key);
+            if (!dto) {
+                dto = { type: 'sourceMulti', uri: bp.location.uri, lines: [] };
+                byUri.set(key, dto);
+                dtos.push(dto);
+            }
+            dto.lines.push({ id: bp.id, enabled: bp.enabled, condition: bp.condition, hitCondition: bp.hitCondition, logMessage: bp.logMessage, line: bp.location.range.start.line, character: bp.location.range.start.character, mode: bp.mode });
+        } else if (bp instanceof FunctionBreakpoint) {
+            dtos.push({ type: 'function', id: bp.id, enabled: bp.enabled, hitCondition: bp.hitCondition, logMessage: bp.logMessage, condition: bp.condition, functionName: bp.functionName, mode: bp.mode });
+        } else if (bp instanceof DataBreakpoint) {
+            dtos.push({ type: 'data', id: bp.id, label: bp.label, dataId: bp.dataId, canPersist: bp.canPersist, enabled: bp.enabled, hitCondition: bp.hitCondition, condition: bp.condition, logMessage: bp.logMessage, mode: bp.mode });
+        }
+    }
+    return rpc('MainThreadDebugService', '$registerBreakpoints', dtos).then(() => undefined);
+}
+
+// extHostDebugService.ts `removeBreakpoints`: drop the tracked ones, fire the local change, unregister.
+function removeBreakpoints(breakpoints0) {
+    const breakpoints = (breakpoints0 || []).filter(bp => breakpointMap.delete(bp.id));
+    fireBreakpointChanges([], breakpoints, []);
+    const ids = (type) => breakpoints.filter(bp => bp instanceof type).map(bp => bp.id);
+    return rpc('MainThreadDebugService', '$unregisterBreakpoints', ids(SourceBreakpoint), ids(FunctionBreakpoint), ids(DataBreakpoint)).then(() => undefined);
+}
+
+
 export const debug = {
     registerDebugConfigurationProvider(debugType, provider, triggerKind) {
         const handle = nextProviderHandle++;
@@ -2883,12 +5020,14 @@ export const debug = {
         append(value) { console.log(value); },
         appendLine(value) { console.log(value); },
     },
-    breakpoints: [],
+    get breakpoints() { return Array.from(breakpointMap.values()); },
+    addBreakpoints(breakpoints) { return addBreakpoints(breakpoints); },
+    removeBreakpoints(breakpoints) { return removeBreakpoints(breakpoints); },
     onDidChangeActiveDebugSession: new EventEmitter().event,
     onDidStartDebugSession: debugSessionsStarted.event,
     onDidTerminateDebugSession: debugSessionsTerminated.event,
     onDidReceiveDebugSessionCustomEvent: new EventEmitter().event,
-    onDidChangeBreakpoints: new EventEmitter().event,
+    onDidChangeBreakpoints: breakpointsChanged.event,
 };
 
 export const extensions = {
@@ -2903,7 +5042,12 @@ export const extensions = {
             packageJSON: data.packageJSON || {},
             exports: data.exports,
             activate() {
-                return rpc('MainThreadExtensionService', '$activateExtension', extensionId).then(() => undefined);
+                // extHostExtensionService.ts `Extension.activate`: `activateByIdWithErrors(identifier, { startup:
+                // false, extensionId: origin, activationEvent: 'api' })`. The wire carries the `{ value, _lower }`
+                // identifier the guest registry parses; the reason's shape matches the one upstream sends.
+                const identifier = { value: data.id, _lower: String(data.id).toLowerCase() };
+                const reason = { startup: false, extensionId: identifier, activationEvent: 'api' };
+                return rpc('MainThreadExtensionService', '$activateExtension', identifier, reason).then(() => undefined);
             },
         };
     },
@@ -2916,6 +5060,61 @@ export const extensions = {
 };
 
 const telemetryEnabledChanged = new EventEmitter();
+
+const powerSuspend = new EventEmitter();
+const powerResume = new EventEmitter();
+const powerBattery = new EventEmitter();
+const powerThermal = new EventEmitter();
+const powerSpeedLimit = new EventEmitter();
+const powerShutdown = new EventEmitter();
+const powerLockScreen = new EventEmitter();
+const powerUnlockScreen = new EventEmitter();
+
+// MainThreadPower's events reach the host as `ExtHostPower.$on*` (extHostPower.ts's proxy callbacks;
+// port/tools ... workbench/power.rs forwards powerMonitor's). The names and payloads are the ones
+// nativeHostMainService.ts sends, so the facade fires them straight into the matching emitter.
+registerHostHandler('ExtHostPower', '$onDidSuspend', () => { powerSuspend.fire(undefined); });
+registerHostHandler('ExtHostPower', '$onDidResume', () => { powerResume.fire(undefined); });
+registerHostHandler('ExtHostPower', '$onDidChangeOnBatteryPower', ([isOnBattery]) => { powerBattery.fire(isOnBattery); });
+registerHostHandler('ExtHostPower', '$onDidChangeThermalState', ([state]) => { powerThermal.fire(state); });
+registerHostHandler('ExtHostPower', '$onDidChangeSpeedLimit', ([limit]) => { powerSpeedLimit.fire(limit); });
+registerHostHandler('ExtHostPower', '$onWillShutdown', () => { powerShutdown.fire(undefined); });
+registerHostHandler('ExtHostPower', '$onDidLockScreen', () => { powerLockScreen.fire(undefined); });
+registerHostHandler('ExtHostPower', '$onDidUnlockScreen', () => { powerUnlockScreen.fire(undefined); });
+
+// extHost.api.impl.ts `env.power` over ExtHostPower: the queries proxy MainThreadPower, and
+// startPowerSaveBlocker returns the {id, isStarted, dispose} shape whose dispose stops by id.
+const envPower = {
+    get onDidSuspend() { return powerSuspend.event; },
+    get onDidResume() { return powerResume.event; },
+    get onDidChangeOnBatteryPower() { return powerBattery.event; },
+    get onDidChangeThermalState() { return powerThermal.event; },
+    get onDidChangeSpeedLimit() { return powerSpeedLimit.event; },
+    get onWillShutdown() { return powerShutdown.event; },
+    get onDidLockScreen() { return powerLockScreen.event; },
+    get onDidUnlockScreen() { return powerUnlockScreen.event; },
+    getSystemIdleState(idleThresholdSeconds) {
+        return rpc('MainThreadPower', '$getSystemIdleState', idleThresholdSeconds);
+    },
+    getSystemIdleTime() { return rpc('MainThreadPower', '$getSystemIdleTime'); },
+    getCurrentThermalState() { return rpc('MainThreadPower', '$getCurrentThermalState'); },
+    isOnBatteryPower() { return rpc('MainThreadPower', '$isOnBatteryPower'); },
+    async startPowerSaveBlocker(type) {
+        const id = await rpc('MainThreadPower', '$startPowerSaveBlocker', type);
+        const isSupported = id >= 0;
+        let disposed = false;
+        return {
+            id,
+            get isStarted() { return isSupported && !disposed; },
+            dispose() {
+                if (isSupported && !disposed) {
+                    disposed = true;
+                    rpc('MainThreadPower', '$stopPowerSaveBlocker', id);
+                }
+            },
+        };
+    },
+};
 
 export const env = {
     get appName() { return state.env && state.env.appName; },
@@ -2947,7 +5146,13 @@ export const env = {
         return rpc('MainThreadWindow', '$openUri', isUri(target) ? target.toString() : String(target)).then(r => !!r);
     },
     asExternalUri(target) {
-        return Promise.resolve(isUri(target) ? target : Uri.parse(target));
+        return Promise.resolve(Uri.revive(target));
+    },
+    // extHost.api.impl.ts gates `env.power` on the `environmentPower` proposal; the descriptor it
+    // reads is the activating extension's, same as the rest of the facade's proposal gates.
+    get power() {
+        proposed('environmentPower');
+        return envPower;
     },
 };
 
@@ -3075,27 +5280,48 @@ export const defaultExport = {
     DocumentSymbol,
     SymbolInformation,
     DebugConfigurationProviderTriggerKind,
+    SourceBreakpoint,
+    FunctionBreakpoint,
+    DataBreakpoint,
     DocumentDropOrPasteEditKind,
     TerminalCompletionItemKind,
     ExternalUriOpenerPriority,
     CompletionItem,
     MarkdownString,
     SnippetString,
+    SnippetTextEdit,
     FileType,
     FileChangeType,
     FileSystemError,
     ViewColumn,
     EndOfLine,
+    TextDocumentSaveReason,
+    ExcludeSettingOptions,
+    RelativePattern,
     ConfigurationTarget,
     TreeItemCollapsibleState,
     TreeItem,
     QuickPickItemKind,
+    QuickInputButtons,
     StatusBarAlignment,
+    InputBoxValidationSeverity,
     ProgressLocation,
     UIKind,
     ExtensionMode,
     ExtensionKind,
     LogLevel,
+    TextEditorSelectionChangeKind,
+    TabInputText,
+    TabInputTextDiff,
+    TabInputTextMerge,
+    TabInputCustom,
+    TabInputWebview,
+    TabInputNotebook,
+    TabInputNotebookDiff,
+    TabInputTerminal,
+    TabInputInteractiveWindow,
+    TabInputChat,
+    TabInputTextMultiDiff,
     commands,
     window,
     workspace,

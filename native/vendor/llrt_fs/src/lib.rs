@@ -25,7 +25,7 @@ use rquickjs::{Class, Ctx, Object, Result};
 use self::access::{access, access_sync};
 use self::chmod::{chmod, chmod_sync};
 use self::copy_file::{copy_file, copy_file_sync};
-use self::extras::{cp, opendir, readlink, realpath, unlink, utimes, FsDir};
+use self::extras::{cp, opendir, readlink, realpath, unlink, unlink_sync, utimes, FsDir};
 use self::file_handle::FileHandle;
 use self::mkdir::{mkdir, mkdir_sync, mkdtemp, mkdtemp_sync};
 use self::open::open;
@@ -120,6 +120,7 @@ impl ModuleDef for FsModule {
         declare.declare("renameSync")?;
         declare.declare("symlinkSync")?;
         declare.declare("copyFileSync")?;
+        declare.declare("unlinkSync")?;
 
         declare.declare("default")?;
 
@@ -154,6 +155,7 @@ impl ModuleDef for FsModule {
             default.set("renameSync", Func::from(rename_sync))?;
             default.set("symlinkSync", Func::from(symlink_sync))?;
             default.set("copyFileSync", Func::from(copy_file_sync))?;
+            default.set("unlinkSync", Func::from(unlink_sync))?;
 
             Ok(())
         })

@@ -44,6 +44,12 @@
         const pending = rpcPending.get(localId);
         if (!pending) return;
         rpcPending.delete(localId);
+        // `$undefined` is the session's marker for a `Reply::Empty` (`ReplyOKEmpty`), which upstream
+        // resolves with `undefined`; it is never a serialized JSON value, so it cannot collide.
+        if (ok && payloadJson === '$undefined') {
+            pending.resolve(undefined);
+            return;
+        }
         let payload = null;
         if (payloadJson !== undefined && payloadJson !== null) {
             try {
@@ -153,14 +159,26 @@
         documents: new Map(),
         // The editor model: editor id → { id, documentKey, selections, options, viewColumn, visibleRanges }.
         editors: new Map(),
+        // Editor id → the facade's `TextEditor` wrapper. Upstream hands out one `ExtHostTextEditor`
+        // per id, so `showTextDocument` and `window.activeTextEditor` yield the same object.
+        editorWrappers: new Map(),
         activeEditorId: null,
         // IWorkspaceData of the workspace feeds.
         workspace: null,
         // The tab model of `$acceptEditorTabModel`, kept raw.
         tabModel: null,
+        // The `$acceptStaticEntries` of ExtHostStatusBar, kept raw: the parent folds
+        // `contributes.statusBarItems` in at startup (before the facade module loads), so the facade's
+        // `createStatusBarItem` reads a contribution's properties from here.
+        staticStatusItems: [],
         // Extension descriptions keyed by id, derived from the session init payload (upstream's
         // IExtHostInitData.extensions); the backing store of the facade's `extensions` namespace.
         extensions: {},
+        // `findTextInFiles` results: request id → the callback that maps a wire `IFileMatch` to the
+        // API's `TextSearchResult`. The host feeds `$handleTextSearchResult` before the search's
+        // reply, so the callback lives until the reply settles.
+        textSearchCallbacks: new Map(),
+        textSearchRequestId: 0,
     };
     globalThis.__rscodeState = state;
 
@@ -203,6 +221,44 @@
         };
     }
 
+    // extHostMemento.ts `ExtensionMemento` over the `MainThreadStorage` proxy: the in-memory value,
+    // seeded from `$initializeExtensionStorage(shared, id)` (a JSON string) and written back with
+    // `$setValue(shared, id, value)`. `update` reflects in memory synchronously (the API's `keys()`
+    // reads it back before the write lands) and persists asynchronously. `shared` picks the profile
+    // storage (globalState) or the workspace one (workspaceState).
+    function makeMemento(shared, id) {
+        const rpc = globalThis.__rscodeRpc;
+        const key = String(id).toLowerCase();
+        let value = {};
+        const seed = (raw) => {
+            if (raw) {
+                try { value = JSON.parse(raw) || {}; } catch (_error) { value = {}; }
+            } else {
+                value = {};
+            }
+        };
+        if (rpc) rpc('MainThreadStorage', '$initializeExtensionStorage', shared, key).then(seed).catch(() => {});
+        return {
+            // extHostMemento.ts `keys()`: the keys whose value is not `undefined`, in insertion order.
+            keys() { return Object.entries(value).filter(([, v]) => v !== undefined).map(([k]) => k); },
+            get(name, defaultValue) {
+                const found = value[name];
+                return found === undefined ? defaultValue : found;
+            },
+            update(name, data) {
+                // extHostMemento.ts `update`: a non-null object is stored through a JSON round-trip, so a
+                // Date becomes a string, a RegExp or a class instance a plain object, and a cyclic object
+                // throws `Converting circular structure to JSON` (issue #209479).
+                if (data !== null && typeof data === 'object') value[name] = JSON.parse(JSON.stringify(data));
+                else if (data === undefined) delete value[name];
+                else value[name] = data;
+                if (rpc) rpc('MainThreadStorage', '$setValue', shared, key, value).catch(() => {});
+                return Promise.resolve();
+            },
+            setKeysForSync(_keys) {},
+        };
+    }
+
     // Disposable stack for this activation. Deactivation iterates in reverse and nulls the list.
     function makeContext(id, dir, packageJSON) {
         const subscriptions = [];
@@ -231,21 +287,119 @@
                 return (dir.replace(/\/$/, '') + '/' + String(relativePath).replace(/^\//, '')).replace(/\\/g, '/');
             },
             ...storageUris(id),
-            workspaceState: {
-                get: function () { return undefined; },
-                update: function () { return Promise.resolve(); },
-            },
-            globalState: {
-                get: function () { return undefined; },
-                update: function () { return Promise.resolve(); },
-            },
+            // extHostMemento.ts `ExtensionMemento`: `globalState` is the shared (profile) storage, the
+            // `workspaceState` the workspace one; both are `MainThreadStorage`-backed Mementos. The old
+            // stubs answered `undefined`/`Promise.resolve()` and had no `keys()`, so `context.globalState`
+            // threw `not a function` on `keys()`.
+            workspaceState: makeMemento(false, id),
+            globalState: makeMemento(true, id),
             secrets: {
                 get: function () { return Promise.resolve(undefined); },
                 store: function () { return Promise.resolve(); },
                 delete: function () { return Promise.resolve(); },
             },
-            environmentVariableCollection: undefined,
+            // Upstream `ExtensionContext.extensionMode`: the port runs a dev build (the reference's
+            // own api-tests assert nothing here), so Development (2) matches the packaged app's role.
+            extensionMode: 2,
+            // `ExtensionContext.environmentVariableCollection` (upstream `extHostExtensionService`
+            // builds it per extension through `ExtHostTerminalService.createEnvironmentVariableCollection`):
+            // `replace`/`append`/`prepend`/`clear`/`delete` accumulate into a diff the parent applies
+            // through `MainThreadTerminalService.$setEnvironmentVariableCollection`. The default mutator
+            // is `replace` (upstream `_mutate`), and the collection is per extension, not per terminal.
+            environmentVariableCollection: makeEnvironmentVariableCollection(id),
+            // `ExtensionContext.withLock(task)` (upstream `extHostExtensionLock.ExtensionLock.withLock`):
+            // acquire the extension's lock on the main thread, run the task with a cancellation token,
+            // and release it in a `finally`. A connection loss that takes the lock back cancels the task;
+            // the port has no reconnect, so the token only fires on deactivation (never observed here).
+            withLock: function (task) {
+                const rpc = globalThis.__rscodeRpc;
+                const callId = makeUuid();
+                const source = makeCancellationTokenSource();
+                return Promise.resolve(rpc('MainThreadExtensionService', '$acquireExtensionLock', callId, String(id)))
+                    .then(function () { return task(source.token); })
+                    .finally(function () {
+                        source.cancel();
+                        rpc('MainThreadExtensionService', '$releaseExtensionLock', callId).catch(function () {});
+                    });
+            },
         };
+    }
+
+    // A uuidv4 from `crypto.randomBytes` (the two engines' `crypto` surface has no `randomUUID`).
+    function makeUuid() {
+        const bytes = require('crypto').randomBytes(16);
+        bytes[6] = (bytes[6] & 0x0f) | 0x40;
+        bytes[8] = (bytes[8] & 0x3f) | 0x80;
+        const hex = bytes.toString('hex');
+        return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+    }
+
+    // The minimum `CancellationToken`/`CancellationTokenSource` `withLock` hands the task: upstream's
+    // real classes, reduced to the token shape an extension can read.
+    function makeCancellationTokenSource() {
+        const listeners = [];
+        const token = {
+            isCancellationRequested: false,
+            onCancellationRequested: function (listener) {
+                listeners.push(listener);
+                return { dispose: function () {} };
+            },
+        };
+        return {
+            token: token,
+            cancel: function () {
+                if (token.isCancellationRequested) return;
+                token.isCancellationRequested = true;
+                for (const listener of listeners) { try { listener(); } catch (_) {} }
+            },
+            dispose: function () {},
+        };
+    }
+
+    // The `EnvironmentVariableCollection` an `ExtensionContext` exposes: a per-extension diff of the
+    // terminal environment, pushed to the parent on every mutation (upstream `_mutate` schedules a
+    // `$setEnvironmentVariableCollection`; here each mutation sends the current diff at once).
+    function makeEnvironmentVariableCollection(id) {
+        const values = new Map();
+        let description;
+        function send() {
+            const entries = [];
+            for (const [name, entry] of values) entries.push([name, entry.value, entry.type]);
+            globalThis.__rscodeRpc('MainThreadTerminalService', '$setEnvironmentVariableCollection', String(id), {
+                persistent: true,
+                description: description,
+                replace: false,
+                variable: entries,
+            }).catch(function () {});
+        }
+        function mutate(name, value, type) {
+            values.set(String(name), { value: String(value), type: type });
+            send();
+        }
+        const collection = {
+            get description() { return description; },
+            set description(value) { description = value; send(); },
+            get persistent() { return true; },
+            set persistent(_value) {},
+            replace(name, value) { mutate(name, value, 'replace'); },
+            append(name, value) { mutate(name, value, 'append'); },
+            prepend(name, value) { mutate(name, value, 'prepend'); },
+            get(name) {
+                const entry = values.get(String(name));
+                return entry ? { variable: String(name), value: entry.value, type: entry.type } : undefined;
+            },
+            forEach(callback, thisArg) {
+                for (const [name, entry] of values) callback.call(thisArg, String(name), { variable: String(name), value: entry.value, type: entry.type }, collection);
+            },
+            delete(name) { values.delete(String(name)); send(); },
+            clear() { values.clear(); send(); },
+            [Symbol.iterator]() {
+                const list = [];
+                for (const [name, entry] of values) list.push([String(name), { variable: String(name), value: entry.value, type: entry.type }]);
+                return list[Symbol.iterator]();
+            },
+        };
+        return collection;
     }
 
     globalThis.__rscodeMakeContext = function (id, dir, packageJSON) {
@@ -289,37 +443,60 @@
     function acceptDocumentsAndEditorsDelta(delta) {
         const removed = delta.removedDocuments || [];
         for (let i = 0; i < removed.length; i++) {
-            state.documents.delete(uriKey(removed[i]));
+            const key = uriKey(removed[i]);
+            // The close event fires with the same api object before the store entry goes, so the
+            // facade (which owns the emitter) gets one last look at the cached document.
+            if (typeof globalThis.__rscodeDocumentRemoved === 'function') globalThis.__rscodeDocumentRemoved(key);
+            state.documents.delete(key);
         }
         const added = delta.addedDocuments || [];
         for (let i = 0; i < added.length; i++) {
             const doc = added[i];
-            const eol = doc.eol === '\r\n' ? '\r\n' : '\n';
+            const rawEol = doc.EOL || doc.eol;
+            const eol = rawEol === '\r\n' ? '\r\n' : '\n';
             state.documents.set(uriKey(doc.uri), {
                 uri: doc.uri,
                 languageId: doc.languageId || 'plaintext',
                 version: typeof doc.versionId === 'number' ? doc.versionId : 1,
                 lines: Array.isArray(doc.lines) ? doc.lines.slice() : [''],
                 eol: eol,
+                encoding: doc.encoding || 'utf8',
                 isDirty: !!doc.isDirty,
+                isReadonly: !!doc.isReadonly,
             });
         }
         const removedEditors = delta.removedEditors || [];
         for (let i = 0; i < removedEditors.length; i++) {
-            state.editors.delete(typeof removedEditors[i] === 'string' ? removedEditors[i] : removedEditors[i] && removedEditors[i].id);
+            const id = typeof removedEditors[i] === 'string' ? removedEditors[i] : removedEditors[i] && removedEditors[i].id;
+            state.editors.delete(id);
+            // A removed editor's wrapper must go too, or a later re-add of the same id would hand out
+            // the old object (extHostDocumentsAndEditors.ts keeps identity only for live editors).
+            state.editorWrappers.delete(id);
         }
         const addedEditors = delta.addedEditors || [];
         for (let i = 0; i < addedEditors.length; i++) {
             const editor = addedEditors[i];
             if (!editor || !editor.id) continue;
-            state.editors.set(editor.id, {
-                id: editor.id,
-                documentKey: uriKey(editor.documentUri),
-                selections: editor.selections || [],
-                options: editor.options || null,
-                viewColumn: editor.editorPosition,
-                visibleRanges: editor.visibleRanges || [],
-            });
+            // Mutate a known editor in place (extHostDocumentsAndEditors.ts `_acceptDocumentsAndEditorsDelta`
+            // updates the same ExtHostTextEditor): replacing the object would leave the facade's cached
+            // TextEditor wrapper — which closes over it — reporting the editor's stale view column.
+            const existing = state.editors.get(editor.id);
+            if (existing) {
+                existing.documentKey = uriKey(editor.documentUri);
+                existing.selections = editor.selections || [];
+                existing.options = editor.options || null;
+                existing.viewColumn = editor.editorPosition;
+                existing.visibleRanges = editor.visibleRanges || [];
+            } else {
+                state.editors.set(editor.id, {
+                    id: editor.id,
+                    documentKey: uriKey(editor.documentUri),
+                    selections: editor.selections || [],
+                    options: editor.options || null,
+                    viewColumn: editor.editorPosition,
+                    visibleRanges: editor.visibleRanges || [],
+                });
+            }
         }
         if (delta.newActiveEditor !== undefined) {
             state.activeEditorId = delta.newActiveEditor;
@@ -378,11 +555,16 @@
             const remote = state.session.remote || {};
             state.env = {
                 appName: environment.appName,
-                appRoot: environment.appRoot,
+                // extHost.api.impl.ts `get appRoot() { return environment.appRoot?.fsPath ?? ''; }`: the
+                // init's appRoot is a Uri, the API's a string path.
+                appRoot: environment.appRoot && typeof environment.appRoot === 'object' ? (environment.appRoot.path || '') : (environment.appRoot || ''),
                 language: environment.appLanguage,
                 machineId: telemetry.machineId,
                 sessionId: telemetry.sessionId,
-                shell: environment.shell,
+                // extHost.api.impl.ts `get shell() { return extHostTerminalService.getDefaultShell(false); }`:
+                // the default shell. The init carries no shell, so read the host process's `$SHELL` (the
+                // port's `system_shell`, the same value a launched terminal uses).
+                shell: environment.shell || (globalThis.process && globalThis.process.env && globalThis.process.env.SHELL) || '',
                 uriScheme: environment.appUriScheme,
                 remoteName: remote.isRemote ? (remote.authority == null ? undefined : String(remote.authority)) : undefined,
             };
@@ -425,6 +607,25 @@
         applyModelChanged(data, args[1] || {});
         data.isDirty = !!args[2];
     });
+    feedHandlers.set('ExtHostDocuments:$acceptDirtyStateChanged', function (args) {
+        const data = state.documents.get(uriKey(args[0]));
+        if (data) data.isDirty = !!args[1];
+    });
+    feedHandlers.set('ExtHostDocuments:$acceptReadonlyStateChanged', function (args) {
+        const data = state.documents.get(uriKey(args[0]));
+        if (data) data.isReadonly = !!args[1];
+    });
+    feedHandlers.set('ExtHostDocuments:$acceptEncodingChanged', function (args) {
+        const data = state.documents.get(uriKey(args[0]));
+        if (data) data.encoding = args[1];
+    });
+    // `$acceptModelLanguageChanged` is handled by the facade (vscode_facade.js), which fires the
+    // close/open document events around the language update; the runtime must not update `languageId`
+    // first, or the close event would already report the new language.
+    feedHandlers.set('ExtHostDocuments:$acceptModelSaved', function (args) {
+        const data = state.documents.get(uriKey(args[0]));
+        if (data) data.isDirty = false;
+    });
     feedHandlers.set('ExtHostWorkspace:$initializeWorkspace', function (args) {
         state.workspace = args[0] || state.workspace;
     });
@@ -433,7 +634,39 @@
         state.workspace = args[0] || null;
         state.workspacePrevious = previous;
     });
+    // mainThreadEditors.ts `$acceptEditorPropertiesChanged`: an editor's options, cursors and visible
+    // ranges the parent changed after the editor was created, folded back into the stored editor.
+    feedHandlers.set('ExtHostEditors:$acceptEditorPropertiesChanged', function (args) {
+        const editor = state.editors.get(args[0]);
+        const data = args[1];
+        if (!editor || !data) return;
+        if (data.options) editor.options = data.options;
+        if (data.visibleRanges) editor.visibleRanges = data.visibleRanges;
+        if (data.selections && data.selections.selections) {
+            editor.selections = data.selections.selections;
+            editor.selectionSource = data.selections.source;
+        }
+    });
+    // mainThreadEditors.ts `$acceptEditorPositionData`: the column of each editor, keyed by its id.
+    feedHandlers.set('ExtHostEditors:$acceptEditorPositionData', function (args) {
+        const positions = args[0];
+        if (!positions) return;
+        for (const id in positions) {
+            const editor = state.editors.get(id);
+            if (editor) {
+                // Keep the previous column so the facade's `onDidChangeTextEditorViewColumn` listener can
+                // tell which editors actually moved (extHostTextEditors.ts `$acceptEditorPositionData`).
+                editor.viewColumnPrevious = editor.viewColumn;
+                editor.viewColumn = positions[id];
+            }
+        }
+    });
     feedHandlers.set('ExtHostEditorTabs:$acceptEditorTabModel', function (args) {
         state.tabModel = args[0] || null;
+    });
+    // mainThreadStatusBar.ts `$acceptStaticEntries`: the `statusBarItems` contributions the parent
+    // folds once at startup. Kept in the state store so a facade that loads later still sees them.
+    feedHandlers.set('ExtHostStatusBar:$acceptStaticEntries', function (args) {
+        state.staticStatusItems = args[0] || [];
     });
 })();

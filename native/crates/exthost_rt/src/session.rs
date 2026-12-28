@@ -18,7 +18,7 @@ use crate::console::{ConsoleForwarder, ErrorAttribution};
 use crate::documents::Mirror;
 use crate::guest::{GuestRuntime, NullGuest, TestsRun};
 use crate::io::{Inbound, Io};
-use crate::protocol::rpc::{Arg, Message, Reply};
+use crate::protocol::rpc::{Arg, Message, Reply, VSBUFFER_KEY};
 use crate::registry::{Identifier, Registry};
 use crate::supervision::{self, ParentWatch};
 
@@ -27,6 +27,11 @@ use crate::supervision::{self, ParentWatch};
 pub const MESSAGE_INITIALIZED: u8 = 1;
 pub const MESSAGE_READY: u8 = 2;
 pub const MESSAGE_TERMINATE: u8 = 3;
+
+/// The `payload` the reply settle passes for a `Reply::Empty`: upstream resolves `ReplyOKEmpty` with
+/// `undefined`, and the facade's `__rscodeRpcSettle` turns this non-JSON sentinel back into `undefined`.
+/// A real reply value is always serialized JSON, so the bare text never collides with one.
+pub const UNDEFINED_REPLY: &str = "$undefined";
 
 /// Design §4.2 fixes exit 81 for a version mismatch (upstream's `ExtensionHostExitCode.VersionMismatch` is 55;
 /// the spec's code wins so the parent's host-exit path can tell the Rust gate apart from the Bun host).
@@ -146,12 +151,21 @@ fn proxy_name(rpc_id: u8) -> Option<&'static str> {
     crate::protocol::proxy_ids::PROXY_NAMES.get(index).copied()
 }
 
-/// The JSON value of an argument, or `None` for a buffer or undefined one.
+/// The JSON value of an argument as the guest reads it: the inverse of `Arg::from_value`, so a `VSBuffer`
+/// crosses as `{"$vsbuffer": <base64>}` — the shape the facade's `$writeFile` handler decodes. Dropping a
+/// buffer would shift every later argument into the wrong slot.
 fn arg_json(arg: Arg) -> Option<Value> {
     match arg {
         Arg::Json(value) => Some(value),
-        _ => None,
+        Arg::Buffer(bytes) => Some(vsbuffer(bytes)),
+        Arg::Undefined => Some(Value::Null),
+        Arg::JsonWithBuffers { .. } => None,
     }
+}
+
+fn vsbuffer(bytes: Vec<u8>) -> Value {
+    use base64::Engine;
+    json!({ VSBUFFER_KEY: base64::engine::general_purpose::STANDARD.encode(bytes) })
 }
 
 /// The handshake and the dispatch that survives it: one `Session` owns the `Client` on the JS thread of
@@ -357,7 +371,11 @@ impl Session {
                 serde_json::to_string(&json!({ "$kind": "buffer", "data": bytes }))
                     .unwrap_or_else(|_| "null".to_string()),
             ),
-            Ok(Reply::Empty) => (true, "null".to_string()),
+            // A `Reply::Empty` is upstream's `ReplyOKEmpty` (rpcProtocol.ts:318), which the host resolves
+            // with `undefined` — not `null`. The app encodes a void answer as `Reply::Empty`, and a literal
+            // `null` reply travels as `Reply::Json(null)` (a distinct arm above), so the sentinel is
+            // unambiguous: no serialized JSON value is ever the bare text `$undefined`.
+            Ok(Reply::Empty) => (true, UNDEFINED_REPLY.to_string()),
             Ok(Reply::JsonWithBuffers { json, .. }) => (
                 true,
                 serde_json::to_string(&json).unwrap_or_else(|_| "null".to_string()),
@@ -411,7 +429,7 @@ impl Session {
     fn drain_guest(&mut self) {
         for call in self.guest.take_guest_calls() {
             let args: Vec<Arg> = match serde_json::from_str::<Vec<Value>>(&call.args) {
-                Ok(values) => values.into_iter().map(Arg::Json).collect(),
+                Ok(values) => values.into_iter().map(Arg::from_value).collect(),
                 Err(_) => vec![Arg::Json(Value::Null)],
             };
             let req = self
@@ -432,7 +450,7 @@ impl Session {
             };
             let outcome = serde_json::from_str(&payload).unwrap_or(Value::Null);
             if ok {
-                self.client.reply(req, Reply::Json(outcome));
+                self.client.reply(req, Self::reply_from_value(outcome));
             } else {
                 self.client.reply_err(req, Some(outcome));
             }
@@ -840,7 +858,7 @@ impl Session {
                             let value = obj.remove("value").unwrap_or(Value::Null);
                             if settled {
                                 if ok {
-                                    self.answer(req, Reply::Json(value));
+                                    self.answer(req, Self::reply_from_value(value));
                                 } else {
                                     self.answer_err(req, Some(value));
                                 }
@@ -872,6 +890,19 @@ impl Session {
             return;
         }
         self.client.reply(req, value);
+    }
+
+    /// A guest handler's JSON value as its wire reply, mirroring `extHost`'s own reply shaping
+    /// (`exthost/src/session.rs` `reply`): a `{$vsbuffer}` value is upstream's `ReplyOKVSBuffer` — the
+    /// shape `extHostFileSystem.$readFile` returns — a `$withBuffers` object is `ReplyOKJSONWithBuffers`,
+    /// and the `$$ref$$: -1` sentinel (undefined) is `ReplyOKEmpty`.
+    fn reply_from_value(value: Value) -> Reply {
+        match Arg::from_value(value) {
+            Arg::Buffer(bytes) => Reply::Buffer(bytes),
+            Arg::JsonWithBuffers { json, buffers } => Reply::JsonWithBuffers { json, buffers },
+            Arg::Json(value) => Reply::Json(value),
+            Arg::Undefined => Reply::Empty,
+        }
     }
 
     /// `answer` for the error leg: a cancelled request still settles with the cancellation shape.

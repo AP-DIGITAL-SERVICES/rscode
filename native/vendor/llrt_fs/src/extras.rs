@@ -74,6 +74,16 @@ pub async fn unlink(ctx: Ctx<'_>, path: String) -> Result<()> {
     tokio::fs::remove_file(&path).await.or_throw_msg(&ctx, message)
 }
 
+// Port addition (rscode): the public `fs` module (FsModule) declares the sync half of Node's fs
+// surface, and the vscode-api-tests tree calls `fs.unlinkSync`. Upstream llrt declares neither
+// `unlink` nor `unlinkSync` on FsModule, so the shim's `sync.unlinkSync` reference resolved to
+// undefined. `std::fs::remove_file` answers Node's semantics (ENOENT when missing, EISDIR/EPERM
+// on a directory).
+pub fn unlink_sync<'js>(ctx: Ctx<'js>, path: String) -> Result<()> {
+    let message = &["Can't unlink \"", &path, "\""].concat();
+    std::fs::remove_file(&path).or_throw_msg(&ctx, message)
+}
+
 pub async fn utimes(ctx: Ctx<'_>, path: String, _atime: f64, mtime: f64) -> Result<()> {
     // Node takes (atime, mtime); `tokio::fs::File::set_modified` covers mtime, which is all the
     // extension tree depends on (cp's timestamp restore). atime is left to the filesystem.

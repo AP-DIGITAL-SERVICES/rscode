@@ -304,6 +304,8 @@ js_builtin!(
         "statSync",
         "symlink",
         "symlinkSync",
+        "unlink",
+        "unlinkSync",
         "writeFile",
         "writeFileSync"
     ]

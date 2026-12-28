@@ -12,14 +12,18 @@
 //! hook never reports the requiring file) and calls the `__rscodeCheckProposedApi` bridge here, which answers
 //! through `guest_proposed_api` so the error text is byte-identical to upstream's.
 //!
-//! The CJS wrapper-var decision is a named gap (see `port/notes.md`): llrt's load-hook short-circuit always
-//! compiles ESM, so Node's prepended wrapper cannot be injected through it; llrt's native CJS path already
-//! binds `require`/`module`/`exports` name-keyed per module, and `__filename`/`__dirname` remain absent.
+//! The CJS wrapper variables are resolved without a Node-style prepended wrapper (which a load-hook
+//! short-circuit cannot inject, since it always compiles ESM): llrt's native CJS path already binds
+//! `require`/`module`/`exports` name-keyed per module, and `install` adds `__filename`/`__dirname` as
+//! name-keyed accessors beside them (see `filename_global`/`dirname_global`).
 
 use std::sync::Mutex;
 
+use llrt_core::modules::CJS_IMPORT_PREFIX;
+use llrt_core::object::Accessor;
 use llrt_core::prelude::Func;
 use llrt_core::{Array, Ctx, Exception, Object, Result, Value};
+use llrt_utils::ctx::CtxExt;
 
 use crate::guest_proposed_api;
 
@@ -60,8 +64,50 @@ pub fn install(ctx: &Ctx<'_>) -> Result<()> {
         "__rscodeLoadNativeModule",
         Func::from(load_native_module),
     )?;
+    // Node's CJS wrapper variables (the `loader.rs` header's named gap): llrt binds `require`/`module`/
+    // `exports` as name-keyed globals but never defines `__dirname`/`__filename`. Install them the same
+    // way — an accessor that reads the currently-running module's name (`__cjs:<abs path>` for a required
+    // CJS module, `file://<abs path>` for an ESM one) and derives the absolute file path. Because the
+    // getter resolves through the module name, a closure defined in one module keeps its own directory
+    // even when invoked later from another (the same reason llrt's `require` works inside callbacks).
+    globals.prop(
+        "__filename",
+        Accessor::new_get(filename_global).configurable().enumerable(),
+    )?;
+    globals.prop(
+        "__dirname",
+        Accessor::new_get(dirname_global).configurable().enumerable(),
+    )?;
     ctx.eval::<(), _>(LOADER_INSTALL_SOURCE)?;
     Ok(())
+}
+
+/// The currently-running module's absolute file path, or `.` when the engine reports no name — the same
+/// fallback `CtxExt` uses. `__cjs:<abs path>` (a required CJS module) and `file://<abs path>` (an ESM
+/// one) both reduce to the path Node's `__filename` would report.
+fn current_module_file(ctx: Ctx<'_>) -> String {
+    let name = ctx
+        .get_script_or_module_name()
+        .unwrap_or_else(|_| ".".to_string());
+    name.trim_start_matches(CJS_IMPORT_PREFIX)
+        .trim_start_matches("file://")
+        .to_string()
+}
+
+/// `__filename`: the running module's file path.
+fn filename_global(ctx: Ctx<'_>) -> String {
+    current_module_file(ctx)
+}
+
+/// `__dirname`: the running module's directory. A bare file name with no directory keeps the file name, so
+/// a module reached through a synthetic (non-path) name still reads back something stable.
+fn dirname_global(ctx: Ctx<'_>) -> String {
+    let file = current_module_file(ctx);
+    std::path::Path::new(&file)
+        .parent()
+        .map(|dir| dir.to_string_lossy().into_owned())
+        .filter(|dir| !dir.is_empty())
+        .unwrap_or(file)
 }
 
 /// The native-addon loader exthost_rt plugs in (design §7, rust-exthost task 26): given the live
@@ -731,5 +777,48 @@ mod tests {
         );
 
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Task 18's CJS-wrapper gap: `__dirname`/`__filename` resolve through the running module's name, the
+    /// same mechanism llrt uses for `require`/`module`/`exports`. A required CJS module reads its own
+    /// directory at top level AND from a closure it exports, even when that closure is invoked from a
+    /// different module's activation — proving the getter follows the *defining* module, not the caller.
+    /// Pins the `workspace.test.ts` `rootPath`/`workspaceFolders`/`getWorkspaceFolder` shape, which all
+    /// derive `join(__dirname, ...)`.
+    #[test]
+    fn cjs_dirname_and_filename_follow_the_defining_module() {
+        let mut engine = Engine::new("0.0.0-test");
+        let dir = fixture_dir("dirname");
+        write(
+            &dir,
+            "a.js",
+            "exports.topDir = __dirname;\n\
+             exports.topFile = __filename;\n\
+             exports.lazyDir = function () { return __dirname; };\n\
+             exports.lazyFile = function () { return __filename; };",
+        );
+        write(
+            &dir,
+            "entry.js",
+            "const a = require('./a');\n\
+             exports.activate = function () {\n\
+             \x20 if (typeof __filename !== 'string' || __filename.length === 0) throw new Error('entry has no __filename');\n\
+             \x20 if (typeof __dirname !== 'string' || __dirname.length === 0) throw new Error('entry has no __dirname');\n\
+             \x20 if (a.topFile !== a.topDir + '/a.js') throw new Error('a.__filename is not beside a.__dirname: ' + a.topFile + ' vs ' + a.topDir);\n\
+             \x20 if (a.lazyDir() !== a.topDir) throw new Error('a.__dirname diverged when read from a closure: ' + a.lazyDir() + ' vs ' + a.topDir);\n\
+             \x20 if (a.lazyFile() !== a.topFile) throw new Error('a.__filename diverged when read from a closure');\n\
+             \x20 if (a.topDir.indexOf('qjs-t18-dirname') === -1) throw new Error('a.__dirname is not the fixture dir: ' + a.topDir);\n\
+             };",
+        );
+
+        engine
+            .activate_module(
+                "acme.dirname",
+                &dir.join("entry.js"),
+                &dir.join("entry.js").parent().unwrap(),
+                &[],
+            )
+            .unwrap();
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

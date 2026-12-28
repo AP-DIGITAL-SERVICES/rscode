@@ -62,6 +62,13 @@ fn route(proxy: &str, method: &str) -> Option<(Path, Handler)> {
         ("MainThreadWebviews" | "MainThreadWebviewPanels", _) => (Forwarded, |workbench, request, window, cx| workbench.handle_webview_request(&request.method, &request.args, window, cx)),
         ("MainThreadDecorations", _) => (Forwarded, |workbench, request, _, cx| workbench.handle_decorations_request(&request.method, &request.args, cx)),
         ("MainThreadExtensionService", "$acquireExtensionLock" | "$releaseExtensionLock") => (Forwarded, |workbench, request, _, cx| workbench.handle_extension_lock(&request.method, &request.args, cx)),
+        // `extensions.getExtension(id).activate()`: the facade asks the workbench to activate one id
+        // (extHost.api.impl.ts `Extension.activate` → `ExtHostExtensionService.activateByIdWithErrors`).
+        // Activation runs in the guest (`ExtHostExtensionService.$activate`); forward the id and reason and
+        // answer with the guest's boolean, exactly as `ExtensionHostManager` does (extHostExtensionService.ts).
+        ("MainThreadExtensionService", "$activateExtension") => (Forwarded, |workbench, request, _, _| {
+            Outcome::Pending(workbench.host.call("ExtHostExtensionService", "$activate", vec![arg(&request, 0), arg(&request, 1)]))
+        }),
         ("MainThreadTreeViews", _) => (Forwarded, |workbench, request, window, cx| workbench.handle_tree_view_request(&request.method, &request.args, window, cx)),
         ("MainThreadSCM", _) => (Forwarded, |workbench, request, window, cx| workbench.handle_scm_request(&request.method, &request.args, window, cx)),
         ("MainThreadNotebook" | "MainThreadNotebookDocuments" | "MainThreadNotebookEditors" | "MainThreadNotebookKernels" | "MainThreadNotebookRenderers", _) => {
@@ -149,6 +156,11 @@ fn route(proxy: &str, method: &str) -> Option<(Path, Handler)> {
         ("MainThreadWorkspace", "$isResourceTrusted") => (Forwarded, |workbench, request, _, _| workbench.is_resource_trusted(&arg(&request, 0))),
         ("MainThreadWorkspace", "$resolveDecoding" | "$validateDetectedEncoding" | "$resolveEncoding") => {
             (Forwarded, |workbench, request, _, _| Outcome::Ready(Ok(workbench.resolve_text_file_encoding(&request.method, &arg(&request, 0), &arg(&request, 1), &arg(&request, 2)))))
+        }
+        // `workspace.decode`/`workspace.encode` (extHostWorkspace.ts): the facade sends the bytes and lets the host
+        // detect, resolve and convert them, since the guest engine knows only a handful of encodings.
+        ("MainThreadWorkspace", "$decodeText" | "$encodeText") => {
+            (Forwarded, |workbench, request, _, _| Outcome::Ready(workbench.convert_text_encoding(&request.method, &arg(&request, 0), &arg(&request, 1), &arg(&request, 2))))
         }
         ("MainThreadWorkspace", "$loadCertificates") => (Forwarded, |workbench, _, _, cx| workbench.load_certificates(cx)),
         ("MainThreadWorkspace", "$lookupAuthorization") => (Forwarded, |workbench, request, window, cx| workbench.lookup_authorization(&arg(&request, 0), window, cx)),

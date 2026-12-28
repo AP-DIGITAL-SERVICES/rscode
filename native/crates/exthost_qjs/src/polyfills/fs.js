@@ -119,6 +119,7 @@
         chmod: callbackify(native.chmod),
         symlink: callbackify(native.symlink),
         copyFile: callbackify(native.copyFile),
+        unlink: callbackify(native.unlink),
 
         // The sync half is the native module's unchanged — it already answers Node semantics.
         copyFileSync: sync.copyFileSync,
@@ -134,6 +135,7 @@
         rmdirSync: sync.rmdirSync,
         statSync: sync.statSync,
         symlinkSync: sync.symlinkSync,
+        unlinkSync: sync.unlinkSync,
         writeFileSync: sync.writeFileSync,
 
         constants: sync.constants,

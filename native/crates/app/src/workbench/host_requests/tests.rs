@@ -1,5 +1,7 @@
 use std::path::{Path, PathBuf};
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use exthost::scan::scan_extension;
 use gpui::{TestAppContext, VisualTestContext};
 use serde_json::{Value, json};
@@ -575,6 +577,39 @@ fn workspace_encodings_read_files_encoding_of_the_resource_language(cx: &mut Tes
     assert_eq!(ask("$resolveEncoding", &log, cx)["encoding"], "utf8", "no language matches the path");
     assert_eq!(open(&workbench, vec![file_uri(&log)], cx), Ok(Value::Null));
     assert_eq!(ask("$resolveEncoding", &log, cx)["encoding"], "iso88591", "the open model is plaintext");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// `workspace.decode`/`workspace.encode` (extHostWorkspace.ts): the host detects the encoding, resolves it from
+/// `files.encoding` and converts the bytes, the buffer argument as `{"$vsbuffer": base64}` and an encode's answer
+/// bytes in that same shape.
+#[gpui::test]
+fn workspace_decode_and_encode_run_the_conversion_in_the_host(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("code-gpui-decode-encode-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("User")).unwrap();
+    std::fs::write(dir.join("User/settings.json"), r#"{ "files.encoding": "windows1252" }"#).unwrap();
+    let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None);
+    let settings = std::sync::Arc::new(std::sync::Mutex::new(settings));
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
+    let uri = file_uri(&dir.join("file.txt"));
+    let ask = |method: &str, options: Value, content: Value, cx: &mut VisualTestContext| workbench.update_in(cx, |workbench, window, cx| workbench.answer_host_request("MainThreadWorkspace", method, &[uri.clone(), options, content], window, cx));
+    let bytes = |bytes: &[u8]| json!({ "$vsbuffer": STANDARD.encode(bytes) });
+    // The BOM wins, then the UTF-16 zero byte pattern, else `files.encoding`.
+    assert_eq!(ask("$decodeText", Value::Null, bytes(b"Hello World"), cx), Ok(json!("Hello World")));
+    assert_eq!(ask("$decodeText", Value::Null, bytes(&[0xEF, 0xBB, 0xBF, 72, 101, 108, 108, 111]), cx), Ok(json!("Hello")));
+    assert_eq!(ask("$decodeText", Value::Null, bytes(&[72, 0, 101, 0, 108, 0, 108, 0, 111, 0]), cx), Ok(json!("Hello")));
+    assert_eq!(ask("$decodeText", Value::Null, bytes(&[72, 101, 108, 108, 0xF6]), cx), Ok(json!("Hellö")));
+    // A requested encoding overrides the setting; an unknown one falls back to UTF-8.
+    assert_eq!(ask("$decodeText", json!({ "encoding": "iso88591" }), bytes(&[72, 101, 108, 108, 0xF6]), cx), Ok(json!("Hellö")));
+    // `workspace.decode` is `acceptTextOnly`: a binary buffer is refused.
+    assert!(ask("$decodeText", Value::Null, bytes(&[0, 0, 0, 0]), cx).is_err());
+    // The encode answers bytes as `{"$vsbuffer": base64}`: the setting, then a requested encoding with its BOM.
+    assert_eq!(ask("$encodeText", Value::Null, json!("Hellö"), cx), Ok(bytes(&[72, 101, 108, 108, 0xF6])));
+    assert_eq!(ask("$encodeText", json!({ "encoding": "utf8bom" }), json!("Hi"), cx), Ok(bytes(&[0xEF, 0xBB, 0xBF, 72, 105])));
+    assert_eq!(ask("$encodeText", json!({ "encoding": "utf16le" }), json!("Hi"), cx), Ok(bytes(&[0xFF, 0xFE, 72, 0, 105, 0])));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
