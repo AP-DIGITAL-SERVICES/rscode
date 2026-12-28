@@ -352,13 +352,17 @@ impl Session {
     }
 
     fn handle_reply(&mut self, req: u32) {
+        // Consume the result before the ownership guard: a reply for a request no guest caller owns
+        // (a forwarded console entry or an activation report the host answered) still has to be taken,
+        // or its entry lingers in the result map until the session ends.
+        let result = self.client.take_result(req);
         let Some(local_id) = self.guest_calls.remove(&req) else {
             return;
         };
         if std::env::var_os("EXTHOST_TRACE").is_some() {
             eprintln!("guest< reply req={req} local={local_id}");
         }
-        let Some(result) = self.client.take_result(req) else {
+        let Some(result) = result else {
             return;
         };
         let (ok, payload) = match result {
@@ -449,10 +453,13 @@ impl Session {
                 continue;
             };
             let outcome = serde_json::from_str(&payload).unwrap_or(Value::Null);
+            // Route through `answer`/`answer_err` so the request's cancellation state is settled here
+            // too; replying directly would leave a completed cancellable request registered, and a late
+            // Cancel would then interrupt work that already finished.
             if ok {
-                self.client.reply(req, Self::reply_from_value(outcome));
+                self.answer(req, Self::reply_from_value(outcome));
             } else {
-                self.client.reply_err(req, Some(outcome));
+                self.answer_err(req, Some(outcome));
             }
         }
     }
@@ -663,7 +670,8 @@ impl Session {
                 });
                 if let Some(delta) = &delta {
                     if let Some(registry) = self.registry.as_mut() {
-                        registry.apply_delta(delta);
+                        // The start delta's `myToAdd`/`myToRemove` are empty; `mine` was seeded from init.
+                        let _ = registry.apply_delta(delta);
                     }
                 }
                 self.start_delta = delta;
@@ -780,8 +788,17 @@ impl Session {
             // versionId, so the guest registry never diverges from the main side (C4).
             "$deltaExtensions" => {
                  if let Some(delta) = args.into_iter().find_map(arg_json) {
-                     if let Some(registry) = self.registry.as_mut() {
-                         registry.apply_delta(&delta);
+                     // `apply_delta` drops a stale/repeated `versionId`; `mine` follows the same rule,
+                     // so a newly installed extension becomes ownable and an uninstalled one stops being
+                     // offered (otherwise the next `$activate` fails the ownership guard).
+                     let applied = self.registry.as_mut().is_some_and(|registry| registry.apply_delta(&delta));
+                     if applied {
+                         for id in delta["myToRemove"].as_array().into_iter().flatten().filter_map(Identifier::parse) {
+                             self.mine.remove(&id.lower);
+                         }
+                         for id in delta["myToAdd"].as_array().into_iter().flatten().filter_map(Identifier::parse) {
+                             self.mine.insert(id.lower);
+                         }
                      }
                  }
                  self.answer(req, Reply::Empty);

@@ -96,7 +96,7 @@ impl Activator {
         if !mine.contains(lower) {
             return (None, Vec::new());
         }
-        let (activation, reports) = self.activate_one(registry, lower, &Reason::Api, guest);
+        let (activation, reports) = self.activate_one(registry, mine, lower, &Reason::Api, guest);
         (activation, reports)
     }
 
@@ -116,7 +116,7 @@ impl Activator {
             .filter(|entry| mine.contains(&entry.id.lower))
             .map(|entry| entry.id.lower.clone())
             .collect();
-        self.activate_all(registry, &ids, &Reason::Event(event.to_owned()), guest)
+        self.activate_all(registry, mine, &ids, &Reason::Event(event.to_owned()), guest)
     }
 
     /// `$startExtensionHost`'s eager leg: every extension with a `*` activation event, in registry order
@@ -151,6 +151,7 @@ impl Activator {
             .collect();
         self.activate_all(
             registry,
+            mine,
             &ids,
             &Reason::Event("onStartupFinished".to_owned()),
             guest,
@@ -193,24 +194,27 @@ impl Activator {
     fn activate_all(
         &mut self,
         registry: &Registry,
+        mine: &HashSet<String>,
         ids: &[String],
         reason: &Reason,
         guest: &mut dyn GuestRuntime,
     ) -> Vec<Report> {
         let mut reports = Vec::new();
         for id in ids {
-            let (_, run) = self.activate_one(registry, id, reason, guest);
+            let (_, run) = self.activate_one(registry, mine, id, reason, guest);
             reports.extend(run);
         }
         reports
     }
 
     /// One extension's activation operation: an already-completed operation (Activated, or the terminal
-    /// Failed) is reported back without re-running; a Pending or new one fires `WillActivate`, runs the guest,
-    /// and records the outcome. `None` activation when the id is not in the registry.
+    /// Failed) is reported back without re-running; a Pending or new one activates its declared
+    /// dependencies first, fires `WillActivate`, runs the guest, and records the outcome. `None`
+    /// activation when the id is not in the registry.
     fn activate_one(
         &mut self,
         registry: &Registry,
+        mine: &HashSet<String>,
         lower: &str,
         reason: &Reason,
         guest: &mut dyn GuestRuntime,
@@ -230,6 +234,44 @@ impl Activator {
         self.activation_order.push(lower.to_owned());
 
         let mut reports = vec![Report::WillActivate(entry.id.value.clone())];
+
+        // Activate declared dependencies first (extHostExtensionActivator.ts
+        // `_handleActivationRequest`'s dep loop): an extension must not run before a dependency it
+        // declares, and a dependency that fails fails it too, without running its activation function.
+        // A dependency this host does not own, or one with no `main` (descriptive only, as upstream
+        // skips a main-less dependency), is not activated here.
+        let dependency_ids: Vec<String> = entry.description["extensionDependencies"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|dep| dep.as_str())
+            .map(str::to_ascii_lowercase)
+            .collect();
+        for dependency in dependency_ids {
+            let Some(dep_entry) = registry.get(&dependency) else {
+                continue;
+            };
+            if dep_entry.main.is_none() || !mine.contains(&dependency) {
+                continue;
+            }
+            let (dep_activation, dep_reports) =
+                self.activate_one(registry, mine, &dependency, reason, guest);
+            reports.extend(dep_reports);
+            if let Some(Activation::Failed(message)) = dep_activation {
+                let message = format!(
+                    "Cannot activate '{}' because its dependency '{}' failed: {message}",
+                    entry.id.value, dependency
+                );
+                reports.push(Report::ActivationError {
+                    id: entry.id.value.clone(),
+                    message: message.clone(),
+                });
+                self.operations
+                    .insert(lower.to_owned(), Operation::Failed(message.clone()));
+                return (Some(Activation::Failed(message)), reports);
+            }
+        }
+
         let activation = match guest.activate(&entry.guest_description(), &reason.to_string()) {
             Ok(()) => Activation::Activated,
             Err(error) => {
@@ -390,6 +432,67 @@ mod tests {
                 Report::WillActivate("acme.anchor".into()),
             ]
         );
+    }
+
+    /// A registry of two code extensions where `acme.alpha` declares `acme.beta` as a dependency, and
+    /// only `acme.alpha` listens for the event — so `acme.beta` activates solely through the dependency leg.
+    fn dependency_registry() -> Registry {
+        let descriptions: Vec<Value> = ["alpha", "beta"]
+            .into_iter()
+            .map(|name| {
+                let mut description = json!({
+                    "identifier": { "value": format!("acme.{name}"), "_lower": format!("acme.{name}") },
+                    "extensionLocation": { "$mid": 1, "scheme": "file", "path": format!("/ext/{name}") },
+                    "main": "./out/main.js",
+                    "isBuiltin": false, "isUserBuiltin": false, "isUnderDevelopment": false,
+                });
+                if name == "alpha" {
+                    description["extensionDependencies"] = json!(["acme.beta"]);
+                }
+                description
+            })
+            .collect();
+        Registry::from_init(&json!({
+            "extensions": {
+                "allExtensions": descriptions,
+                "activationEvents": { "acme.alpha": ["onCommand:workbench.action.alpha"] },
+                "myExtensions": [],
+            },
+        }))
+    }
+
+    fn dependency_mine() -> HashSet<String> {
+        ["acme.alpha", "acme.beta"].into_iter().map(str::to_owned).collect()
+    }
+
+    /// A declared dependency activates before its dependent, even when only the dependent listens.
+    #[test]
+    fn dependencies_activate_before_the_dependent() {
+        let mut activator = Activator::default();
+        let mut guest = FakeGuest::default();
+        activator.activate_by_event(
+            &dependency_registry(),
+            &dependency_mine(),
+            "onCommand:workbench.action.alpha",
+            &mut guest,
+        );
+        assert_eq!(guest.activated(), ["acme.beta", "acme.alpha"]);
+    }
+
+    /// A failing dependency fails its dependent without running the dependent's activation function.
+    #[test]
+    fn a_failing_dependency_fails_the_dependent() {
+        let mut activator = Activator::default();
+        let mut guest = FakeGuest::default();
+        guest.fail("acme.beta", "beta broke");
+        activator.activate_by_event(
+            &dependency_registry(),
+            &dependency_mine(),
+            "onCommand:workbench.action.alpha",
+            &mut guest,
+        );
+        assert_eq!(guest.activated(), ["acme.beta"], "alpha's activation function never ran");
+        assert!(!activator.is_activated("acme.alpha"));
     }
 
     /// FR-005 / SC-003: one extension's throw is recorded `Failed` and reported, the next extension on the

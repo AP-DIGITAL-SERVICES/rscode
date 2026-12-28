@@ -64,7 +64,7 @@ impl Severity {
 }
 
 /// `safeStringifyArgumentsToArray`'s cap: a larger payload forwards as [`OUTPUT_OMITTED_LARGE`]
-/// instead of the arguments string.
+/// instead of the arguments string. The cap counts UTF-16 units, as upstream's JS string `length`.
 pub const MAX_LENGTH: usize = 100_000;
 
 /// The literal `arguments` of an oversized entry. It is deliberately not valid JSON: the main
@@ -87,7 +87,10 @@ pub fn entry(severity: Severity, args: &[Value], stack: Option<&str>) -> Value {
         args.push(json!({ "__$stack": stack }));
     }
     let arguments = match serde_json::to_string(&args) {
-        Ok(arguments) if arguments.len() <= MAX_LENGTH => arguments,
+        // Upstream `safeStringifyArgumentsToArray` compares the JS string's `length`, which counts
+        // UTF-16 units, not UTF-8 bytes: a 40k-CJK-char payload is 120,004 bytes but only 40,004
+        // units, so a byte check omitted it when upstream keeps it.
+        Ok(arguments) if crate::documents::utf16_len(&arguments) <= MAX_LENGTH => arguments,
         _ => OUTPUT_OMITTED_LARGE.to_owned(),
     };
     json!({ "type": "__$console", "severity": severity.as_str(), "arguments": arguments })

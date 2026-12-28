@@ -123,6 +123,12 @@ impl SpawnRegistry {
     /// Entries are removed eagerly: after a successful TERM the process is dead-or-dying, and a
     /// late `exit` event unregisters idempotently.
     pub fn kill_tree_for_extension(&self, extension_id: &str) -> usize {
+        self.kill_tree_with(extension_id, terminate)
+    }
+
+    /// The kill-tree body with the signaling operation injected, so a test can exercise the
+    /// bookkeeping without ever sending a signal to a pid it cannot guarantee is unused.
+    fn kill_tree_with(&self, extension_id: &str, terminate: impl Fn(u32) -> bool) -> usize {
         let children = self.children_of(extension_id);
         let mut signaled = 0;
         for child in &children {
@@ -229,15 +235,18 @@ mod tests {
     #[test]
     fn kill_tree_clears_only_that_extension() {
         let registry = SpawnRegistry::new();
-        // A pid that cannot exist (spawn a short-lived child and reuse its exited pid would be
-        // racy; pid 0 is the process group of the caller — never signal it. Use a pid far above
-        // any real one instead: signaling it yields ESRCH, which terminate() maps to not-signaled,
-        // and the entry is still cleared.)
+        // Inject the signaling operation: a test must never send SIGTERM to a pid it cannot prove is
+        // unused (pid 4,000,000 is below Linux's `pid_max`, so it could name a real process).
         registry.spawned(4_000_000, "acme.widget", "/bin/cat");
         registry.spawned(4545, "other.ext", "/bin/ls");
 
-        let signaled = registry.kill_tree_for_extension("acme.widget");
-        assert_eq!(signaled, 0, "no real process should have been signaled");
+        let signalled: std::cell::RefCell<Vec<u32>> = std::cell::RefCell::new(Vec::new());
+        let signaled = registry.kill_tree_with("acme.widget", |pid| {
+            signalled.borrow_mut().push(pid);
+            true
+        });
+        assert_eq!(signalled.borrow().as_slice(), [4_000_000], "only the target extension's child is signaled");
+        assert_eq!(signaled, 1);
         assert!(registry.children_of("acme.widget").is_empty());
         assert_eq!(registry.children_of("other.ext").len(), 1);
     }

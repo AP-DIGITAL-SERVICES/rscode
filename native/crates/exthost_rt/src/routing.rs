@@ -62,17 +62,22 @@ impl RscodeSection {
         }
         let mut parsed = RscodeSection::default();
         if let Some(native) = section.get("native") {
-            if let Some(tier) = native.get("tier") {
-                parsed.tier = Some(match tier.as_str() {
-                    Some("wasm") => NativeTier::Wasm,
-                    Some("native") => NativeTier::Native,
-                    _ => {
-                        return Err(RoutingError::Manifest(format!(
-                            "rscode.native.tier must be \"wasm\" or \"native\" (got {tier})"
-                        )));
-                    }
-                });
-            }
+            // The tier is required as soon as `native` is present; a `native` block without one is a
+            // malformed section (a hard error). A section that has no `native` at all (e.g. only
+            // `capabilities`) keeps the JS route — the check lives here so `route` can treat a
+            // tier-less section as "no native".
+            let tier = native.get("tier").ok_or_else(|| {
+                RoutingError::Manifest("rscode.native.tier is required when rscode.native is present".into())
+            })?;
+            parsed.tier = Some(match tier.as_str() {
+                Some("wasm") => NativeTier::Wasm,
+                Some("native") => NativeTier::Native,
+                _ => {
+                    return Err(RoutingError::Manifest(format!(
+                        "rscode.native.tier must be \"wasm\" or \"native\" (got {tier})"
+                    )));
+                }
+            });
             parsed.artifact = native
                 .get("artifact")
                 .map(|artifact| {
@@ -179,6 +184,9 @@ impl From<NativeLoadError> for RoutingError {
 pub fn target_platform() -> String {
     let os = match std::env::consts::OS {
         "macos" => "darwin",
+        // The store's `targetPlatform` spells Windows `win32` (VS Code's platform names use
+        // `win32-x64`/`win32-arm64`), never `windows`; the manifest's `native.targets` keys follow it.
+        "windows" => "win32",
         os => os,
     };
     let arch = match std::env::consts::ARCH {
@@ -211,16 +219,19 @@ pub fn route(
         // extension routes to the same "nothing to load" surface upstream gives it.
         return Ok(Routing::JsMain);
     };
-    let tier = section
-        .tier
-        .ok_or_else(|| RoutingError::Manifest("rscode.native.tier is required when rscode.native is present".into()))?;
-    // A native section requires an artifact: the shared path or the current platform's entry.
-    // Absent both, §9.2's missing-artifact row applies — the named error, with the hybrid
+    let Some(tier) = section.tier else {
+        // A section without `rscode.native` (only `capabilities`, say) leaves the JS main in charge;
+        // `parse` already rejects a `native` block that omits its tier as a manifest error.
+        return Ok(Routing::JsMain);
+    };
+    // A native section requires an artifact: the current platform's entry first, then the shared
+    // path. Absent both, §9.2's missing-artifact row applies — the named error, with the hybrid
     // fallback when a JS main exists.
     let artifact = section
-        .artifact
-        .clone()
-        .or_else(|| section.targets.get(&target_platform()).cloned());
+        .targets
+        .get(&target_platform())
+        .cloned()
+        .or_else(|| section.artifact.clone());
     let Some(artifact) = artifact else {
         return RoutingError::Artifact(format!(
             "MissingArtifact: no rscode.native.artifact and no targets entry for {}",
@@ -374,11 +385,43 @@ mod tests {
         let native = section(
             Some(NativeTier::Native),
             None,
-            &[(platform.as_str(), "./native/ext.dylib"), ("win32-x64", "./native/ext.dll")],
+            &[(platform.as_str(), "./native/ext.dylib"), ("plan9-x64", "./native/ext.dll")],
             &[],
         );
         let routed = route(HostKind::Rust, Some(&native), true, ID, PUBLISHER, &granted, |a| a == "./native/ext.dylib").unwrap();
         assert_eq!(routed, Routing::NativeCdylib { artifact: "./native/ext.dylib".into() });
+    }
+
+    #[test]
+    fn the_platform_target_wins_over_the_shared_artifact() {
+        let granted = gate_granting(&[ID]);
+        let platform = target_platform();
+        // Both a shared `artifact` and a matching `targets[targetPlatform()]` are present: the
+        // platform entry is the contract's first choice, the shared path only its fallback.
+        let native = section(Some(NativeTier::Native), Some("./native/shared.dylib"), &[(platform.as_str(), "./native/ext.dylib")], &[]);
+        let routed = route(HostKind::Rust, Some(&native), true, ID, PUBLISHER, &granted, |_| true).unwrap();
+        assert_eq!(routed, Routing::NativeCdylib { artifact: "./native/ext.dylib".into() });
+    }
+
+    #[test]
+    fn a_capabilities_only_section_keeps_the_js_route() {
+        let granted = gate_granting(&[ID]);
+        // No `rscode.native` at all (only `capabilities`): the JS main stays in charge, no tier error.
+        let capabilities_only = RscodeSection { tier: None, artifact: None, targets: Default::default(), capabilities: vec!["webview".into()] };
+        assert_eq!(
+            route(HostKind::Rust, Some(&capabilities_only), true, ID, PUBLISHER, &granted, |_| true).unwrap(),
+            Routing::JsMain
+        );
+    }
+
+    #[test]
+    fn a_native_block_without_a_tier_is_a_manifest_error() {
+        // A `native` block that omits `tier` is malformed and rejected at parse time (no fallback).
+        let error = RscodeSection::parse(&json!({
+            "rscode": { "version": 1, "native": { "artifact": "./native/ext.dylib" } }
+        }))
+        .unwrap_err();
+        assert!(matches!(error, RoutingError::Manifest(d) if d.contains("tier")));
     }
 
     #[test]
@@ -399,7 +442,7 @@ mod tests {
     #[test]
     fn native_tier_without_a_target_entry_is_a_named_artifact_error() {
         let granted = gate_granting(&[ID]);
-        let native = section(Some(NativeTier::Native), None, &[("win32-x64", "./native/ext.dll")], &[]);
+        let native = section(Some(NativeTier::Native), None, &[("plan9-x64", "./native/ext.dll")], &[]);
         let error = route(HostKind::Rust, Some(&native), false, ID, PUBLISHER, &granted, |_| true).unwrap_err();
         assert!(matches!(&error, RoutingError::Artifact(d) if d.contains("no targets entry")));
         // With a JS main the same shape degrades.
@@ -410,11 +453,16 @@ mod tests {
     }
 
     #[test]
-    fn a_native_section_without_a_tier_is_a_named_manifest_error() {
+    fn a_tierless_section_routes_to_js() {
+        // `route` sees a manifest the parser already validated: a section without a tier has no
+        // `rscode.native`, so the JS main runs (a `native` block missing its tier never reaches here —
+        // `parse` rejects it).
         let granted = gate_granting(&[ID]);
         let tierless = section(None, Some("./native/ext.wasm"), &[], &[]);
-        let error = route(HostKind::Rust, Some(&tierless), true, ID, PUBLISHER, &granted, |_| true).unwrap_err();
-        assert!(matches!(error, RoutingError::Manifest(d) if d.contains("tier")));
+        assert_eq!(
+            route(HostKind::Rust, Some(&tierless), true, ID, PUBLISHER, &granted, |_| true).unwrap(),
+            Routing::JsMain
+        );
     }
 
     #[test]

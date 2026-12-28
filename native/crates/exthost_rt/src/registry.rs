@@ -118,11 +118,13 @@ impl Registry {
 
     /// `$startExtensionHost`'s delta and every later `$deltaExtensions`, in wire order (C4): a stale or
     /// repeated `versionId` is dropped, never applied twice or out of order — upstream's registries do the
-    /// same through their monotonically increasing `_versionId`.
-    pub fn apply_delta(&mut self, delta: &Value) {
+    /// same through their monotonically increasing `_versionId`. Returns whether this delta was applied
+    /// (false for a stale/repeated one), so the session can keep its own `mine` in step under one rule.
+    #[must_use = "the caller keeps its own ownership set in step only when the delta applied"]
+    pub fn apply_delta(&mut self, delta: &Value) -> bool {
         let version_id = delta["versionId"].as_u64().unwrap_or(0);
         if version_id <= self.version_id {
-            return;
+            return false;
         }
         // Removals first, then additions: upstream removes (an extension can be re-added at another version),
         // then drops extensions whose extensionDependencies loop, and re-indexes. Dependency-loop eviction is
@@ -151,6 +153,7 @@ impl Registry {
         );
         sort(&mut entries);
         self.rebuild(entries, version_id);
+        true
     }
 
     /// Every description, in registry order (upstream's `getAllExtensionDescriptions`).
@@ -328,12 +331,13 @@ mod tests {
     fn deltas_apply_in_version_order() {
         let mut registry =
             Registry::from_init(&init(vec![description("vscode", "alpha", true)], json!({})));
-        registry.apply_delta(&json!({
+        let applied = registry.apply_delta(&json!({
             "versionId": 2,
             "toRemove": [{ "value": "vscode.alpha", "_lower": "vscode.alpha" }],
             "toAdd": [description("vscode", "alpha", true), description("acme", "beta", false)],
             "addActivationEvents": { "vscode.alpha": ["onCommand:workbench.action.alpha"], "acme.beta": ["*"] },
         }));
+        assert!(applied, "a newer versionId applies");
         assert_eq!(registry.version_id(), 2);
         assert_eq!(registry.entries().len(), 2);
         let on_command: Vec<&str> = registry
@@ -342,8 +346,9 @@ mod tests {
             .collect();
         assert_eq!(on_command, ["vscode.alpha"]);
 
-        // A stale versionId (replayed $startExtensionHost) changes nothing.
-        registry.apply_delta(&json!({ "versionId": 2, "toRemove": [{ "value": "acme.beta", "_lower": "acme.beta" }], "toAdd": [], "addActivationEvents": {} }));
+        // A stale versionId (replayed $startExtensionHost) changes nothing and reports not-applied.
+        let applied = registry.apply_delta(&json!({ "versionId": 2, "toRemove": [{ "value": "acme.beta", "_lower": "acme.beta" }], "toAdd": [], "addActivationEvents": {} }));
+        assert!(!applied, "a stale versionId does not apply");
         assert_eq!(registry.entries().len(), 2);
         assert!(registry.get("acme.beta").is_some());
     }

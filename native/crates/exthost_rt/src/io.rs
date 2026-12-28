@@ -448,10 +448,19 @@ mod tests {
                     return frame;
                 }
             }
-            assert!(Instant::now() < deadline, "no {kind:?} frame arrived");
-            let n = (&*peer).read(&mut chunk).unwrap();
-            assert!(n > 0, "the child closed the socket");
-            reader.push(&chunk[..n]);
+            // Bound the blocking read by the remaining deadline: a missing frame on a still-open socket
+            // must fail the test, not hang it.
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            assert!(!remaining.is_zero(), "no {kind:?} frame arrived");
+            peer.set_read_timeout(Some(remaining)).unwrap();
+            match (&*peer).read(&mut chunk) {
+                Ok(0) => panic!("the child closed the socket"),
+                Ok(n) => reader.push(&chunk[..n]),
+                Err(error) if error.kind() == ErrorKind::WouldBlock || error.kind() == ErrorKind::TimedOut => {
+                    panic!("no {kind:?} frame arrived within {remaining:?}")
+                }
+                Err(error) => panic!("socket read failed: {error}"),
+            }
         }
     }
 

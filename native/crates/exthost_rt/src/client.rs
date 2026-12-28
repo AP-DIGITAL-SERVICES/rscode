@@ -136,10 +136,22 @@ mod tests {
                         return peer_rpc::decode(&frame.data).unwrap();
                     }
                 }
-                assert!(Instant::now() < deadline, "no Regular frame arrived");
-                let n = (&self.stream).read(&mut chunk).unwrap();
-                assert!(n > 0, "the child closed the socket");
-                self.reader.push(&chunk[..n]);
+                // Bound the blocking read by the remaining deadline: without a socket timeout a missing
+                // frame on a still-open socket hangs the test process instead of failing it.
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                assert!(!remaining.is_zero(), "no Regular frame arrived");
+                self.stream.set_read_timeout(Some(remaining)).unwrap();
+                match (&self.stream).read(&mut chunk) {
+                    Ok(0) => panic!("the child closed the socket"),
+                    Ok(n) => self.reader.push(&chunk[..n]),
+                    Err(error)
+                        if error.kind() == std::io::ErrorKind::WouldBlock
+                            || error.kind() == std::io::ErrorKind::TimedOut =>
+                    {
+                        panic!("no Regular frame arrived within {remaining:?}")
+                    }
+                    Err(error) => panic!("socket read failed: {error}"),
+                }
             }
         }
 
