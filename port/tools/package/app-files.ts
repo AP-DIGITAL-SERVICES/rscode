@@ -281,10 +281,12 @@ async function installNodeGyp() {
 	return nodeGyp;
 }
 
-// The version users see (product.rs `with_release`): `1.148.0.1`, `1.148.0.1-insider`. Extensions keep `version`.
+// The version users see (product.rs `with_release`): `1.148.0.1`, `1.148.0.1-insider`. A release of 0 (the CFly
+// Factory product carries its own version, e.g. `3.37.0`) adds no suffix. Extensions keep `version`.
 export function displayVersion(product: { version: string; release: number }) {
 	const [numbers, quality] = product.version.split('-', 2);
-	return `${numbers}.${product.release}${quality ? `-${quality}` : ''}`;
+	const release = product.release > 0 ? `.${product.release}` : '';
+	return `${numbers}${release}${quality ? `-${quality}` : ''}`;
 }
 
 // The Factory update manifest (port/notes.md "Update feed"), written next to `archive` under its channel: the same

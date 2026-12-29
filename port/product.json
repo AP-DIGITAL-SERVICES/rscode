@@ -14,7 +14,7 @@
 	"updateUrl": "https://ide-downloads.cfly.ai/ide/rscode",
 	"downloadUrl": "https://factory.cfly.ai/docs/getting-started/installing",
 	"releaseNotesUrl": "https://docs.factory.cfly.ai/release-notes",
-	"release": 4,
+	"release": 0,
 	"extensionEnabledApiProposals": {
 		"cfly.cfactory": [
 			"contribSourceControlInputBoxMenu",
