@@ -182,17 +182,17 @@ impl Runtime {
         }
     }
 
-    /// The selection of design §9.3: flag > environment > setting, the default is the Rust host (SC-009 flipped
-    /// after the default-flip decision: the speed/memory and parity case favored `exthost_rt`). The first source
-    /// that is set wins; an unknown value is a named error, so a typo never silently runs a runtime the user did
-    /// not ask for.
+    /// The selection of design §9.3: flag > environment > setting, the default is Bun (FR-023, SC-009: the Rust
+    /// host stays opt-in until its module resolution and builtin coverage reach the bundled extensions — see
+    /// port/notes.md "SC-009 default flip reverted"). The first source that is set wins; an unknown value is a
+    /// named error, so a typo never silently runs a runtime the user did not ask for.
     pub fn select(flag: Option<&str>, env: Option<&str>, setting: Option<&str>) -> anyhow::Result<Runtime> {
         for (source, value) in [("--ext-host-runtime", flag), ("RSCODE_EXTHOST_RUNTIME", env), ("rscode.extensionHost.runtime", setting)] {
             if let Some(value) = value {
                 return Runtime::from_name(value).ok_or_else(|| anyhow::anyhow!("{source} names an unknown extension host runtime {value:?} (expected \"bun\", \"node\" or \"rust\")"));
             }
         }
-        Ok(Runtime::Rust)
+        Ok(Runtime::Bun)
     }
 
     /// The bundled runtime, else the one on PATH. A macOS bundle ships bun in Contents/Resources: a Mach-O in
@@ -1199,13 +1199,13 @@ mod tests {
         }
     }
 
-    /// The selection of design §9.3: flag > environment > setting > Rust, per source only when set (FR-023).
+    /// The selection of design §9.3: flag > environment > setting > Bun, per source only when set (FR-023).
     #[test]
-    fn runtime_selection_prefers_flag_then_env_then_setting_then_rust() {
+    fn runtime_selection_prefers_flag_then_env_then_setting_then_bun() {
         assert_eq!(Runtime::select(Some("rust"), Some("node"), Some("bun")).unwrap(), Runtime::Rust, "the flag wins");
         assert_eq!(Runtime::select(None, Some("rust"), Some("node")).unwrap(), Runtime::Rust, "the environment beats the setting");
         assert_eq!(Runtime::select(None, None, Some("rust")).unwrap(), Runtime::Rust, "the setting applies when nothing else is set");
-        assert_eq!(Runtime::select(None, None, None).unwrap(), Runtime::Rust, "the default is the Rust host (SC-009 flip)");
+        assert_eq!(Runtime::select(None, None, None).unwrap(), Runtime::Bun, "the default stays Bun (SC-009)");
         // Selecting Bun again is a value like any other: no reinstall, no migration (FR-024).
         assert_eq!(Runtime::select(Some("bun"), Some("rust"), None).unwrap(), Runtime::Bun);
     }

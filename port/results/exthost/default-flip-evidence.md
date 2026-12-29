@@ -2,11 +2,14 @@
 
 Assembled for rust-exthost task 47. One file collecting every evidence row the default-flip
 decision (Bun → `rscode-exthost` as the default extension host) consumes, with each row's
-source of truth pointed at, not copied. **Decision (2026-12-28): the Rust host is the default.**
-The CFactory product release takes the flip (owner-directed): the speed/memory case and the
-CFactory extension's activation on `exthost_rt` are the reasons, and Bun and Node stay
-selectable as the control runtimes (flag > environment > setting). The parity and FR-011
-conditions the exthost line was measuring remain the honest named gaps below.
+source of truth pointed at, not copied. **Decision (2026-12-28): Bun stays the default.** A
+trial flip exposed two blockers that the flip conditions did not yet clear: the Rust host's
+module resolution does not follow the pnpm symlinks of the bundled extensions (so `vscode.git`,
+`vscode.github`, `vscode.typescript-language-features`, `emmet` and others fail to resolve
+their dependencies), and several builtins remain deferred (FR-011, `readline`/`http2`). The
+Rust host is opt-in (`--ext-host-runtime rust`, the setting) until both close; `port/notes.md`
+"SC-009 default flip reverted" records the trial. The parity and FR-011 conditions remain the
+honest named gaps below.
 
 ## Decision mechanism (already shipped, not part of the decision)
 

@@ -34,7 +34,7 @@ The Rust host's 14 are the named FR-011 gaps (the class-3 builtins and facade su
 | `The "path" argument must be of type string` | extension-editing |
 | `NotImplemented: languages.registerHoverProvider` (provider kind) | php-language-features |
 
-These are the gaps the ledger's `seam/rust-runtime` row and `port/results/extensions/api-tests-rust.md` carry; the Rust host is the default since the 2026-12-28 flip (SC-009), with Bun retained as the control runtime. The probe is the SC-001 check: handshake complete, both round trips true, activation across the built-ins with the named gaps above.
+These are the gaps the ledger's `seam/rust-runtime` row and `port/results/extensions/api-tests-rust.md` carry; Bun is the default (SC-009) because the Rust host does not yet resolve the bundled extensions' pnpm-symlinked dependencies or provide every builtin, so the Rust host stays opt-in. The probe is the SC-001 check: handshake complete, both round trips true, activation across the built-ins with the named gaps above.
 
 ## Re-run on the 2026-12-28 build (both hosts, one build)
 

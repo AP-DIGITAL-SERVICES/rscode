@@ -239,8 +239,8 @@ fn main() -> anyhow::Result<()> {
     treesitter::set_module_cache_directory(user_data.join("CachedData/tree-sitter"));
     log_panics_to(exthost::session::window_logs_path(&user_data).parent().expect("a session folder").join("main.log"));
     // The extension host runtime of every window (design §9.3): `--ext-host-runtime` beats
-    // `RSCODE_EXTHOST_RUNTIME` beats the `rscode.extensionHost.runtime` setting; the default is the Rust host
-    // (`rscode-exthost`), with Bun and Node selectable as the control runtimes.
+    // `RSCODE_EXTHOST_RUNTIME` beats the `rscode.extensionHost.runtime` setting; the default is Bun, which runs
+    // every bundled built-in (the Rust host stays opt-in, port/notes.md "SC-009 default flip reverted").
     // `--node` stays as the first flag of the triple's kind. Each window's Window log names the choice (NFR-008).
     let runtime = {
         let flag = flag_value("--ext-host-runtime").or_else(|| args.iter().any(|arg| arg == "--node").then(|| "node".to_owned()));
