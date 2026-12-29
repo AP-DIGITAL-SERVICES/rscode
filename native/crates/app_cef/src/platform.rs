@@ -53,6 +53,14 @@ wrap_app! {
         ) {
             let Some(cmd) = command_line else { return };
             cmd.append_switch(Some(&"disable-gpu".into()));
+            // macOS keeps Chromium's cookie/storage encryption key ("<App> Safe Storage") in the login
+            // keychain, and the keychain ACL that avoids the unlock prompt is matched by code signature:
+            // an unsigned (or per-build re-signed) app never matches it, so macOS asks to unlock the
+            // keychain on every launch. The integrated browser is local-content only (workspace documents
+            // and `file://` pages) and needs no OS-backed credential store, so use Chromium's mock
+            // keychain: OSCrypt never reads or writes the login keychain and the prompt never appears.
+            #[cfg(target_os = "macos")]
+            cmd.append_switch(Some(&"use-mock-keychain".into()));
             // The integrated browser is local-content only: tabs are workspace documents and
             // `file://` pages. CEF's default blocks file access from the renderer, which kills
             // the process when a test page navigates to `file://<workspace>/index.html` (the
