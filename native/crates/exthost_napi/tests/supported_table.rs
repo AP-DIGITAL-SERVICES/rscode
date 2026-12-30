@@ -126,6 +126,26 @@ unsafe extern "C" fn noop_tsfn_cb(
 ) {
 }
 
+/// A callback that creates a temporary handle it never returns: with the implicit callback handle
+/// scope (helpers.rs `make_callback`) the handle must be released when the callback returns, so it must
+/// not appear in the caller's scope. Records whether the string handle was created.
+static CB_TEMP_CREATED: AtomicBool = AtomicBool::new(false);
+
+unsafe extern "C" fn temp_handle_cb(env: napi_env, _info: napi_callback_info) -> napi_value {
+    let mut temp: napi_value = null_mut();
+    let status = napi_create_string_utf8(env, b"temp\0".as_ptr() as *const c_char, 4, &mut temp);
+    CB_TEMP_CREATED.store(status == napi_ok && !temp.is_null(), Ordering::SeqCst);
+    let mut out: napi_value = null_mut();
+    napi_create_int32(env, 11, &mut out);
+    out
+}
+
+/// A callback that throws via `napi_throw_error` and returns NULL, as a failing addon callback does.
+unsafe extern "C" fn throwing_cb(env: napi_env, _info: napi_callback_info) -> napi_value {
+    napi_throw_error(env, null(), b"boom from native\0".as_ptr() as *const c_char);
+    null_mut()
+}
+
 // ---------------------------------------------------------------------------
 // Table shape and lookup
 // ---------------------------------------------------------------------------
@@ -168,6 +188,96 @@ fn lookup_matches_tables() {
     }
     assert!(!is_supported("napi_no_such_symbol"));
     assert!(!is_deferred("napi_no_such_symbol"));
+}
+
+// ---------------------------------------------------------------------------
+// Callback scope and exception propagation (helpers.rs `make_callback`).
+// ---------------------------------------------------------------------------
+
+/// A native callback gets an implicit handle scope: the temporary handles it creates must be released
+/// when it returns, not leak into the caller's scope. Fails if `make_callback` stops opening the scope
+/// (the callback's `this`/temporary handles then land in the caller's scope, growing it).
+#[test]
+fn a_native_callback_releases_the_handles_it_creates() {
+    let guard = TestEnv::new();
+    let env = guard.raw();
+    let mut f: napi_value = null_mut();
+    assert_eq!(
+        napi_create_function(
+            env,
+            b"temp\0".as_ptr() as *const c_char,
+            4,
+            Some(temp_handle_cb),
+            null_mut(),
+            &mut f,
+        ),
+        napi_ok
+    );
+
+    // The caller opens its own scope, as a native frame does around a call.
+    // SAFETY: env is the live boxed env from TestEnv::new; env_from_raw validates non-null.
+    let env_ref = unsafe { exthost_napi::state::env_from_raw(env) }.expect("env_from_raw");
+    // SAFETY: env_ref is the live env pointer just validated.
+    let caller_scope = unsafe { (*env_ref).open_scope(false) };
+
+    let mut recv: napi_value = null_mut();
+    assert_eq!(napi_get_undefined(env, &mut recv), napi_ok);
+    // SAFETY: caller_scope is the scope opened above and is still current.
+    let before = unsafe { (*caller_scope).values.len() };
+
+    // `result = null` so the call creates no result handle of its own; any growth is the callback's.
+    assert_eq!(
+        napi_call_function(env, recv, f, 0, null(), null_mut()),
+        napi_ok,
+        "last error: {}",
+        last_error_message(env)
+    );
+    assert!(CB_TEMP_CREATED.load(Ordering::SeqCst), "the callback created a temporary handle");
+
+    // SAFETY: caller_scope is the scope opened above and is still current.
+    let after = unsafe { (*caller_scope).values.len() };
+    assert_eq!(
+        after, before,
+        "the callback's temporary handle leaked into the caller's scope"
+    );
+
+    // SAFETY: caller_scope is the scope opened above and is still current.
+    unsafe { (*env_ref).close_scope(caller_scope) };
+}
+
+/// A callback that throws (sets a pending exception and returns NULL) propagates that exception to
+/// JavaScript rather than resolving to `undefined`. Fails if `make_callback` drops the pending
+/// exception and reports success.
+#[test]
+fn a_native_callback_throw_reaches_javascript() {
+    let guard = TestEnv::new();
+    let env = guard.raw();
+    let mut f: napi_value = null_mut();
+    assert_eq!(
+        napi_create_function(
+            env,
+            b"boom\0".as_ptr() as *const c_char,
+            4,
+            Some(throwing_cb),
+            null_mut(),
+            &mut f,
+        ),
+        napi_ok
+    );
+    let mut recv: napi_value = null_mut();
+    assert_eq!(napi_get_undefined(env, &mut recv), napi_ok);
+
+    let status = napi_call_function(env, recv, f, 0, null(), null_mut());
+    assert_ne!(status, napi_ok, "a callback that throws must not report success");
+
+    let mut pending = false;
+    assert_eq!(napi_is_exception_pending(env, &mut pending), napi_ok);
+    assert!(pending, "the callback's exception stayed pending on the context");
+
+    // Drain the exception so the env leaks cleanly at teardown.
+    let mut ex: napi_value = null_mut();
+    assert_eq!(napi_get_and_clear_last_exception(env, &mut ex), napi_ok);
+    assert!(!ex.is_null(), "the pending exception is a real value");
 }
 
 // ---------------------------------------------------------------------------
@@ -1136,4 +1246,54 @@ fn env_cleanup_hooks_run_lifo_order() {
     // handles on it, so the runtime drops cleanly.
     unsafe { free_env(env) };
     CLEANUP_ORDER.with(|order| assert_eq!(*order.borrow(), vec![3, 2, 1], "hooks must run LIFO"));
+}
+
+// ---------------------------------------------------------------------------
+// Instance-data finalizer scope (napi_set_instance_data).
+// ---------------------------------------------------------------------------
+
+// The finalizer runs on the thread that frees the env, so the recorders are thread-local.
+thread_local! {
+    static FINALIZER_RAN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static FINALIZER_SCOPE_OPEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static FINALIZER_HANDLE_OK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The instance-data finalizer creates a temporary handle: `free_env` must run it under an implicit
+/// handle scope, so the handle is released when it returns instead of leaking for the process.
+unsafe extern "C" fn instance_finalize(env: napi_env, _data: *mut c_void, _hint: *mut c_void) {
+    FINALIZER_RAN.with(|ran| ran.set(true));
+    let mut temp: napi_value = null_mut();
+    let status = napi_create_string_utf8(env, b"fin\0".as_ptr() as *const c_char, 3, &mut temp);
+    FINALIZER_HANDLE_OK.with(|ok| ok.set(status == napi_ok && !temp.is_null()));
+    // SAFETY: env is the live env free_env is tearing down; env_from_raw validates non-null.
+    let env_ref = unsafe { exthost_napi::state::env_from_raw(env) }.expect("env_from_raw");
+    // SAFETY: env_ref is the live env pointer just validated; current_scope is readable.
+    FINALIZER_SCOPE_OPEN.with(|open| open.set(unsafe { (*env_ref).current_scope.is_some() }));
+}
+
+#[test]
+fn instance_data_finalizer_runs_under_a_handle_scope() {
+    let runtime = Runtime::new().expect("QuickJS runtime");
+    let context = Context::full(&runtime).expect("QuickJS context");
+    let env = Box::into_raw(Box::new(NapiEnv::new(runtime, context))) as napi_env;
+
+    assert_eq!(
+        napi_set_instance_data(env, null_mut(), Some(instance_finalize), null_mut()),
+        napi_ok
+    );
+
+    // SAFETY: env came from Box::into_raw above and is the unique live pointer. The finalizer's
+    // temporary handle is scoped and released, so the runtime drops cleanly.
+    unsafe { free_env(env) };
+
+    assert!(FINALIZER_RAN.with(|ran| ran.get()), "the instance-data finalizer ran");
+    assert!(
+        FINALIZER_HANDLE_OK.with(|ok| ok.get()),
+        "the finalizer created a temporary string handle"
+    );
+    assert!(
+        FINALIZER_SCOPE_OPEN.with(|open| open.get()),
+        "the finalizer ran under an implicit handle scope (its handle is released, not leaked)"
+    );
 }
