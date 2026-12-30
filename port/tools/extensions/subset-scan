@@ -117,14 +117,19 @@ function exportsDotTarget(pkg: Record<string, any>): string | null {
 	return typeof viaExports === 'string' ? viaExports : null;
 }
 
-function resolveAsFileOrDir(base: string): string | null {
+function resolveAsFileOrDir(base: string, seen: Set<string> = new Set()): string | null {
 	for (const ext of ['', ...RESOLVE_EXTS]) {
 		if (existsSync(base + ext) && statSync(base + ext).isFile()) return base + ext;
 	}
 	if (existsSync(base) && statSync(base).isDirectory()) {
-		// A directory may select its own entry through its package.json — `require('./lib')` must honor
-		// `lib/package.json`'s `main`/"."-export before the index fallback (matching the package-name
-		// resolution path below), otherwise the scan drops the directory import's real file.
+		// A directory resolves its entry through its package.json `main` and then the index fallback —
+		// Node's CommonJS *directory* resolution. It deliberately does NOT consult `exports`: that
+		// field remaps bare package specifiers only, so `require('./lib')` with `{main:"index.js",
+		// exports:"./other.js"}` loads `index.js`, and resolving `exports` here would scan a file Node
+		// never loads (a false `a-clean`) and skip the real graph. Bare-package `exports` stays in
+		// `resolveNpmPackage`.
+		if (seen.has(base)) return null; // `{"main":"."}` recursed into the same directory
+		seen.add(base);
 		const pkgJsonPath = join(base, 'package.json');
 		if (existsSync(pkgJsonPath)) {
 			let pkg: Record<string, any> | null = null;
@@ -133,16 +138,9 @@ function resolveAsFileOrDir(base: string): string | null {
 			} catch {
 				pkg = null;
 			}
-			if (pkg) {
-				const viaExports = exportsDotTarget(pkg);
-				if (viaExports) {
-					const r = resolveAsFileOrDir(join(base, viaExports));
-					if (r) return r;
-				}
-				if (typeof pkg.main === 'string') {
-					const r = resolveAsFileOrDir(join(base, pkg.main));
-					if (r) return r;
-				}
+			if (pkg && typeof pkg.main === 'string') {
+				const r = resolveAsFileOrDir(join(base, pkg.main), seen);
+				if (r) return r;
 			}
 		}
 		for (const ext of RESOLVE_EXTS) {
