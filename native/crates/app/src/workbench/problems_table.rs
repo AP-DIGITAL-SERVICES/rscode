@@ -117,7 +117,7 @@ impl Workbench {
             .font_weight(FontWeight::SEMIBOLD)
             .children(COLUMNS.iter().zip(&columns).map(|((title, ..), width)| div().w(px(*width)).flex_none().pl(px(10.)).truncate().child(title())));
         // listView.ts renders only the rows in view; the rows out of it are one space of their height on each side.
-        let view = self.list_view_range("problems-tree", window);
+        let view = self.list_view_range("problems-tree", f32::from(window.viewport_size().height));
         let first = ((view.start / ROW_HEIGHT).floor().max(0.) as usize).min(items.len());
         let end = ((view.end / ROW_HEIGHT).ceil().max(0.) as usize).clamp(first, items.len());
         let space = |rows: usize| div().h(px(ROW_HEIGHT * rows as f32)).flex_none().into_any_element();

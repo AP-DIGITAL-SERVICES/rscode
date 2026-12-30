@@ -131,7 +131,11 @@ fn the_product_stores_are_the_setting_default() {
 #[test]
 fn a_zed_catalog_does_not_hide_a_gallery_failure_for_an_unrelated_id() {
     let gallery = vscode_store("offline", &closed_url());
-    let error = |stores: Vec<Store>| Stores::new(stores, VERSION).installable_extension("redhat.yaml", None, false, None).unwrap_err().to_string();
+    let error = |stores: Vec<Store>| {
+        let error = Stores::new(stores, VERSION).installable_extension("redhat.yaml", None, false, None).unwrap_err().to_string();
+        // curl: "Failed to connect to 127.0.0.1 port 1 after 2006 ms: Could not connect to server".
+        error.split(" after ").next().unwrap().to_owned()
+    };
     assert_eq!(error(vec![gallery.clone(), zed_store(zed::CATALOG_URL)]), error(vec![gallery]));
 }
 

@@ -156,7 +156,7 @@ impl Workbench {
             badge: |workbench| {
                 let threads = workbench.comments.controllers.iter().flat_map(|controller| &controller.threads);
                 let number = threads.filter(|thread| thread.state == Some(0) && !thread.comments.is_empty()).count();
-                Some(super::panel::NumberBadge { number, description: format!("{number} Unresolved Comments") })
+                Some(super::panel::NumberBadge { number, description: crate::nls::localize_args("vs/workbench/contrib/comments/browser/comments.contribution#totalUnresolvedComments", "{0} Unresolved Comments", &[&number.to_string()]) })
             },
         });
         self.register_commenting_commands();

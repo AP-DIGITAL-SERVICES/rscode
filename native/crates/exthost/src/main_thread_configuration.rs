@@ -135,8 +135,9 @@ mod tests {
             } } },
         });
         let registry = Registry::with_extensions(&[("vscode.git", &package)]);
-        // A profile that holds no settings file at all, as a fresh install has, read from a path that never exists.
-        let settings = Arc::new(Mutex::new(Settings::load(registry, PathBuf::from("/nonexistent/User"), None)));
+        // A profile that holds no settings file at all, as a fresh install has. Its own path: on Windows the app crate's
+        // tests that change a setting create /nonexistent/User.
+        let settings = Arc::new(Mutex::new(Settings::load(registry, PathBuf::from("/nonexistent/fresh-install"), None)));
         let configuration = MainThreadConfiguration::new(settings, false);
         let data = configuration.configuration_data();
         let git = &data["defaults"]["contents"]["git"];

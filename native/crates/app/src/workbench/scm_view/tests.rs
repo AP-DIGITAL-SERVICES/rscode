@@ -232,6 +232,45 @@ fn the_repositories_rows_draw_inset_guides_and_more_actions(cx: &mut TestAppCont
     });
 }
 
+/// menus.ts `getRepositoryContextMenu` and `getRepositoryMenu` (#1651): a repository's right-click menu and its row's
+/// actions read the provider's `contextValue` as `scmProviderContext`, so Git's worktree actions show on a worktree
+/// and not on a repository or a provider without the value.
+#[gpui::test]
+fn a_repositorys_menus_read_its_context_value(cx: &mut TestAppContext) {
+    use crate::menus::{Entry, MenuAction, MenuId, MenuItem};
+    let (workbench, _receiver, cx) = workbench_in("scm-provider-context", cx);
+    cx.simulate_resize(gpui::size(gpui::px(1024.), gpui::px(768.)));
+    workbench.update_in(cx, |workbench, window, cx| {
+        for (handle, root, context) in [(0, "/w/repo", Some("repository")), (1, "/w/worktree", Some("worktree")), (2, "/w/plain", None)] {
+            drop(workbench.handle_scm_request("$registerSourceControl", &register(handle, root), window, cx));
+            if let Some(context) = context {
+                drop(workbench.handle_scm_request("$updateSourceControl", &[json!(handle), json!({ "contextValue": context })], window, cx));
+            }
+        }
+        for menu in [MenuId::ScmSourceControl, MenuId::ScmSourceControlInline] {
+            let entry = Entry::Command { id: "git.openWorktree".into(), precondition: None, toggled: None, alt: None };
+            let when = crate::contextkey::Expr::deserialize("scmProvider == git && scmProviderContext == worktree");
+            workbench.menus.push(MenuItem { menu, entry, title: "Open Worktree".into(), group: "1_worktree".into(), order: 1., when });
+        }
+        drop(workbench.execute_command("workbench.view.scm", vec![], window, cx));
+        workbench.set_part_hidden(crate::workbench::layout::Part::SideBar, false, cx);
+        drop(workbench.execute_command("workbench.scm.repositories.focus", vec![], window, cx));
+    });
+    cx.run_until_parked();
+    for (handle, shown) in [(0, false), (1, true), (2, false)] {
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.show_scm_source_control_menu(handle, Vec::new(), Default::default(), window, cx);
+            let menu = workbench.context_menu.take();
+            let found = menu.is_some_and(|menu| menu.levels[0].actions.iter().any(|action| matches!(action, MenuAction::Command { id, .. } if id == "git.openWorktree")));
+            assert_eq!(found, shown, "the right-click menu of repository {handle}");
+        });
+    }
+    // The row draws its "..." only when an action outside `inline` matches.
+    assert!(cx.debug_bounds("scm-repository-more-ScmSourceControlInline-1").is_some(), "the worktree's row has the action");
+    assert!(cx.debug_bounds("scm-repository-more-ScmSourceControlInline-0").is_none(), "the repository's row does not");
+    assert!(cx.debug_bounds("scm-repository-more-ScmSourceControlInline-2").is_none(), "a row without a context value does not");
+}
+
 /// scmViewPane.ts `SCMActionButton` (#1210): the action button's chevron opens `secondaryCommands`, a separator
 /// between groups and labels without their icons (menu.ts `stripIcons`); its hover is button.ts `ButtonWithDropdown`'s
 /// "More Actions..."; and an entry runs its own command with its own arguments, as git's share `git.commit`.
@@ -748,6 +787,10 @@ fn a_snippet_in_the_scm_input_runs_a_session(cx: &mut TestAppContext) {
     insert(vec![json!({ "snippet": "$TM_FILENAME|$TM_FILENAME_BASE|$TM_DIRECTORY|$TM_FILEPATH" })], cx);
     let (directory, path) = if cfg!(windows) { (r"git\scm0", r"git\scm0\input") } else { ("git/scm0", "git/scm0/input") };
     assert_eq!(input(cx).0, format!("input|input|{directory}|{path}"));
+
+    clear(cx);
+    insert(vec![json!({ "snippet": "$TM_DIRECTORY_BASE|$RELATIVE_FILEPATH|$CURSOR_NUMBER|${WORKSPACE_NAME:no folder}" })], cx);
+    assert_eq!(input(cx).0, format!("scm0|{path}|1|no folder"));
 
     clear(cx);
     insert(vec![], cx);
@@ -1433,6 +1476,7 @@ fn scm_repositories_pane_virtualizes_offscreen_rows(cx: &mut TestAppContext) {
     draw(cx);
     assert!(cx.debug_bounds("scm-repositories-row-0").is_some(), "top repository row is drawn");
     assert!(cx.debug_bounds("scm-repositories-row-59").is_none(), "offscreen bottom repository row is virtualized");
+    assert!(cx.debug_bounds("scm-repositories-row-30").is_none(), "a row below the pane but within the window's height is virtualized");
 
     workbench.update(cx, |workbench, cx| workbench.set_list_scroll(ListId::Scrollable("scm-repositories"), gpui::point(0., 1e6), cx));
     draw(cx);
@@ -1473,7 +1517,8 @@ fn scm_tree_indentation_aligns_folder_and_file_icons_and_respects_tree_indent(cx
     };
     draw(cx);
 
-    let nested_folder_icon = cx.debug_bounds("scm-folder-0-1-src/nested-icon").expect("folder icon drawn");
+    let nested_folder = if cfg!(windows) { "scm-folder-0-1-src\\nested-icon" } else { "scm-folder-0-1-src/nested-icon" };
+    let nested_folder_icon = cx.debug_bounds(nested_folder).expect("folder icon drawn");
     let sibling_file_icon = cx.debug_bounds("scm-resource-icon-0-1-2").expect("sibling file icon drawn");
     let child_file_icon = cx.debug_bounds("scm-resource-icon-0-1-1").expect("child file icon drawn");
     assert_eq!(sibling_file_icon.origin.x, nested_folder_icon.origin.x, "sibling file and folder icons align when theme has folder icons");
@@ -1485,7 +1530,7 @@ fn scm_tree_indentation_aligns_folder_and_file_icons_and_respects_tree_indent(cx
         cx.notify();
     });
     draw(cx);
-    let nested_16 = cx.debug_bounds("scm-folder-0-1-src/nested-icon").unwrap();
+    let nested_16 = cx.debug_bounds(nested_folder).unwrap();
     let child_16 = cx.debug_bounds("scm-resource-icon-0-1-1").unwrap();
     assert_eq!(child_16.origin.x - nested_16.origin.x, gpui::px(16.), "tree indentation follows workbench.tree.indent");
 

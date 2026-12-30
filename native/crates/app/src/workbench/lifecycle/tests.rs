@@ -121,12 +121,14 @@ fn closing_the_last_window_saves_it_before_quitting_from_the_dock(cx: &mut TestA
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[cfg(target_os = "macos")]
+/// Windows ends the session (shutdown, restart, logoff) and macOS quits from the Dock through the app's quit
+/// callback, not the workbench's Quit command: the open windows are saved there so the next start restores them
+/// (windowsMainService.ts `getWindowsToOpen` with `window.restoreWindows` `all`).
 #[gpui::test]
-fn native_quit_saves_the_last_open_window(cx: &mut TestAppContext) {
+fn app_quit_saves_the_last_open_window(cx: &mut TestAppContext) {
     let (_, window, dir) = open(cx, r#"{ "window.restoreWindows": "one" }"#);
     use_app_state(&dir, window);
-    window.update(|_, cx| watch_macos_quit(cx));
+    window.update(|_, cx| watch_app_quit(cx));
 
     cx.quit();
 

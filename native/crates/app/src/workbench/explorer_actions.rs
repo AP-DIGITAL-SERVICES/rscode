@@ -211,10 +211,9 @@ impl Workbench {
         });
     }
 
-    /// The folder section's title actions (explorerView.ts `MenuId.ViewTitle`), shown while the pane is hovered or
-    /// holds the focus, or always with `workbench.view.alwaysShowHeaderActions` (paneview.css).
-    pub(super) fn explorer_title_actions(&self, window: &Window, cx: &mut Context<Self>) -> Div {
-        let shown = self.explorer_title_actions_shown(window);
+    /// The folder section's title actions (explorerView.ts `MenuId.ViewTitle`). A pane header hides them until it is hovered or
+    /// `explorer_title_actions_shown` (paneview.css); a container title always shows its lone view's (part.css).
+    pub(super) fn explorer_title_actions(&self, shown: bool, cx: &mut Context<Self>) -> Div {
         let refresh_enabled = !self.folder.as_ref().is_some_and(|tree| tree.is_filtering());
         let actions = [
             ("new-file", "New File...", "workbench.files.action.createFileFromExplorer", true),
@@ -224,10 +223,10 @@ impl Workbench {
         ];
         let hover = self.color("toolbar.hoverBackground");
         // 4px from the header's end, measured against the reference with ui-pair (m12/workspace-folders.json).
-        let mut bar = div().ml_auto().mr(px(4.)).flex().gap(px(4.)).when(!shown && !self.pane_hovered(super::view_panes::PaneContainer::Explorer, super::view_panes::FILE_VIEW, window), |bar| bar.invisible());
+        let mut bar = div().ml_auto().mr(px(4.)).flex().gap(px(4.)).when(!shown, |bar| bar.invisible());
         for (icon, title, command, enabled) in actions {
             let foreground = if enabled { self.foreground_or("icon.foreground") } else { self.color("disabledForeground") };
-            let action = self.icon(icon, 20., 16., foreground).id(command).rounded(px(4.)).when(enabled, |action| {
+            let action = self.icon(icon, 20., 16., foreground).id(command).debug_selector(move || format!("title-action-{icon}")).rounded(px(4.)).when(enabled, |action| {
                 action.cursor_pointer().hover(|action| action.bg(hover)).on_click(cx.listener(move |workbench, _: &gpui::ClickEvent, window, cx| {
                     cx.stop_propagation();
                     workbench.execute_command(command, Vec::new(), window, cx);
@@ -583,7 +582,7 @@ impl Workbench {
     fn new_explorer_item(&mut self, is_dir: bool, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let Some(tree) = self.folder.as_ref() else {
             if is_dir {
-                return Outcome::error("Open a folder or workspace first.");
+                return Outcome::error(crate::nls::localize_args("rscode/workbench/errors#openFolderFirst", "Open a folder or workspace first.", &[]));
             }
             return self.execute_command("workbench.action.files.newUntitledFile", Vec::new(), window, cx);
         };

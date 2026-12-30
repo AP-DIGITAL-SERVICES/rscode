@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use exthost::main_thread::serialized_error;
 use files::glob::{self, Options};
 use futures::channel::oneshot;
-use gpui::{Context, IntoElement, Window};
+use gpui::{Context, IntoElement, Styled, Window};
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -353,6 +353,7 @@ impl Workbench {
                     "id": contribution["viewType"],
                     "displayName": contribution["displayName"],
                     "providerDisplayName": provider,
+                    "builtin": is_builtin,
                     "selector": contribution.get("selector").cloned().unwrap_or_else(|| json!([])),
                     "priority": { "editor": editor, "diff": diff },
                     "when": contribution["when"],
@@ -886,7 +887,7 @@ impl Workbench {
                     // RevivalPool waits for a resolver even after the activation event has completed.
                     Ok(Ok(_)) => return,
                     Ok(Err(error)) => error,
-                    Err(_) => serialized_error("Custom editor activation was canceled"),
+                    Err(_) => serialized_error(&crate::nls::localize_args("rscode/workbench/errors#customEditorCanceled", "Custom editor activation was canceled", &[])),
                 };
                 let _ = workbench.update(cx, |workbench, _| {
                     let pending = &mut workbench.webview_panels.custom_editors.pending;
@@ -933,7 +934,7 @@ impl Workbench {
 
     /// Place an open in the still-live source group and keep any later focus changes.
     pub(super) fn with_source_editor_group<T>(&mut self, (group, tab): (u32, u32), options: &mut Value, cx: &mut Context<Self>, show: impl FnOnce(&mut Self, &Value, Option<u32>, &mut Context<Self>) -> Result<T, Value>) -> Result<T, Value> {
-        let closed = || serialized_error("The source editor was closed");
+        let closed = || serialized_error(&crate::nls::localize_args("rscode/workbench/errors#sourceEditorClosed", "The source editor was closed", &[]));
         let (tabs, active) = self.editors.group_tabs(group);
         if !tabs.iter().any(|editor| editor.model_id == tab) {
             return Err(closed());
@@ -971,7 +972,7 @@ impl Workbench {
         if let PendingPlacement::Group(group, tab) = open.placement {
             // A document editor's new placeholder would otherwise be sent to a different group.
             if self.editors.locked.contains(&group) && !self.webview_panels.custom_editors.providers[&open.view_type].text {
-                return Err(serialized_error("The source editor group is locked"));
+                return Err(serialized_error(&crate::nls::localize_args("rscode/workbench/errors#sourceGroupLocked", "The source editor group is locked", &[])));
             }
             let (view_type, resource) = (&open.view_type, &open.resource);
             return self.with_source_editor_group((group, tab), &mut open.options, cx, |workbench, options, later_group, cx| {
@@ -982,7 +983,7 @@ impl Workbench {
         let active_group = self.editors.id;
         let (tabs, active) = self.editors.group_tabs(group);
         let index = tabs.iter().position(|editor| editor.model_id == tab).filter(|_| group == active_group || self.editors.group(group).is_some())
-            .ok_or_else(|| serialized_error("The editor to replace was closed"))?;
+            .ok_or_else(|| serialized_error(&crate::nls::localize_args("rscode/workbench/errors#replacedEditorClosed", "The editor to replace was closed", &[])))?;
         let previous_tab = active.filter(|active| *active != index).map(|active| tabs[active].model_id);
         let notebook_dirty = self.host.notebooks.editor(tab).and_then(|editor| self.host.notebooks.model(&editor.notebook)).is_some_and(|model| model.dirty);
         let may_close = !tabs[index].is_dirty() && !notebook_dirty;
@@ -1167,7 +1168,12 @@ impl Workbench {
     }
 
     /// A custom editor diff's webview, or its sides' split as a side by side editor's.
-    pub(super) fn custom_editor_diff_body(&self, inline: bool, cx: &mut Context<Self>) -> gpui::Div {
+    pub(super) fn custom_editor_diff_body(&mut self, inline: bool, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
+        let tab = self.editors.active_tab().expect("the diff editor's tab");
+        let shown = (tab.document().scheme.clone(), tab.document().path.clone(), tab.model_id);
+        if !self.claim_webviews(&shown, window, cx) {
+            return gpui::div().flex_1().min_h_0();
+        }
         let tab = self.editors.active_tab().expect("the diff editor's tab");
         let background = self.color("editor.background");
         let side = |side| self.webview_body(|panel| panel.shows(tab) && panel.custom.as_ref().and_then(|custom| custom.diff.as_ref()).is_some_and(|part| part.side == side), background);
@@ -1565,7 +1571,11 @@ fn memento_contributions(memento: &Value) -> Vec<Contribution> {
         contributions.push(Contribution {
             view_type: view_type.to_owned(),
             display_name: editor["displayName"].as_str().unwrap_or_default().to_owned(),
-            provider: editor["providerDisplayName"].as_str().unwrap_or_default().to_owned(),
+            // The stored name is in the language of the session that wrote it.
+            provider: match editor["builtin"] == true {
+                true => crate::nls::localize_key(Some("vs/workbench/contrib/customEditor/common/contributedCustomEditors#builtinProviderDisplayName"), "Built-in").into_owned(),
+                false => editor["providerDisplayName"].as_str().unwrap_or_default().to_owned(),
+            },
             patterns: selectors.filter_map(|selector| selector["filenamePattern"].as_str()).map(str::to_owned).collect(),
             rank: rank_of(editor["priority"]["editor"].as_str(), true),
             diff_rank: rank_of(editor["priority"]["diff"].as_str(), true),
@@ -1723,6 +1733,14 @@ mod tests {
         let git = resource_matcher("git", Path::new(r#"/w/x/Image.PNG?{"path":"/w/x/Image.PNG","ref":""}"#)).expect("git resources match globs");
         assert!(git("*.png") && git("**/x/*.png"));
         assert!(resource_matcher(WEBVIEW_PANEL_SCHEME, Path::new("webview-panel/a.png")).is_none());
+    }
+
+    /// The memento is read in another display language than the one that wrote it.
+    #[test]
+    fn a_stored_built_in_provider_is_named_in_the_display_language() {
+        let editors = json!({ "editors": [{ "id": "image", "providerDisplayName": "Integriert", "builtin": true }, { "id": "pdf", "providerDisplayName": "PDF Tools", "builtin": false }] });
+        let providers: Vec<String> = memento_contributions(&editors).into_iter().map(|editor| editor.provider).collect();
+        assert_eq!(providers, ["Built-in", "PDF Tools"]);
     }
 
     /// textCodeEditor.ts `getName` and editorTypePicker.ts `builtinProviderLabel`: the untitled picker's text editor row.

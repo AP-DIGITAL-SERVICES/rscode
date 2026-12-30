@@ -398,11 +398,11 @@ impl TestResult {
     /// testResult.ts `name`: the first included test's label, "+ n more" for the rest.
     pub fn name(&self) -> String {
         let ids: Vec<&str> = self.request["targets"].as_array().into_iter().flatten().flat_map(|target| target["testIds"].as_array().into_iter().flatten()).filter_map(Value::as_str).collect();
-        let Some(first) = ids.first() else { return "Test Run".into() };
+        let Some(first) = ids.first() else { return crate::nls::localize_args("rscode/workbench/testing#testRun", "Test Run", &[]) };
         let label = self.items.get(*first).map(ResultItem::label).unwrap_or(first);
         match ids.len() {
             1 => label.to_owned(),
-            count => format!("{label} +{} more", count - 1),
+            count => crate::nls::localize_args("rscode/workbench/testing#moreTests", "{0} +{1} more", &[label, &(count - 1).to_string()]),
         }
     }
 

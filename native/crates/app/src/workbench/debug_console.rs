@@ -1,11 +1,11 @@
 //! The Debug Console (repl.ts, replViewer.ts): the REPL elements of the focused session's output and evaluations,
 //! and the input that evaluates an expression in the focused frame.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::rc::Rc;
 
-use gpui::{Bounds, ClickEvent, Context, Div, FocusHandle, MouseButton, MouseDownEvent, Pixels, SharedString, StyledText, Task, Window, div, prelude::*, px};
+use gpui::{Bounds, ClickEvent, Context, Div, FocusHandle, MouseButton, MouseDownEvent, Pixels, ScrollHandle, SharedString, StyledText, Task, Window, canvas, div, prelude::*, px};
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -57,9 +57,29 @@ pub struct DebugConsole {
     /// repl.ts `sessionsToIgnore`: inactive sessions whose console was cleared.
     ignored_sessions: HashSet<String>,
     pub(super) find: super::debug_hover::TreeFind,
+    /// The tree's scroll state, kept here so new output can follow the bottom (repl.ts `revealLastElement`).
+    scroll: ScrollHandle,
+    /// What the tree showed at the last draw: a change in what it shows reveals the last element only while the
+    /// tree still sits at that draw's bottom, as repl.ts's content-height listener does.
+    drawn: Rc<RefCell<Option<DrawnRepl>>>,
+    /// repl.ts `acceptReplInput` reveals the accepted evaluation at once; the next draw consumes this, so a
+    /// result or later output arriving before that draw cannot hide it.
+    reveal_last: Cell<bool>,
     /// The input's suggest widget, and the `completions` request that will fill it.
     suggest: Option<repl_suggest::ReplSuggest>,
     suggest_request: Option<Task<()>>,
+}
+
+/// What the tree showed at the last draw, to tell new output from a redraw of the same rows.
+#[derive(PartialEq)]
+struct DrawnRepl {
+    session: Option<String>,
+    filter: String,
+    /// The shown elements and the last one's shape: a repeat's count and text length, an evaluation's result.
+    elements: usize,
+    tail: (u8, usize, usize),
+    /// The scroll height the last layout measured, for a height change no element change explains (a resize, find).
+    max_offset: f32,
 }
 
 impl DebugConsole {
@@ -82,6 +102,9 @@ impl DebugConsole {
             selected_session: None,
             ignored_sessions: HashSet::new(),
             find: super::debug_hover::TreeFind::new(cx),
+            scroll: ScrollHandle::new(),
+            drawn: Rc::new(RefCell::new(None)),
+            reveal_last: Cell::new(false),
             suggest: None,
             suggest_request: None,
         }
@@ -445,6 +468,7 @@ impl Workbench {
         let session_id = self.debug.focus.session.clone().unwrap_or_default();
         let index = self.debug.repl.len();
         self.debug.repl.push(ReplElement::Evaluation { session_id: session_id.clone(), input: expression.clone(), result: None });
+        self.debug_console.reveal_last.set(true);
         cx.notify();
         if self.debug.session(&session_id).is_none() {
             return;
@@ -480,6 +504,51 @@ impl Workbench {
         cx.notify();
     }
 
+    /// repl.ts `revealLastElement` and its content-height listener: new output keeps the last element in view
+    /// while the tree sits at its bottom (within 2px, for rounding), and pauses while the user reads earlier
+    /// output. A session or filter change and an accepted evaluation reveal it either way, as upstream does.
+    fn follow_repl_bottom(&self, shown: &Option<String>, elements: &[&ReplElement], cx: &mut Context<Self>) {
+        let console = &self.debug_console;
+        let tail = elements.last().map_or((0, 0, 0), |element| match element {
+            ReplElement::Output { value, count, .. } => (1, *count as usize, value.len()),
+            ReplElement::Variable { variable, .. } => (2, variable.value.len(), 0),
+            ReplElement::Evaluation { result, .. } => (3, result.as_ref().map_or(0, |result| result.value.len() + 1), 0),
+        });
+        let max_offset = f32::from(console.scroll.max_offset().y);
+        let offset = f32::from(console.scroll.offset().y);
+        let at_bottom = max_offset + offset <= 2.;
+        let reveal = console.reveal_last.take();
+        // Compare before storing, so an unchanged frame clones neither string (docs/performance.md rule 5).
+        let mut drawn = console.drawn.borrow_mut();
+        let Some(previous) = drawn.as_mut() else {
+            *drawn = Some(DrawnRepl { session: shown.clone(), filter: console.filter_query.clone(), elements: elements.len(), tail, max_offset });
+            console.scroll.scroll_to_bottom();
+            return;
+        };
+        let switched = previous.session != *shown || previous.filter != console.filter_query;
+        let changed = switched || previous.elements != elements.len() || previous.tail != tail;
+        // At the bottom the last draw measured: scrolling up moves the offset off it at once, while a height
+        // change leaves the offset on it until this draw reveals the new bottom.
+        let at_previous_bottom = previous.max_offset + offset <= 2.;
+        let height_changed = previous.max_offset != max_offset;
+        if switched {
+            previous.session = shown.clone();
+            previous.filter = console.filter_query.clone();
+        }
+        previous.elements = elements.len();
+        previous.tail = tail;
+        previous.max_offset = max_offset;
+        drop(drawn);
+        if reveal || (changed && (switched || at_bottom || at_previous_bottom)) {
+            console.scroll.scroll_to_bottom();
+        } else if height_changed && at_previous_bottom && !at_bottom {
+            // The height moved without an element change (a resize, the find padding): layoutBodyContent
+            // reveals the last element when it was visible. The next draw applies it.
+            console.scroll.scroll_to_bottom();
+            cx.notify();
+        }
+    }
+
     /// The console's body under the tab strip: the elements, then the input (repl.css).
     pub(super) fn debug_console_body(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let font_size = 12.;
@@ -500,8 +569,9 @@ impl Workbench {
                 rows = rows.child(self.repl_element(index, element, line_height, cx).flex_none().debug_selector(move || format!("repl-element-{index}")));
             }
         }
+        self.follow_repl_bottom(&shown, &shown_elements, cx);
         let list = self
-            .text_selection_root(REPL_TEXTS, self.scrollable("repl-tree", None, rows, cx).size_full(), cx)
+            .text_selection_root(REPL_TEXTS, self.scrollable("repl-tree", Some(&self.debug_console.scroll), rows, cx).size_full(), cx)
             .on_mouse_down(MouseButton::Left, cx.listener(|workbench, _, window, cx| window.focus(&workbench.debug_console.focus, cx)))
             // repl.ts `tree.onMouseClick`: the input takes the focus unless the click selected text or find is open.
             .on_mouse_up(MouseButton::Left, cx.listener(|workbench, _, window, cx| {
@@ -509,7 +579,31 @@ impl Workbench {
                     window.focus(&workbench.debug_console.input_focus, cx);
                 }
             }));
-        let tree = div().relative().flex_1().min_h_0().child(list).children(self.repl_find_widget(&shown_elements, window, cx));
+        // A height change is only measured in layout, after follow_repl_bottom ran: this canvas prepaints
+        // after the list, so it can reveal the new bottom in the same frame's redraw.
+        let (scroll, drawn) = (self.debug_console.scroll.clone(), self.debug_console.drawn.clone());
+        let height_hook = canvas(
+            move |_, window, cx| {
+                let max_offset = f32::from(scroll.max_offset().y);
+                let offset = f32::from(scroll.offset().y);
+                let mut drawn = drawn.borrow_mut();
+                let reveal = drawn.as_ref().is_some_and(|previous| previous.max_offset != max_offset && previous.max_offset + offset <= 2. && max_offset + offset > 2.);
+                // Record the measured maximum once the reveal condition has used the old one, so a later
+                // small scroll up is not read as still sitting on the previous bottom.
+                if let Some(previous) = drawn.as_mut() {
+                    previous.max_offset = max_offset;
+                }
+                drop(drawn);
+                if reveal {
+                    scroll.scroll_to_bottom();
+                    super::part_view::redraw_after_frame(window, cx);
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full();
+        let tree = div().relative().flex_1().min_h_0().child(list).child(height_hook).children(self.repl_find_widget(&shown_elements, window, cx));
         let focused = self.debug_console.input_focus.is_focused(window);
         let prompt_color = self.color("debugConsoleInputIcon.foreground");
         let input_height = line_height + 8.;
@@ -1125,5 +1219,143 @@ mod tests {
         let next = cx.debug_bounds("repl-element-1").expect("drawn");
         assert!(long.size.height >= px(17.) * 2., "the long output wraps: {long:?}");
         assert!(next.top() >= long.bottom(), "{next:?} under {long:?}");
+    }
+
+    /// repl.ts `revealLastElement`: output appended at the bottom stays in view, output appended while the user
+    /// reads earlier lines does not move the tree, and scrolling back to the bottom resumes following.
+    #[gpui::test]
+    fn new_output_follows_the_bottom_until_the_user_scrolls_up(cx: &mut TestAppContext) {
+        let (workbench, cx) = workbench(cx);
+        cx.simulate_resize(gpui::size(px(1024.), px(768.)));
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.debug.repl = (0..60).map(|index| output("s", &format!("line {index}"))).collect();
+            workbench.debug_console.selected_session = Some("s".into());
+            workbench.open_debug_console(true, window, cx);
+        });
+        cx.run_until_parked();
+        let scroll = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| (f32::from(workbench.debug_console.scroll.offset().y), f32::from(workbench.debug_console.scroll.max_offset().y)));
+        let (offset, max) = scroll(cx);
+        assert!(max > 0. && offset == -max, "the console opens on its last output: offset {offset}, max {max}");
+        // Reading earlier output: new lines leave the tree where it is, even when they arrive before the
+        // draw that would see the scroll up.
+        workbench.update(cx, |workbench, cx| {
+            workbench.debug_console.scroll.set_offset(gpui::point(px(0.), px(0.)));
+            workbench.debug.repl.push(output("s", "while reading"));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let (offset, _) = scroll(cx);
+        assert_eq!(offset, 0., "output appended while scrolled up does not move the tree");
+        // Back at the bottom, the next output is followed again.
+        workbench.update(cx, |workbench, cx| {
+            let max = workbench.debug_console.scroll.max_offset().y;
+            workbench.debug_console.scroll.set_offset(gpui::point(px(0.), -max));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        workbench.update(cx, |workbench, cx| {
+            workbench.debug.repl.push(output("s", "followed"));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let (offset, max) = scroll(cx);
+        assert_eq!(offset, -max, "output appended at the bottom stays in view");
+        let last = cx.debug_bounds("repl-element-61").expect("drawn");
+        assert!(last.bottom() <= px(768.), "the last output is in the window: {last:?}");
+        // A continuation chunk grows the last element without adding one; its new rows are followed.
+        workbench.update(cx, |workbench, cx| {
+            if let Some(ReplElement::Output { value, .. }) = workbench.debug.repl.last_mut() {
+                value.push_str(&"\ncontinued".repeat(10));
+            }
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let (offset, max) = scroll(cx);
+        assert_eq!(offset, -max, "a continuation chunk at the bottom stays in view");
+        // Scrolling up by less than the height the followed output added pauses following instead of
+        // snapping back to the bottom on the next draw.
+        workbench.update(cx, |workbench, cx| {
+            let max = workbench.debug_console.scroll.max_offset().y;
+            workbench.debug_console.scroll.set_offset(gpui::point(px(0.), -max + px(10.)));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let (offset, max) = scroll(cx);
+        assert_eq!(offset, -max + 10., "a small scroll up after followed output does not snap back");
+        workbench.update(cx, |workbench, cx| {
+            let max = workbench.debug_console.scroll.max_offset().y;
+            workbench.debug_console.scroll.set_offset(gpui::point(px(0.), -max));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        // A height change without an element change reveals the bottom only from the bottom.
+        workbench.update(cx, |workbench, cx| {
+            workbench.debug_console.find.open = true;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let (offset, max) = scroll(cx);
+        assert_eq!(offset, -max, "the find padding does not push the last output out of view");
+        workbench.update(cx, |workbench, cx| {
+            workbench.debug_console.scroll.set_offset(gpui::point(px(0.), px(0.)));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        workbench.update(cx, |workbench, cx| {
+            workbench.debug_console.find.open = false;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let (offset, _) = scroll(cx);
+        assert_eq!(offset, 0., "a height change while scrolled up does not move the tree");
+        // A session or filter change reveals the last element even while scrolled up.
+        workbench.update(cx, |workbench, cx| {
+            workbench.debug.repl.extend((0..60).map(|index| output("t", &format!("other {index}"))));
+            workbench.debug_console.selected_session = Some("t".into());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let (offset, max) = scroll(cx);
+        assert_eq!(offset, -max, "switching the session reveals its last output");
+        workbench.update(cx, |workbench, cx| {
+            workbench.debug_console.scroll.set_offset(gpui::point(px(0.), px(0.)));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        workbench.update(cx, |workbench, cx| {
+            workbench.debug_console.filter_query = "other".into();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let (offset, max) = scroll(cx);
+        assert_eq!(offset, -max, "changing the filter reveals the last output");
+        // An accepted evaluation is revealed even when its result and later output land before the draw.
+        workbench.update(cx, |workbench, cx| {
+            workbench.debug_console.scroll.set_offset(gpui::point(px(0.), px(0.)));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        workbench.update(cx, |workbench, cx| {
+            workbench.debug_console.selected_session = Some("s".into());
+            workbench.debug.focus.session = Some("s".into());
+            workbench.debug_console.filter_query.clear();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        workbench.update(cx, |workbench, cx| {
+            workbench.debug_console.scroll.set_offset(gpui::point(px(0.), px(0.)));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.evaluate_in_repl("1+1".into(), window, cx);
+            if let Some(ReplElement::Evaluation { result, .. }) = workbench.debug.repl.last_mut() {
+                *result = Some(Variable { value: "2".into(), ..Variable::default() });
+            }
+            workbench.debug.repl.push(output("s", "after the evaluation"));
+        });
+        cx.run_until_parked();
+        let (offset, max) = scroll(cx);
+        assert_eq!(offset, -max, "an accepted evaluation is revealed with its fast result");
     }
 }

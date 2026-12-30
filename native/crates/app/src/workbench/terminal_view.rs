@@ -7,8 +7,9 @@ mod ime;
 mod pty_turn;
 mod tabs_sash;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -38,6 +39,7 @@ use crate::terminal::environment_collection::EnvironmentCollections;
 use crate::terminal::PtyReceiver;
 use crate::terminal::flow_control::FlowControl;
 use crate::terminal::keys::{self, KeyResult};
+use crate::terminal::kitty_keyboard;
 use crate::terminal::mouse::{self, MouseAction};
 use crate::terminal::profiles::{self, Profile};
 use crate::terminal::pty::PtyEvent;
@@ -82,6 +84,24 @@ enum SelectionDrag {
     Canceled,
 }
 
+/// A resolved `tabs.title` and every input it was resolved from, so a keystroke or a render reuses it instead
+/// of resolving again: resolving a `${cwdFolder}` title canonicalizes paths, which is filesystem work.
+struct CachedTitle {
+    template: String,
+    separator: String,
+    process: String,
+    sequence: Option<String>,
+    cwd: Option<String>,
+    user_home: String,
+    workspace_folder: Option<PathBuf>,
+    workspace_folder_name: Option<String>,
+    multi_root: bool,
+    task: bool,
+    shell_type: Option<&'static str>,
+    static_title: Option<String>,
+    title: String,
+}
+
 pub struct TerminalView {
     pub(super) focus: FocusHandle,
     #[cfg(target_os = "macos")]
@@ -120,6 +140,11 @@ pub struct TerminalView {
     /// The running `terminal.integrated.smoothScrolling` animations, one per instance.
     smooth_scrolling: HashMap<u32, TerminalSmoothScroll>,
     title_polling: bool,
+    /// The resolved title of each instance, keyed by instance id and invalidated by any input change.
+    title_cache: RefCell<HashMap<u32, CachedTitle>>,
+    /// The fallback workspace root each instance launched under, kept for its lifetime: a terminal outside
+    /// every folder keeps that association instead of following the active file between roots.
+    title_fallback_roots: RefCell<HashMap<u32, Option<String>>>,
     /// The focused cursor blinks (`cursorBlinking` or a program's DECSCUSR) and is in its hidden phase.
     cursor_blinking: bool,
     cursor_blink_off: bool,
@@ -285,6 +310,8 @@ impl TerminalView {
             scroll_remainder: 0.,
             smooth_scrolling: HashMap::new(),
             title_polling: false,
+            title_cache: RefCell::new(HashMap::new()),
+            title_fallback_roots: RefCell::new(HashMap::new()),
             cursor_blinking: false,
             cursor_blink_off: false,
             cursor_blink_running: false,
@@ -421,7 +448,12 @@ impl TerminalView {
         for group in &mut self.groups {
             if let Some(index) = group.instances.iter().position(|&instance| instance == id) {
                 group.instances.remove(index);
-                group.active = group.active.min(group.instances.len().saturating_sub(1));
+                // terminalGroup.ts _removeInstance: closing a pane before the active one shifts its index.
+                if index < group.active {
+                    group.active -= 1;
+                } else {
+                    group.active = group.active.min(group.instances.len().saturating_sub(1));
+                }
             }
         }
         if let Some(empty) = self.groups.iter().position(|group| group.instances.is_empty()) {
@@ -458,6 +490,14 @@ impl TerminalView {
                 "singleGroup" => self.groups.len() > 1,
                 _ => false,
             }
+    }
+}
+
+/// terminalConfigurationService.ts `getFont`: zero selects the platform default, not the minimum.
+fn terminal_line_height(value: Option<f64>) -> f32 {
+    match value {
+        Some(height) if height != 0. && (height as f32).is_finite() => (height as f32).max(1.),
+        _ => config::registry::DEFAULT_TERMINAL_LINE_HEIGHT as f32,
     }
 }
 
@@ -1229,7 +1269,9 @@ impl Workbench {
 
     fn apply_terminal_data(&mut self, id: u32, bytes: &[u8], colors: &TerminalColors, auto_replies: &Value, window: &mut Window, cx: &mut Context<Self>) -> AppliedTerminalData {
         let Some(instance) = self.terminal_view.instance_mut(id) else { return AppliedTerminalData::default() };
+        let sequence_before = instance.sequence_title.clone();
         let processed = instance.process(bytes, colors);
+        let sequence_changed = instance.sequence_title != sequence_before;
         let input_changed = processed.input_changed;
         let render_hold_released = processed.render_hold_released;
         instance.answer_auto_replies(auto_replies, &processed.text);
@@ -1248,6 +1290,11 @@ impl Workbench {
         // A running command's output (`ExecutionData`) goes to the host alone; a command's start or end decorates.
         let command_changed = processed.shell_events.iter().any(|event| !matches!(event, crate::terminal::shell_integration::ShellEvent::ExecutionData(_)));
         self.terminal_output_to_host(id, processed);
+        // An OSC 0/2 title is a `${sequence}` input: the host hears the resolved title now, not at the
+        // next key or process poll.
+        if sequence_changed {
+            self.sync_terminals_to_host();
+        }
         if finished {
             self.terminal_command_finished_quick_fixes(id, cx);
         }
@@ -1495,7 +1542,7 @@ impl Workbench {
         let Some(instance) = self.terminal_view.instance(id) else { return };
         let mut input = QuickInput::new(0, Kind::InputBox);
         input.prompt = Some(crate::nls::localize_key(Some("vs/workbench/contrib/terminal/browser/terminalActions#workbench.action.terminal.rename.prompt"), "Enter terminal name").into_owned());
-        input.set_value(instance.title());
+        input.set_value(self.terminal_title(instance));
         let id = self.quick_inputs.add(input, Owner::Terminal(TerminalInput::Rename(id)));
         self.show_quick_input(id, window, cx);
         self.flush_quick_input_events(window, cx);
@@ -1700,10 +1747,8 @@ impl Workbench {
         }
         // `restartBlinkAnimation` on a key: the cursor shows.
         self.terminal_view.cursor_blink_off = false;
-        match resolution {
-            Resolution::MoreChordsNeeded if self.setting("terminal.integrated.allowChords") == true && keystroke.key != "escape" => return false,
-            Resolution::KbFound { command, .. } if self.setting("terminal.integrated.sendKeybindingsToShell") != true && (keystroke.modifiers.platform || self.skips_shell(command)) => return false,
-            _ => {}
+        if self.key_skips_terminal(keystroke, resolution) {
+            return false;
         }
         // terminalInstance.ts: with Tab Focus Mode on, Tab and Shift+Tab move the focus as the browser's Tab order does.
         if keystroke.key == "tab" && self.tab_focus_mode() {
@@ -1711,16 +1756,26 @@ impl Workbench {
         }
         let mac_option_is_meta = self.setting("terminal.integrated.macOptionIsMeta") == true;
         let Some(instance) = self.terminal_view.active_instance_mut() else { return false };
+        // keyboardService.ts `useKitty`: the program asked for the kitty keyboard protocol.
+        let kitty_flags = instance.term.kitty_keyboard_flags();
+        let kitty_event = (kitty_flags != 0).then(|| kitty_keyboard::KeyEvent::new(keystroke, window.modifiers().shift, false)).filter(|event| !event.is_third_level_shift(mac_option_is_meta) && !event.is_menu_key());
+        let result = match &kitty_event {
+            Some(event) => event.evaluate(kitty_flags, mac_option_is_meta).map_or(KeyResult::None, KeyResult::Send),
+            None => keys::evaluate(keystroke, instance.term.mode().contains(TermMode::APP_CURSOR), mac_option_is_meta),
+        };
         // xterm.js types text from its textarea's input event, after the input method: on macOS an unbound key that
         // only types text goes on to it and comes back through `ime::TerminalIme`. A bound one is typed here, as
-        // xterm's `_keyDown` cancels the event of a key the workbench leaves to the shell.
+        // xterm's `_keyDown` cancels the event of a key the workbench leaves to the shell. A text key the kitty
+        // protocol encodes is sent here too, unless an input method composes with it (keyCode 229 upstream).
         #[cfg(target_os = "macos")]
         if !instance.waiting_on_exit && matches!(resolution, Resolution::NoMatchingKb) && ime::leaves_to_ime(keystroke, mac_option_is_meta) {
-            return false;
+            let encoded = matches!(&result, KeyResult::Send(data) if data.starts_with('\x1b'));
+            if !encoded || !kitty_event.is_some_and(|event| event.is_numpad() || !crate::keyboard_layout::input_method_active()) {
+                return false;
+            }
         }
-        let application_cursor = instance.term.mode().contains(TermMode::APP_CURSOR);
         let shown = instance.id;
-        match keys::evaluate(keystroke, application_cursor, mac_option_is_meta) {
+        match result {
             // A task terminal whose process ended closes on any key (`waitOnExit`).
             KeyResult::Send(_) if instance.waiting_on_exit => {
                 let id = instance.id;
@@ -1739,6 +1794,42 @@ impl Workbench {
         self.sync_terminals_to_host();
         self.notify_terminal_parts(shown, cx);
         true
+    }
+
+    /// xterm.js `_keyUp`: a program that asked for the kitty protocol's event types gets the key's release.
+    pub(super) fn terminal_key_up(&mut self, keystroke: &Keystroke, window: &Window, cx: &mut Context<Self>) {
+        if !self.terminal_view.focus.is_focused(window) || self.action_widget_visible() || self.chord_status().is_some() {
+            return;
+        }
+        let Some(instance) = self.terminal_view.active_instance_mut().filter(|instance| !instance.waiting_on_exit) else { return };
+        let flags = instance.term.kitty_keyboard_flags();
+        if !kitty_keyboard::reports_releases(flags) {
+            return;
+        }
+        let (resolution, _) = self.resolve_key(crate::keyboard_mapper::event_chord(keystroke), window, cx, &mut Vec::new());
+        if self.key_skips_terminal(keystroke, &resolution) || keystroke.key == "tab" && self.tab_focus_mode() {
+            return;
+        }
+        let mac_option_is_meta = self.setting("terminal.integrated.macOptionIsMeta") == true;
+        let event = kitty_keyboard::KeyEvent::new(keystroke, window.modifiers().shift, true);
+        if event.is_menu_key() {
+            return;
+        }
+        let Some(data) = event.evaluate(flags, mac_option_is_meta) else { return };
+        let Some(instance) = self.terminal_view.active_instance_mut() else { return };
+        instance.input(&data);
+        let id = instance.id;
+        self.sync_terminals_to_host();
+        self.notify_terminal_parts(id, cx);
+    }
+
+    /// terminalInstance.ts `attachCustomKeyEventHandler`: a chord's first key and the commands that skip the shell.
+    fn key_skips_terminal(&self, keystroke: &Keystroke, resolution: &Resolution) -> bool {
+        match resolution {
+            Resolution::MoreChordsNeeded => self.setting("terminal.integrated.allowChords") == true && keystroke.key != "escape",
+            Resolution::KbFound { command, .. } => self.setting("terminal.integrated.sendKeybindingsToShell") != true && (keystroke.modifiers.platform || self.skips_shell(command)),
+            _ => false,
+        }
     }
 
     fn terminal_did_type(&mut self, id: u32, data: &str) {
@@ -1880,32 +1971,124 @@ impl Workbench {
     fn single_tab_title(&self, instance: &TerminalInstance) -> String {
         let description = self.terminal_description(instance);
         if description.is_empty() {
-            return instance.title();
+            return self.terminal_title(instance);
         }
         let separator = self.setting("terminal.integrated.tabs.separator");
-        let title = format!("{} {} {description}", instance.title(), separator.as_str().unwrap_or(" - "));
+        let title = format!("{} {} {description}", self.terminal_title(instance), separator.as_str().unwrap_or(" - "));
         title.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    /// `TerminalInstance.title`, `terminal.integrated.tabs.title` resolved. The cwd falls back to the launch cwd
+    /// (`initialCwd`) until detection reports one, so `${cwdFolder}` names the folder from the start.
+    pub(super) fn terminal_title(&self, instance: &TerminalInstance) -> String {
+        let template = self.setting("terminal.integrated.tabs.title");
+        let separator = self.setting("terminal.integrated.tabs.separator");
+        let template = template.as_str().unwrap_or("${process}");
+        let separator = separator.as_str().unwrap_or(" - ");
+        let (workspace_folder, workspace_folder_name, multi_root, user_home) = self.terminal_label_context(instance);
+        let launch_cwd = instance.launch.cwd.to_string_lossy().into_owned();
+        let cwd = instance.cwd.as_deref().or(Some(launch_cwd.as_str()));
+        let static_title = instance.user_title.as_deref().or(instance.launch.name.as_deref());
+        // The host sync runs on every key: an unchanged title comes from the cache, so no terminal pays the
+        // `${cwdFolder}` canonicalize again until one of its inputs actually changes.
+        if let Some(cached) = self.terminal_view.title_cache.borrow().get(&instance.id)
+            && cached.template == template
+            && cached.separator == separator
+            && cached.process == instance.process_title
+            && cached.sequence.as_deref() == instance.sequence_title.as_deref()
+            && cached.cwd.as_deref() == cwd
+            && cached.user_home == user_home
+            && cached.workspace_folder == workspace_folder
+            && cached.workspace_folder_name == workspace_folder_name
+            && cached.multi_root == multi_root
+            && cached.task == instance.launch.is_feature_terminal
+            && cached.shell_type == instance.shell_type
+            && cached.static_title.as_deref() == static_title
+        {
+            return cached.title.clone();
+        }
+        let input = crate::terminal::label::LabelInput {
+            process: &instance.process_title,
+            sequence: instance.sequence_title.as_deref(),
+            cwd,
+            user_home: &user_home,
+            workspace_folder: workspace_folder.as_deref(),
+            workspace_folder_name: workspace_folder_name.as_deref(),
+            multi_root,
+            task: instance.launch.is_feature_terminal,
+            shell_type: instance.shell_type,
+        };
+        let title = crate::terminal::label::title(template, separator, &input, static_title);
+        let mut cache = self.terminal_view.title_cache.borrow_mut();
+        if cache.len() > self.terminal_view.instances.len() + self.terminal_view.detached.len() {
+            cache.retain(|id, _| self.terminal_view.instance(*id).is_some());
+            self.terminal_view.title_fallback_roots.borrow_mut().retain(|id, _| self.terminal_view.instance(*id).is_some());
+        }
+        cache.insert(
+            instance.id,
+            CachedTitle {
+                template: template.to_owned(),
+                separator: separator.to_owned(),
+                process: instance.process_title.clone(),
+                sequence: instance.sequence_title.clone(),
+                cwd: cwd.map(str::to_owned),
+                user_home,
+                workspace_folder,
+                workspace_folder_name,
+                multi_root,
+                task: instance.launch.is_feature_terminal,
+                shell_type: instance.shell_type,
+                static_title: static_title.map(str::to_owned),
+                title: title.clone(),
+            },
+        );
+        title
     }
 
     /// `TerminalInstance.description`, `terminal.integrated.tabs.description` resolved.
     pub(super) fn terminal_description(&self, instance: &TerminalInstance) -> String {
         let template = self.setting("terminal.integrated.tabs.description");
         let separator = self.setting("terminal.integrated.tabs.separator");
-        let workspace = self.workspace();
-        let launch_folder = workspace.and_then(|workspace| workspace.folders.iter().filter(|folder| folder.holds_file(&instance.launch.cwd)).max_by_key(|folder| folder.fs_path().as_os_str().len()));
-        let workspace_folder = launch_folder.map(|folder| folder.fs_path().to_path_buf()).or_else(|| self.last_active_workspace_root().map(std::path::PathBuf::from));
-        let user_home = std::env::var("HOME").unwrap_or_default();
+        let (workspace_folder, workspace_folder_name, multi_root, user_home) = self.terminal_label_context(instance);
         let input = crate::terminal::label::LabelInput {
             process: &instance.process_title,
             sequence: instance.sequence_title.as_deref(),
             cwd: instance.cwd.as_deref(),
             user_home: &user_home,
             workspace_folder: workspace_folder.as_deref(),
-            multi_root: workspace.is_some_and(|workspace| workspace.folders.len() > 1),
+            workspace_folder_name: workspace_folder_name.as_deref(),
+            multi_root,
             task: instance.launch.is_feature_terminal,
             shell_type: instance.shell_type,
         };
         crate::terminal::label::description(template.as_str().unwrap_or_default(), separator.as_str().unwrap_or(" - "), &input)
+    }
+
+    /// What `TerminalLabelComputer` reads besides the instance: its workspace folder, multi-root, and the home.
+    fn terminal_label_context(&self, instance: &TerminalInstance) -> (Option<std::path::PathBuf>, Option<String>, bool, String) {
+        let workspace = self.workspace();
+        let launch_folder = workspace.and_then(|workspace| workspace.folders.iter().filter(|folder| folder.holds_file(&instance.launch.cwd)).max_by_key(|folder| folder.fs_path().as_os_str().len()));
+        // The fallback is the root active when the terminal first resolves a title (its launch), recorded
+        // once: switching files between roots must not rename a terminal launched outside every folder.
+        // No root yet records nothing, so a folder added later still becomes the fallback. The folder
+        // metadata itself is read fresh below, so a renamed folder still shows its new name.
+        let fallback = if launch_folder.is_none() {
+            if !self.terminal_view.title_fallback_roots.borrow().contains_key(&instance.id)
+                && let Some(root) = self.last_active_workspace_root()
+            {
+                self.terminal_view.title_fallback_roots.borrow_mut().insert(instance.id, Some(root));
+            }
+            self.terminal_view.title_fallback_roots.borrow().get(&instance.id).cloned().flatten()
+        } else {
+            None
+        };
+        let workspace_folder = launch_folder.map(|folder| folder.fs_path().to_path_buf()).or_else(|| fallback.as_ref().map(std::path::PathBuf::from));
+        // The configured name travels with the folder: `${workspaceFolderName}` shows it, not the basename.
+        let workspace_folder_name = launch_folder.map(|folder| folder.name.clone()).or_else(|| {
+            let root = fallback?;
+            workspace?.folders.iter().find(|folder| folder.fs_path().to_string_lossy() == root).map(|folder| folder.name.clone())
+        });
+        (workspace_folder, workspace_folder_name, workspace.is_some_and(|workspace| workspace.folders.len() > 1), std::env::var("HOME").unwrap_or_default())
     }
 
     /// terminalView.ts's `DropdownWithPrimaryActionViewItem` dropdown: the chevron opens `getTerminalActionBarArgs`'s menu.
@@ -2374,8 +2557,8 @@ impl Workbench {
         if self.setting("workbench.experimental.modernUI") == true { SCROLLBAR_WIDTH_MODERN } else { SCROLLBAR_WIDTH }
     }
 
-    /// The xterm.js options the settings set: `scrollback`, `wordSeparator` and `cursorStyle`, which a program's
-    /// DECSCUSR overrides.
+    /// The xterm.js options the settings set: `scrollback`, `wordSeparator`, `vtExtensions.kittyKeyboard` and
+    /// `cursorStyle`, which a program's DECSCUSR overrides.
     pub(super) fn terminal_config(&self) -> Config {
         let shape = match self.setting("terminal.integrated.cursorStyle").as_str() {
             Some("line") => CursorShape::Beam,
@@ -2386,7 +2569,22 @@ impl Workbench {
             scrolling_history: self.setting("terminal.integrated.scrollback").as_u64().unwrap_or(1000) as usize,
             semantic_escape_chars: self.setting("terminal.integrated.wordSeparators").as_str().unwrap_or_default().to_owned(),
             default_cursor_style: CursorStyle { shape, blinking: self.setting("terminal.integrated.cursorBlinking") == true },
+            kitty_keyboard: self.setting("terminal.integrated.enableKittyKeyboardProtocol") == true,
         }
+    }
+
+    /// xtermTerminal.ts `updateConfig` on a changed `terminal.integrated` setting, for the hidden terminals too.
+    pub(super) fn configure_terminals(&mut self) {
+        let config = self.terminal_config();
+        for instance in &mut self.terminal_view.instances {
+            instance.configure(config.clone());
+        }
+        // A tabs.title change renames every terminal at once: publish it now, not on the next key or click.
+        self.sync_terminals_to_host();
+    }
+
+    pub(super) fn configured_terminal_line_height(&self) -> f32 {
+        terminal_line_height(self.setting("terminal.integrated.lineHeight").as_f64())
     }
 
     /// `TerminalConfigurationService.getFont`: `terminal.integrated.fontFamily`, else the editor's font.
@@ -2397,7 +2595,7 @@ impl Workbench {
         };
         let (family, fallbacks) = super::editor_view::font_info::resolve_family_with_fallbacks(&family, window);
         let font_size = self.setting("terminal.integrated.fontSize").as_f64().unwrap_or(12.) as f32;
-        let line_height = self.setting("terminal.integrated.lineHeight").as_f64().unwrap_or(1.) as f32;
+        let line_height = self.configured_terminal_line_height();
         let letter_spacing = self.setting("terminal.integrated.letterSpacing").as_f64().unwrap_or(0.) as f32;
         let weight = |key: &str, fallback: FontWeight| match self.setting(key) {
             Value::String(name) if name == "normal" => FontWeight::NORMAL,
@@ -2589,7 +2787,11 @@ impl Workbench {
         };
         if mouse::wants(mode, button, MouseAction::Move) && (0..instance.term.screen_lines() as i32).contains(&row) {
             if let Some(report) = mouse::report(mode, button, MouseAction::Move, column, row as usize, event.modifiers.shift, event.modifiers.alt, event.modifiers.control) {
-                instance.input(&report);
+                if button == mouse::MouseButton::None {
+                    instance.write_input(&report);
+                } else {
+                    instance.input(&report);
+                }
             }
         }
     }
@@ -2810,7 +3012,7 @@ impl Workbench {
                             .child(self.terminal_instance_icon(instance, foreground).debug_selector(|| "terminal-tab-icon".into()))
                             .child(
                                 // iconlabel.css `.label-description`: margin-left .5em, opacity .7, font-size .9em.
-                                div().flex_1().min_w_0().flex().items_center().overflow_hidden().whitespace_nowrap().child(div().debug_selector(move || format!("terminal-tab-title-{id}")).min_w_0().overflow_hidden().text_ellipsis().child(format!(" {}", instance.title()))).when(!description.is_empty(), |label| {
+                                div().flex_1().min_w_0().flex().items_center().overflow_hidden().whitespace_nowrap().child(div().debug_selector(move || format!("terminal-tab-title-{id}")).min_w_0().overflow_hidden().text_ellipsis().child(format!(" {}", self.terminal_title(instance)))).when(!description.is_empty(), |label| {
                                     label.child(super::icon_label::label_description().flex_none().opacity(0.7).child(description))
                                 }),
                             )
@@ -2846,6 +3048,14 @@ impl Workbench {
                         }
                         window.focus(&workbench.terminal_view.focus, cx);
                         cx.notify();
+                    }))
+                    // terminalTabsList.ts: AUXCLICK closes this row without focusing the terminal panel.
+                    .on_mouse_down(MouseButton::Middle, |_, window, _| window.prevent_default())
+                    .on_aux_click(cx.listener(move |workbench, event: &gpui::ClickEvent, window, cx| {
+                        if event.is_middle_click() {
+                            cx.stop_propagation();
+                            workbench.kill_terminal(id, window, cx);
+                        }
                     }))
                     .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| workbench.terminal_tab_right_click(id, event.position, window, cx)));
                 // terminalTabsList.ts `TerminalTabsDragAndDrop.onDragStart`: the row drags out as its terminal.

@@ -696,6 +696,18 @@ fn a_hyphen_next_to_a_class_escape_is_literal() {
     assert_eq!(marker_regex(r"[a\d-z]", "").unwrap().find("-"), Some((0, 1)));
 }
 
+/// Razor `wordPattern` (the C# extension's language configuration): a `[` inside a class is a literal bracket, as in
+/// JavaScript without the `v` flag, so the class closes at its own `]` and `#` stays a word character.
+#[test]
+fn a_bracket_inside_a_class_is_literal() {
+    let razor = r#"(-?\d*\.\d\w*)|([^`~!@$^&*()\-=+[{\]}\\|;:'",.<>/\s]+)"#;
+    let pattern = marker_regex(razor, "").unwrap();
+    assert_eq!(pattern.find("total#net = 1"), Some((0, 9)));
+    assert_eq!(pattern.find("[x"), Some((1, 2)), "the class excludes the bracket itself");
+    assert_eq!(marker_regex("[[:alpha:]]", "").unwrap().find("a]"), Some((0, 2)), "JavaScript has no POSIX bracket: the class ends at the first `]`");
+    assert_eq!(marker_regex("[a[b]]", "v").unwrap().find("b"), Some((0, 1)), "the `v` flag nests classes");
+}
+
 /// `new RegExp(pattern, flags)`: `^` and `$` anchor the whole text, or each line with the `m` flag. json's
 /// `decreaseIndentPattern`, searched on each typed char, so tries a long line at its start alone.
 #[test]

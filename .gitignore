@@ -6,7 +6,7 @@
 # Second, clean target dir used by full-workspace verification runs that must not fight the day-to-day one.
 /native/target-fresh
 /out-exthost/
-/port/extensions/*/node_modules
+/extensions/builtin/*/node_modules
 /node_modules
 # The bundled cfly.cfactory extension: esbuild output (dist) and the native
 # binaries `prepare:cli-binary` downloads (bin) are build artifacts, not source.

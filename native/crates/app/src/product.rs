@@ -132,18 +132,17 @@ mod tests {
         assert_eq!(super::with_release("1.148.0-insider", 12), "1.148.0.12-insider");
         assert_eq!(super::with_release("1.148.0", 0), "1.148.0");
         super::load(std::path::Path::new(env!("VSCODE_SRC")), false);
-        // The CFly Factory product carries its own version (3.37.0, set at package time) and release 0, so the
-        // display version is that version with no release suffix; the checkout shows the VS Code tree's version.
+        // The checkout shows the VS Code tree's version with the current port release.
         let release = super::get("release").as_u64().expect("port/product.json has release");
-        assert_eq!(release, 0);
-        assert_eq!(super::display_version(), "1.151.0");
+        assert_eq!(release, 6);
+        assert_eq!(super::display_version(), "1.151.0.6");
     }
 
     /// The release is the port's: extensions (init data, gallery and engines checks) keep VS Code's version.
     #[test]
     fn extensions_see_the_vscode_version_without_the_release() {
         super::load(std::path::Path::new(env!("VSCODE_SRC")), false);
-        assert_eq!(super::get("release").as_u64(), Some(0));
+        assert_eq!(super::get("release").as_u64(), Some(6));
         assert_eq!(crate::version_for_quality(Some("stable")), "1.151.0");
         assert_eq!(crate::version_for_quality(Some("insider")), "1.151.0-insider");
     }

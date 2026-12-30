@@ -260,14 +260,14 @@ impl Tokenization {
         // colorizedBracketPairsDecorationProvider.ts: with colorization off there are no bracket decorations.
         if !colorization.enabled {
             self.tokenize_for_view(lines, index);
-            return token_highlights(&theme.tokens, &lines[index], &self.lines.borrow().tokens[index], tab_size);
+            return token_highlights(&theme.tokens, &self.lines.borrow().tokens[index], &ExpandedOffsets::new(&lines[index], tab_size));
         }
         let brackets = self.colored_brackets(theme, languages, lines, index, colorization);
         self.tokenize_for_view(lines, index);
         let tokenized = self.lines.borrow();
-        let highlights = token_highlights(&theme.tokens, &lines[index], &tokenized.tokens[index], tab_size);
-        let expanded_offset = expanded_offsets(&lines[index], tab_size);
-        let colored: Vec<_> = brackets.into_iter().map(|(range, color)| (expanded_offset[range.start]..expanded_offset[range.end], color)).collect();
+        let expanded = ExpandedOffsets::new(&lines[index], tab_size);
+        let highlights = token_highlights(&theme.tokens, &tokenized.tokens[index], &expanded);
+        let colored: Vec<_> = brackets.into_iter().map(|(range, color)| (expanded.at(range.start)..expanded.at(range.end), color)).collect();
         overlay_colors(highlights, &colored)
     }
 
@@ -298,7 +298,7 @@ impl Tokenization {
             return Vec::new();
         }
         self.tokenize_to(lines, index);
-        token_highlights(&theme.tokens, &lines[index], &self.lines.borrow().tokens[index], tab_size)
+        token_highlights(&theme.tokens, &self.lines.borrow().tokens[index], &ExpandedOffsets::new(&lines[index], tab_size))
     }
 
     /// The minimap's view of line `index` (`getMinimapLinesRenderingData`): each token's end byte offset with
@@ -404,6 +404,15 @@ impl Tokenization {
         if self.is_cheap_to_tokenize(lines, index) {
             self.tokenize_to(lines, index);
         }
+        self.stored_language_at(index, offset)
+    }
+
+    /// `getLanguageIdAtPosition` from the tokens line `index` has, without tokenizing any line.
+    pub fn stored_language(&self, lines: &[String], index: usize, offset: usize) -> Option<std::rc::Rc<str>> {
+        if !self.has_grammar() {
+            return None;
+        }
+        drop(self.synced(lines));
         self.stored_language_at(index, offset)
     }
 
@@ -928,15 +937,15 @@ pub(crate) fn overlay_colors(highlights: Vec<(Range<usize>, HighlightStyle)>, co
 
 /// The `.mtk*` styles of a line's tokens (`generateTokensCSSForColorMap`) over its tab-expanded text:
 /// token backgrounds are not drawn, as in the editor.
-fn token_highlights(theme: &textmate::Theme, text: &str, tokens: &[Token], tab_size: usize) -> Vec<(Range<usize>, HighlightStyle)> {
-    let expanded_offset = expanded_offsets(text, tab_size);
+fn token_highlights(theme: &textmate::Theme, tokens: &[Token], expanded: &ExpandedOffsets) -> Vec<(Range<usize>, HighlightStyle)> {
+    let len = expanded.text.len();
     let color_map = theme.color_map();
     tokens
         .iter()
-        .filter(|token| token.start < token.end.min(text.len()))
+        .filter(|token| token.start < token.end.min(len))
         .map(|token| {
             let style = theme.style(&token.scopes);
-            let range = expanded_offset[token.start]..expanded_offset[token.end.min(text.len())];
+            let range = expanded.at(token.start)..expanded.at(token.end.min(len));
             let color = color_map.get(style.foreground).and_then(|hex| Rgba::try_from(hex.as_str()).ok());
             let font_style = style.font_style.max(0);
             let highlight = HighlightStyle {
@@ -950,6 +959,30 @@ fn token_highlights(theme: &textmate::Theme, text: &str, tokens: &[Token], tab_s
             (range, highlight)
         })
         .collect()
+}
+
+/// The byte offsets of a line's text in `expand_tabs(text, tab_size)`.
+struct ExpandedOffsets<'a> {
+    text: &'a str,
+    /// The offset of each byte and of the end; `None` when `expand_tabs` moves nothing, as on most lines. The view asks
+    /// on every draw, so a line without tabs builds no table.
+    table: Option<Vec<usize>>,
+}
+
+impl<'a> ExpandedOffsets<'a> {
+    fn new(text: &'a str, tab_size: usize) -> Self {
+        // `expand_tabs` draws a tab and a bidi format character as spaces, every other char in as many bytes as it has.
+        let moves = text.as_bytes().contains(&b'\t') || (!text.is_ascii() && text.chars().any(crate::editor::is_bidi_format_character));
+        ExpandedOffsets { text, table: moves.then(|| expanded_offsets(text, tab_size)) }
+    }
+
+    /// The offset of byte `byte`, of its char's start inside a char.
+    fn at(&self, byte: usize) -> usize {
+        match &self.table {
+            Some(table) => table[byte],
+            None => self.text.floor_char_boundary(byte),
+        }
+    }
 }
 
 /// For each byte offset of `text` (and its end), the offset in `expand_tabs(text, tab_size)`.
@@ -1592,5 +1625,19 @@ mod tests {
         assert_eq!(normalize_color("abcdef"), None);
         assert_eq!(normalize_color("#abcdeg"), None);
         assert_eq!(expanded_offsets("\ta\u{e9}", 4), [0, 4, 5, 5, 7]);
+    }
+
+    /// The view asks for a line's offsets on every draw: only a line `expand_tabs` changes builds the table, and the
+    /// offsets are the table's either way.
+    #[test]
+    fn a_line_without_tabs_builds_no_offset_table() {
+        let long = "\"\u{4e2d}\u{6587}\":1,".repeat(1000);
+        for (text, builds) in [("", false), ("    let x = 1;", false), ("a\u{7f}\u{e9}\u{4e2d}\u{1f600}\u{200b}b", false), (long.as_str(), false), ("\ta\u{e9}", true), ("a\tb", true), ("a\u{202e}\u{e9}b", true), ("\u{61c}", true)] {
+            let offsets = ExpandedOffsets::new(text, 4);
+            assert_eq!(offsets.table.is_some(), builds, "{text:?}");
+            let table = expanded_offsets(text, 4);
+            assert_eq!((0..=text.len()).map(|byte| offsets.at(byte)).collect::<Vec<_>>(), table, "{text:?}");
+            assert_eq!(table[text.len()], crate::editor::expand_tabs(text, 4).len(), "{text:?}");
+        }
     }
 }

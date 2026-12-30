@@ -31,6 +31,9 @@ pub(crate) struct Clipboard {
     /// Data under other MIME types, offered beside `contents`.
     formats: Vec<(String, Vec<u8>)>,
     primary_contents: Option<ClipboardItem>,
+    /// What the app last put on the clipboard through its other connection (GTK's), and the MIME type that names it.
+    mirror: Option<(String, ClipboardItem)>,
+    mirrors: u64,
 
     // External clipboard
     cached_read: Option<ClipboardItem>,
@@ -147,6 +150,8 @@ impl Clipboard {
             contents: None,
             formats: Vec::new(),
             primary_contents: None,
+            mirror: None,
+            mirrors: 0,
 
             cached_read: None,
             current_offer: None,
@@ -158,6 +163,14 @@ impl Clipboard {
     pub(super) fn set(&mut self, item: Option<ClipboardItem>, formats: Vec<(String, Vec<u8>)>) {
         self.contents = item;
         self.formats = formats;
+    }
+
+    /// `App::mirror_clipboard`: a type of its own for each item, so an offer is never read as another item.
+    pub(super) fn mirror(&mut self, item: ClipboardItem) -> String {
+        self.mirrors += 1;
+        let mime = format!("mirror/{}-{}", std::process::id(), self.mirrors);
+        self.mirror = Some((mime.clone(), item));
+        mime
     }
 
     pub(super) fn contents(&self) -> Option<&ClipboardItem> {
@@ -215,6 +228,14 @@ impl Clipboard {
 
         if offer.has_mime_type(&self.self_mime) {
             return self.contents.clone();
+        }
+
+        // This thread would have to write what it waits for below. Cached, as the next mirror is there before its offer.
+        if let Some((mime, item)) = &self.mirror
+            && offer.has_mime_type(mime)
+        {
+            self.cached_read = Some(item.clone());
+            return self.cached_read.clone();
         }
 
         let item = offer
@@ -281,5 +302,31 @@ impl Clipboard {
                 },
             )
             .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::net::UnixStream;
+
+    use wayland_client::Proxy;
+
+    use super::*;
+
+    #[test]
+    fn a_second_read_before_the_next_offer_gives_the_mirrored_item_again() {
+        let (socket, _server) = UnixStream::pair().unwrap();
+        let connection = Connection::from_socket(socket).unwrap();
+        let event_loop = calloop::EventLoop::<()>::try_new().unwrap();
+        let mut clipboard = Clipboard::new(connection.clone(), event_loop.handle());
+        let copied = ClipboardItem::new_string("copied".into());
+        let mut offer = DataOffer::new(WlDataOffer::inert(connection.backend().downgrade()));
+        offer.add_mime_type(TEXT_MIME_TYPES[0].into());
+        offer.add_mime_type(clipboard.mirror(copied.clone()));
+        clipboard.set_offer(Some(offer));
+
+        assert_eq!(clipboard.read(), Some(copied.clone()));
+        clipboard.mirror(copied.clone());
+        assert_eq!(clipboard.read(), Some(copied));
     }
 }

@@ -574,17 +574,22 @@ impl Workbench {
 
     /// markersView.ts `onContextMenu` shows `MenuId.ProblemsPanelContext`: the right-clicked row only takes the focus, the
     /// selection stays (listWidget.ts `MouseController.onContextMenu` `setFocus`), then the menu's rows whose `when` holds for it. markersView.ts
-    /// `getMenuActions` puts the marker's quick fixes before them; the port shows them from the light bulb only.
+    /// `getMenuActions` puts the marker's quick fixes, then a separator, before them.
     fn show_problems_context_menu(&mut self, row: &Row, position: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
         window.focus(&self.problems_focus, cx);
+        let mut actions = Vec::new();
         if let Some(marker) = self.problems_row_marker(row) {
             self.show_problems_light_bulb(&marker, cx);
+            if let Some(set) = self.problems_quick_fix_set(&marker) {
+                actions.extend(self.problems_quick_fix_actions(&marker, &set));
+                actions.push(MenuAction::Separator);
+            }
         }
         self.problems.selected = Some(row.clone());
         cx.notify();
         let context = self.key_context(window);
-        let actions = menu_group_actions(&self.menus, MenuId::ProblemsPanelContext, &context, |_| true);
+        actions.extend(menu_group_actions(&self.menus, MenuId::ProblemsPanelContext, &context, |_| true));
         self.show_context_menu_actions(actions, &context, Bounds::new(position, Default::default()), Vec::new(), window, cx);
         // The items copy what was right-clicked: a diagnostics update while the menu is open moves the rows' indices.
         let markers: Rc<[Arc<Marker>]> = self.selected_problem_markers().into();
@@ -836,7 +841,7 @@ impl Workbench {
         let selected = |row: Row| self.problems.selection.contains(&row);
         let is_focus = |row: &Row| self.problems.selected.as_ref() == Some(row);
         // listView.ts renders only the rows in view: one built per marker made a frame of 3000 markers take 27 ms.
-        let view = self.list_view_range("problems-tree", window);
+        let view = self.list_view_range("problems-tree", f32::from(window.viewport_size().height));
         let mut top = 0.;
         let mut in_view = |height: f32| {
             let shown = top + height > view.start && top < view.end;
@@ -1163,6 +1168,10 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::workbench::code_actions::tests::{answer, edit_action, open as open_quick_fix, test_dir};
+
+    /// codeAction.ts `CodeActionTriggerType.Invoke`.
+    const QUICK_FIX_INVOKE: u64 = 1;
 
     fn marker(resource: &str, severity: u8, line: usize) -> Arc<Marker> {
         Arc::new(Marker::new("owner", resource, &json!({ "severity": severity, "message": "m", "startLineNumber": line, "startColumn": 1, "endLineNumber": line, "endColumn": 2 })).unwrap())
@@ -1364,7 +1373,102 @@ mod tests {
         assert_eq!(titles(cx), ["Copy Message"]);
     }
 
-    /// markersView.ts copy actions act on the markers that were right-clicked, also when diagnostics change while the
+    /// markersView.ts `getMenuActions`: the Problems context menu lists the marker's quick fixes before its Copy items.
+    #[gpui::test]
+    fn the_problems_context_menu_lists_the_markers_quick_fixes_before_copy(cx: &mut gpui::TestAppContext) {
+        let (workbench, cx, receiver) = open_quick_fix("let x = y\n", cx);
+        answer(&receiver, json!([]), cx);
+        let path = test_dir().join("a.ts");
+        let uri = json!({ "scheme": "file", "path": path.to_string_lossy() });
+        let marker = json!({ "severity": 8, "message": "bad x", "startLineNumber": 1, "startColumn": 5, "endLineNumber": 1, "endColumn": 6 });
+        let marker = workbench.update_in(cx, |workbench, _, cx| {
+            workbench.change_many_markers("test", &json!([[uri, [marker]]]), cx);
+            workbench.diagnostics.service.read(crate::markers::ReadOptions::default()).remove(0)
+        });
+        workbench.update_in(cx, |workbench, _, cx| workbench.problems_marker_hovered(&marker, cx));
+        cx.executor().advance_clock(std::time::Duration::from_millis(300));
+        cx.run_until_parked();
+        let contexts = answer(&receiver, json!([edit_action("Fix", "f"), edit_action("Fix Two", "g")]), cx);
+        assert!(contexts.contains(&json!({ "only": "quickfix", "trigger": QUICK_FIX_INVOKE })), "{contexts:?}");
+        workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("workbench.actions.view.problems", vec![], window, cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| drop(window.draw(cx)));
+        let bounds = cx.debug_bounds("problems-marker-0").expect("the Problems marker row is drawn");
+        cx.simulate_mouse_down(bounds.center(), gpui::MouseButton::Right, gpui::Modifiers::none());
+        cx.simulate_mouse_up(bounds.center(), gpui::MouseButton::Right, gpui::Modifiers::none());
+        cx.run_until_parked();
+        let titles = |cx: &mut gpui::VisualTestContext| {
+            workbench.read_with(cx, |workbench, _| match &workbench.context_menu {
+                Some(menu) => menu.levels[0].actions.iter().map(|action| match action {
+                    crate::menus::MenuAction::Command { title, .. } => title.clone(),
+                    crate::menus::MenuAction::Submenu { title, .. } => title.clone(),
+                    crate::menus::MenuAction::Separator => "---".into(),
+                }).collect::<Vec<_>>(),
+                None => Vec::new(),
+            })
+        };
+        assert_eq!(titles(cx), ["Fix", "Fix Two", "---", "Copy", "Copy Message"]);
+        workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("problems.quickFix.0", vec![], window, cx));
+        cx.run_until_parked();
+        for message in receiver.try_iter() {
+            if let Some(work) = message.files {
+                work.run(&mut files::disk::Disk);
+            }
+        }
+        cx.run_until_parked();
+        workbench.read_with(cx, |workbench, _| assert_eq!(workbench.editors.active().unwrap().document().lines[0], "flet x = y"));
+        workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("problems.quickFix.1", vec![], window, cx));
+        cx.run_until_parked();
+        for message in receiver.try_iter() {
+            if let Some(work) = message.files {
+                work.run(&mut files::disk::Disk);
+            }
+        }
+        cx.run_until_parked();
+        workbench.read_with(cx, |workbench, _| assert_eq!(workbench.editors.active().unwrap().document().lines[0], "gflet x = y"));
+    }
+
+    /// A diagnostics update drops the marker's cached quick fixes; selecting its command then warns that the fix is stale
+    /// instead of silently doing nothing.
+    #[gpui::test]
+    fn a_stale_problems_quick_fix_warns_instead_of_doing_nothing(cx: &mut gpui::TestAppContext) {
+        let (workbench, cx, receiver) = open_quick_fix("let x = y\n", cx);
+        answer(&receiver, json!([]), cx);
+        let path = test_dir().join("a.ts");
+        let change_marker = |cx: &mut gpui::VisualTestContext| {
+            workbench.update_in(cx, |workbench, _, cx| {
+                let uri = json!({ "scheme": "file", "path": path.to_string_lossy() });
+                let marker = json!({ "severity": 8, "message": "bad x", "startLineNumber": 1, "startColumn": 5, "endLineNumber": 1, "endColumn": 6 });
+                workbench.change_many_markers("test", &json!([[uri, [marker]]]), cx);
+                workbench.diagnostics.service.read(crate::markers::ReadOptions::default()).remove(0)
+            })
+        };
+        let marker = change_marker(cx);
+        workbench.update_in(cx, |workbench, _, cx| workbench.problems_marker_hovered(&marker, cx));
+        cx.executor().advance_clock(std::time::Duration::from_millis(300));
+        cx.run_until_parked();
+        let contexts = answer(&receiver, json!([edit_action("Fix", "f")]), cx);
+        assert!(contexts.contains(&json!({ "only": "quickfix", "trigger": QUICK_FIX_INVOKE })), "{contexts:?}");
+        workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("workbench.actions.view.problems", vec![], window, cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| drop(window.draw(cx)));
+        let bounds = cx.debug_bounds("problems-marker-0").expect("the Problems marker row is drawn");
+        cx.simulate_mouse_down(bounds.center(), gpui::MouseButton::Right, gpui::Modifiers::none());
+        cx.simulate_mouse_up(bounds.center(), gpui::MouseButton::Right, gpui::Modifiers::none());
+        cx.run_until_parked();
+        change_marker(cx);
+        cx.run_until_parked();
+        workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("problems.quickFix.0", vec![], window, cx));
+        cx.run_until_parked();
+        workbench.read_with(cx, |workbench, _| {
+            assert_eq!(workbench.editors.active().unwrap().document().lines[0], "let x = y", "the stale fix applies nothing");
+            let messages: Vec<&str> = workbench.notifications.model.items.iter().map(|item| item.message.raw.as_str()).collect();
+            assert_eq!(messages, ["The quick fix is no longer available because the diagnostics changed."]);
+        });
+    }
+
+
+/// markersView.ts copy actions act on the markers that were right-clicked, also when diagnostics change while the
     /// menu is open.
     #[gpui::test]
     fn the_context_menu_copies_the_right_clicked_marker_after_a_diagnostics_update(cx: &mut gpui::TestAppContext) {

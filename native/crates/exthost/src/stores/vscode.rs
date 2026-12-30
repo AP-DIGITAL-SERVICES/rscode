@@ -124,6 +124,14 @@ pub enum InstallError {
     NoRelease(String),
     Incompatible(String, String),
     Signature(&'static str),
+    /// An extension and the name of its disabled store.
+    StoreDisabled(String, String),
+    /// An extension and the id of its removed store.
+    StoreRemoved(String, String),
+    /// No store is enabled to ask for the extension.
+    NoStore(String),
+    /// The store of a listed extension changed its kind or key, or was disabled, since the listing.
+    SourceChanged(String),
 }
 
 impl std::error::Error for InstallError {}
@@ -138,6 +146,10 @@ impl std::fmt::Display for InstallError {
             Self::NoRelease(name) => write!(f, "Can't install release version of '{name}' extension because it has no release version."),
             Self::Incompatible(id, version) => write!(f, "Can't install '{id}' extension because it is not compatible with the current version of {} (version {version}).", crate::product_name()),
             Self::Signature(code) => write!(f, "Signature verification failed with '{code}' error."),
+            Self::StoreDisabled(id, store) => write!(f, "The extension '{id}' cannot be installed because its store '{store}' is disabled."),
+            Self::StoreRemoved(id, store) => write!(f, "The extension '{id}' cannot be installed because its store '{store}' was removed."),
+            Self::NoStore(id) => write!(f, "The extension '{id}' cannot be installed because no extension store is enabled. Enable one in Extensions: Manage Stores..."),
+            Self::SourceChanged(id) => write!(f, "The source of '{id}' changed or was disabled."),
         }
     }
 }

@@ -173,7 +173,7 @@ impl Workbench {
         let previous = std::mem::replace(&mut self.stores, configured);
         let unverified: Vec<String> = self.stores.enabled().filter(|store| store.signing().is_none() && previous.get(&store.id).is_some_and(|before| before.signing().is_some())).map(|store| store.name.clone()).collect();
         for name in unverified {
-            self.notify(Notification::new(Severity::Warning, format!("The store '{name}' no longer checks signatures: its extensions install without a signature check.")));
+            self.notify(Notification::new(Severity::Warning, crate::nls::localize_args("rscode/workbench/extensions#signaturesOff", "The store '{0}' no longer checks signatures: its extensions install without a signature check.", &[&name])));
         }
         self.register_store_searches(&previous);
         let stores = &self.stores;
@@ -314,9 +314,9 @@ impl Workbench {
                             && extension.store_kind == exthost::stores::StoreKind::Static
                             && !workbench.stores.get(&extension.store).is_some_and(|store| store.enabled && store.kind == extension.store_kind && store.publisher_authority() == extension.publisher_authority)
                         {
-                            let error = "The registry changed while installing. Select the extension again.";
-                            workbench.notify_error(error.to_owned());
-                            return Outcome::Ready(Err(serialized_error(error)));
+                            let error = crate::nls::localize_args("rscode/workbench/extensions#registryChanged", "The registry changed while installing. Select the extension again.", &[]);
+                            workbench.notify_error(error.clone());
+                            return Outcome::Ready(Err(serialized_error(&error)));
                         }
                     }
                     // `onProfileAwareDidInstallExtensions`: a gallery install trusts its publisher.
@@ -606,7 +606,7 @@ impl Workbench {
         cx.spawn(async move |workbench, cx| {
             let mut result = Ok(Value::Null);
             for reply in replies {
-                let reply = reply.await.unwrap_or_else(|_| Err("The extension host is not running.".into()));
+                let reply = reply.await.unwrap_or_else(|_| Err(crate::nls::localize_args("rscode/workbench/extensions#hostNotRunning", "The extension host is not running.", &[])));
                 let updated = workbench.update(cx, |workbench, cx| {
                     match reply {
                         Ok(running) => workbench.set_running_extensions(running, cx),
@@ -755,7 +755,7 @@ impl Workbench {
         let previous_theme = self.theme.settings_id.clone();
         self.restore_color_theme(cx);
         if self.theme.settings_id == previous_theme {
-            self.customize_theme();
+            self.customize_theme(cx);
         }
         self.restore_file_icon_theme();
         self.restore_product_icon_theme();
@@ -831,7 +831,7 @@ async fn first_vsix_store(stores: Stores, id: &str, executor: &gpui::BackgroundE
 fn vsix_file_name(id: &str, version: &str, target_platform: &str) -> anyhow::Result<String> {
     for part in [id, version] {
         if part.is_empty() || part.contains(['/', '\\']) || part.contains("..") {
-            anyhow::bail!("The gallery sent an invalid extension id or version: '{part}'.");
+            anyhow::bail!(crate::nls::localize_args("rscode/workbench/extensions#invalidGalleryId", "The gallery sent an invalid extension id or version: '{0}'.", &[part]));
         }
     }
     let suffix = match target_platform {
@@ -852,6 +852,10 @@ fn install_error(error: &anyhow::Error) -> String {
         Some(InstallError::NoRelease(name)) => crate::nls::localize_args("vs/platform/extensionManagement/common/abstractExtensionManagementService#notFoundReleaseExtension", "Can't install release version of '{0}' extension because it has no release version.", &[name]),
         Some(InstallError::Incompatible(id, version)) => crate::nls::localize_args("vs/platform/extensionManagement/common/abstractExtensionManagementService#notFoundCompatibleDependency", "Can't install '{0}' extension because it is not compatible with the current version of {1} (version {2}).", &[id, exthost::product_name(), version]),
         Some(InstallError::Signature(code)) => crate::nls::localize_args("vs/platform/extensionManagement/node/extensionManagementService#signature verification failed", "Signature verification failed with '{0}' error.", &[code]),
+        Some(InstallError::StoreDisabled(id, store)) => crate::nls::localize_args("rscode/workbench/extensions#storeIsDisabled", "The extension '{0}' cannot be installed because its store '{1}' is disabled.", &[id, store]),
+        Some(InstallError::StoreRemoved(id, store)) => crate::nls::localize_args("rscode/workbench/extensions#storeWasRemoved", "The extension '{0}' cannot be installed because its store '{1}' was removed.", &[id, store]),
+        Some(InstallError::NoStore(id)) => crate::nls::localize_args("rscode/workbench/extensions#noStoreForInstall", "The extension '{0}' cannot be installed because no extension store is enabled. Enable one in Extensions: Manage Stores...", &[id]),
+        Some(InstallError::SourceChanged(id)) => crate::nls::localize_args("rscode/workbench/extensions#sourceChanged", "The source of '{0}' changed or was disabled.", &[id]),
         None => format!("{error:#}"),
     }
 }

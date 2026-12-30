@@ -81,6 +81,18 @@ fn a_tab_row_is_inset_and_its_label_is_one_line_of_text(cx: &mut gpui::TestAppCo
     assert_eq!(icon.origin.x, prefix.right());
 }
 
+/// terminalConfigurationService.test.ts `lineHeight 0` and `lineHeight 2`.
+#[test]
+fn terminal_line_height_distinguishes_the_default_from_the_minimum() {
+    let default = if cfg!(target_os = "linux") { 1.1 } else { 1. };
+    for value in [None, Some(0.), Some(f64::NAN), Some(f64::INFINITY), Some(f64::MAX)] {
+        assert_eq!(super::terminal_line_height(value), default, "{value:?}");
+    }
+    for (value, expected) in [(-1., 1.), (0.5, 1.), (1., 1.), (1.5, 1.5), (2., 2.)] {
+        assert_eq!(super::terminal_line_height(Some(value)), expected, "{value}");
+    }
+}
+
 /// The quiet-fail ui-pair: a 710px panel fits 97 columns in the reference, Menlo 12 at 2x taking 14 device pixels.
 #[test]
 fn columns_divide_by_the_rendered_cell_not_the_advance() {
@@ -126,6 +138,43 @@ fn workbench_with_terminals(terminals: usize, cx: &mut gpui::TestAppContext) -> 
     });
     cx.run_until_parked();
     (workbench, cx)
+}
+
+pub(in crate::workbench) fn workbench_with_extension_terminal(cx: &mut gpui::TestAppContext) -> (gpui::Entity<Workbench>, u32, &mut gpui::VisualTestContext) {
+    let (workbench, cx) = workbench_with_terminals(0, cx);
+    let id = workbench.update_in(cx, |workbench, window, cx| {
+        let launch = crate::terminal::ShellLaunchConfig { extension_pty: true, ..Default::default() };
+        let id = workbench.add_terminal(launch, None, window, cx);
+        workbench.show_terminal_tab(window, cx);
+        id
+    });
+    cx.run_until_parked();
+    (workbench, id, cx)
+}
+
+#[gpui::test]
+fn zero_line_height_restores_the_default_terminal_grid(cx: &mut gpui::TestAppContext) {
+    let (workbench, id, cx) = workbench_with_extension_terminal(cx);
+    let grid = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| {
+        let instance = workbench.terminal_view.instance(id).unwrap();
+        (instance.cell_size.1, instance.term.screen_lines())
+    });
+    let default = grid(cx);
+    for height in [2, 0] {
+        workbench.update(cx, |workbench, cx| {
+            let mut user = config::model::ConfigurationModel::default();
+            user.set_value("terminal.integrated.lineHeight", serde_json::json!(height));
+            workbench.settings.lock().unwrap().configuration.compare_and_update_local_user(user);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let (cell_height, rows) = grid(cx);
+        if height == 2 {
+            assert!(cell_height > default.0 && rows < default.1);
+        } else {
+            assert_eq!((cell_height, rows), default);
+        }
+    }
 }
 
 /// terminalNotificationHandler.ts _sendOsc99Response: a child can query even when it never reads.
@@ -204,6 +253,39 @@ fn osc99_pending_notifications_do_not_follow_a_reused_terminal(cx: &mut gpui::Te
         assert_eq!(workbench.terminal_view.osc99_notifications[0].0, id);
         assert_eq!(workbench.notifications.model.item(current).unwrap().message.raw, "Second");
     });
+}
+
+/// DECSET 1003 sends a report even with no button down. A move after selecting must leave Copy usable.
+#[gpui::test]
+fn mouse_motion_preserves_terminal_selection_for_copy(cx: &mut gpui::TestAppContext) {
+    let (workbench, cx) = workbench_with_terminals(0, cx);
+    cx.update(|window, _| window.activate_window());
+    let reports = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+    let id = workbench.update_in(cx, |w, window, cx| {
+        let id = w.add_terminal(crate::terminal::ShellLaunchConfig { extension_pty: true, ..Default::default() }, None, window, cx);
+        let received = reports.clone();
+        w.terminal_view.instance_mut(id).unwrap().process_input = Some(Box::new(move |text| received.borrow_mut().push_str(text)));
+        w.terminal_data(id, b"echo hi\x1b[?1003h\x1b[?1006h", window, cx);
+        w.show_terminal_tab(window, cx);
+        id
+    });
+    cx.run_until_parked();
+    let position = workbench.update(cx, |w, _| {
+        let term = w.terminal_view.instance_mut(id).unwrap();
+        term.start_selection(ghostty_vt::SelectionType::Simple, 0, 0, ghostty_vt::Side::Left);
+        term.extend_selection(0, 3, ghostty_vt::Side::Right);
+        w.terminal_view.pane_bounds[&id].center()
+    });
+    reports.borrow_mut().clear();
+    cx.simulate_event(gpui::MouseMoveEvent { position, pressed_button: None, modifiers: gpui::Modifiers::none() });
+    assert!(reports.borrow().starts_with("\x1b[<35;"));
+    workbench.update_in(cx, |w, window, cx| {
+        w.execute_command("workbench.action.terminal.copySelection", Vec::new(), window, cx);
+        assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("echo"));
+    });
+    cx.simulate_keystrokes("a");
+    assert!(reports.borrow().contains('a'), "{:?}", reports.borrow());
+    assert!(!workbench.read_with(cx, |w, _| w.terminal_view.instance(id).unwrap().term.has_selection()));
 }
 
 /// xterm.js SelectionService: in mouse mode Shift starts a fresh local selection on Windows and Linux.
@@ -484,6 +566,36 @@ fn in_tab_focus_mode_tab_leaves_the_terminal(cx: &mut gpui::TestAppContext) {
     workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("editor.action.toggleTabFocusMode", Vec::new(), window, cx));
     cx.simulate_keystrokes("tab");
     assert!(!terminal_focused(cx));
+}
+
+/// terminalTabsList.ts handles AUXCLICK on the row, even for an inactive split pane.
+#[gpui::test]
+fn middle_click_closes_only_the_target_terminal(cx: &mut gpui::TestAppContext) {
+    use gpui::{Modifiers, MouseButton};
+
+    let (workbench, cx) = workbench_with_terminals(0, cx);
+    cx.update(|window, _| window.activate_window());
+    let (target, active, last) = workbench.update_in(cx, |w, window, cx| {
+        let launch = || crate::terminal::ShellLaunchConfig { extension_pty: true, ..Default::default() };
+        let target = w.add_terminal(launch(), None, window, cx);
+        let active = w.add_terminal(launch(), Some(target), window, cx);
+        let last = w.add_terminal(launch(), Some(active), window, cx);
+        w.terminal_view.set_active(active);
+        w.show_terminal_tab(window, cx);
+        (target, active, last)
+    });
+    cx.run_until_parked();
+    let row = cx.debug_bounds(format!("terminal-tab-{target}").leak()).unwrap().center();
+    workbench.update_in(cx, |w, window, cx| window.focus(&w.editor_focus, cx));
+    cx.simulate_mouse_down(row, MouseButton::Middle, Modifiers::none());
+    assert_eq!(workbench.read_with(cx, |w, _| w.terminal_view.group_instances()), vec![vec![target, active, last]]);
+    cx.simulate_mouse_up(row, MouseButton::Middle, Modifiers::none());
+    cx.run_until_parked();
+    workbench.update_in(cx, |w, window, _| {
+        assert_eq!(w.terminal_view.group_instances(), vec![vec![active, last]]);
+        assert_eq!(w.terminal_view.active_instance_id(), Some(active));
+        assert!(w.editor_focus.is_focused(window));
+    });
 }
 
 /// rscode#87, #125: hovering a tab row (with a second terminal open) panicked with "must call prepaint before paint"
@@ -1251,6 +1363,64 @@ fn macos_printable_keys_are_left_to_the_ime(cx: &mut gpui::TestAppContext) {
     assert!(!key_down(cx, "a", Some("a"), Modifiers::none()), "any key closes a task terminal that waits on exit");
 }
 
+/// rscode#1580, keyboardService.ts: a program that asked for the kitty keyboard protocol tells Shift+Enter from Enter
+/// and gets releases once it wants event types; `enableKittyKeyboardProtocol` off keeps the xterm sequences.
+#[gpui::test]
+fn a_program_gets_the_kitty_keyboard_protocol_it_asked_for(cx: &mut gpui::TestAppContext) {
+    let (workbench, cx) = workbench_with_terminals(1, cx);
+    cx.update(|window, _| window.activate_window());
+    let received = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+    let sink = received.clone();
+    let id = workbench.update_in(cx, |workbench, window, cx| {
+        let launch = crate::terminal::ShellLaunchConfig { extension_pty: true, cwd: std::env::temp_dir(), ..Default::default() };
+        let id = workbench.add_terminal(launch, None, window, cx);
+        workbench.terminal_view.instance_mut(id).unwrap().process_input = Some(Box::new(move |text| sink.borrow_mut().push_str(text)));
+        workbench.show_terminal_tab(window, cx);
+        id
+    });
+    cx.run_until_parked();
+    let output = |data: &[u8], cx: &mut gpui::VisualTestContext| workbench.update_in(cx, |workbench, window, cx| workbench.terminal_data(id, data, window, cx));
+    let press = |key: &str, cx: &mut gpui::VisualTestContext| {
+        received.borrow_mut().clear();
+        cx.simulate_keystrokes(key);
+        received.borrow().clone()
+    };
+    let release = |key: &str, cx: &mut gpui::VisualTestContext| {
+        received.borrow_mut().clear();
+        cx.simulate_event(gpui::KeyUpEvent { keystroke: crate::parse_keystroke(key).unwrap() });
+        received.borrow().clone()
+    };
+
+    assert_eq!(press("shift-enter", cx), "\r");
+    output(b"\x1b[>1u", cx);
+    assert_eq!(press("shift-enter", cx), "\x1b[13;2u");
+    assert_eq!(press("enter", cx), "\r");
+    assert_eq!(press("escape", cx), "\x1b[27u");
+    assert_eq!(press("x", cx), "x", "text goes on as text");
+    // Ctrl+Shift+- on Linux and Windows, where GPUI's keystroke has no Shift.
+    cx.simulate_modifiers_change(gpui::Modifiers { control: true, shift: true, ..Default::default() });
+    assert_eq!(press("ctrl-_", cx), "\x1b[95;6u");
+    cx.simulate_modifiers_change(gpui::Modifiers::none());
+    assert_eq!(release("up", cx), "", "no releases without event types");
+    output(b"\x1b[=3u", cx);
+    assert_eq!(release("up", cx), "\x1b[1;1:3A");
+    assert_eq!(release("enter", cx), "");
+    // macOS: the app menu's keys are not the terminal's.
+    #[cfg(target_os = "macos")]
+    assert_eq!(press("cmd-h", cx), "");
+
+    let user_data = std::env::temp_dir().join(format!("rscode-kitty-keyboard-{}", std::process::id()));
+    workbench.update(cx, |workbench, cx| {
+        let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), user_data.clone(), None);
+        workbench.settings = std::sync::Arc::new(std::sync::Mutex::new(settings));
+        workbench.update_configuration(&serde_json::json!({ "target": 2, "key": "terminal.integrated.enableKittyKeyboardProtocol", "value": false }), cx).unwrap();
+        assert_eq!(workbench.terminal_view.instance(id).unwrap().term.kitty_keyboard_flags(), 0, "the setting reaches a terminal before it is drawn again");
+    });
+    std::fs::remove_dir_all(&user_data).unwrap();
+    assert_eq!(press("shift-enter", cx), "\r");
+    assert_eq!(release("up", cx), "");
+}
+
 /// Each test has its own in-memory user settings layer.
 fn enable_smooth_scrolling(workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext) {
     workbench.read_with(cx, |workbench, _| {
@@ -1502,4 +1672,53 @@ fn the_focused_terminal_tells_its_shell_integration_and_shell_type(cx: &mut gpui
     workbench.update_in(cx, |workbench, window, cx| window.focus(&workbench.editor_focus, cx));
     cx.run_until_parked();
     assert_eq!(keys(true, Some("zsh"), cx), (Some(serde_json::json!(false)), Some(serde_json::json!("zsh"))));
+}
+
+/// terminalInstance.ts `TerminalLabelComputer`: an OSC 2 sequence title is a `${sequence}` input, and the host
+/// hears the resolved title from the output itself, with the process and cwd unchanged.
+#[gpui::test]
+fn an_osc2_title_reaches_the_host_without_a_process_or_cwd_change(cx: &mut gpui::TestAppContext) {
+    let (workbench, cx) = workbench_with_terminals(0, cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        workbench.host = crate::host_sync::HostSync::new(sender);
+        let mut user = config::model::ConfigurationModel::default();
+        user.set_value("terminal.integrated.tabs.title", serde_json::json!("${sequence}"));
+        workbench.settings.lock().unwrap().configuration.compare_and_update_local_user(user);
+        let launch = crate::terminal::ShellLaunchConfig { extension_pty: true, cwd: std::env::temp_dir(), ..Default::default() };
+        let id = workbench.add_terminal(launch, None, window, cx);
+        workbench.sync_terminals_to_host();
+        assert_ne!(workbench.terminal_view.host.reported[&id].title, "build");
+        while receiver.try_recv().is_ok() {}
+        workbench.terminal_data(id, b"\x1b]2;build\x07", window, cx);
+        assert_eq!(workbench.terminal_view.host.reported[&id].title, "build", "the sequence title syncs to the host at once");
+        let titles: Vec<_> = receiver.try_iter().filter(|message| message.method == "$acceptTerminalTitleChange").map(|message| message.args).collect();
+        assert_eq!(titles, vec![vec![serde_json::json!(id), serde_json::json!("build")]], "the host hears one title change");
+    });
+}
+
+/// terminalInstance.ts `instance.workspaceFolder`: a terminal launched outside every folder keeps the root
+/// active when its title first resolves, and a title resolved before any folder exists records no fallback,
+/// so a folder added later still becomes its workspace.
+#[gpui::test]
+fn a_terminal_outside_every_folder_keeps_its_first_workspace_root(cx: &mut gpui::TestAppContext) {
+    let (workbench, cx) = workbench_with_terminals(0, cx);
+    let dir = std::env::temp_dir().join(format!("rscode-terminal-fallback-{}", std::process::id()));
+    workbench.update_in(cx, |workbench, window, cx| {
+        let mut user = config::model::ConfigurationModel::default();
+        user.set_value("terminal.integrated.tabs.title", serde_json::json!("${workspaceFolderName}"));
+        workbench.settings.lock().unwrap().configuration.compare_and_update_local_user(user);
+        let launch = crate::terminal::ShellLaunchConfig { extension_pty: true, cwd: dir.join("outside"), ..Default::default() };
+        let id = workbench.add_terminal(launch, None, window, cx);
+        let title = workbench.terminal_title(workbench.terminal_view.instance(id).unwrap());
+        assert_ne!(title, "a", "no workspace folder yet");
+        let mut workspace = config::workspace::Workspace::folder(dir.join("a"));
+        workspace.folders.push(config::workspace::WorkspaceFolder::file(dir.join("b"), "b".into()));
+        workbench.folder = Some(crate::explorer::FileTree::new(workspace, workbench.settings.clone()));
+        let title = workbench.terminal_title(workbench.terminal_view.instance(id).unwrap());
+        assert_eq!(title, "a", "the first folder added becomes the fallback root");
+        workbench.folder.as_mut().unwrap().workspace.folders.swap(0, 1);
+        let title = workbench.terminal_title(workbench.terminal_view.instance(id).unwrap());
+        assert_eq!(title, "a", "switching the active root does not rename the terminal");
+    });
 }

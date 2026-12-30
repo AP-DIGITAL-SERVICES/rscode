@@ -92,3 +92,11 @@ fn default_profile_respects_tags() {
     assert_eq!(default_profile(&profiles, GROUP_RUN, &test).map(|profile| profile.profile_id), Some(2));
     assert_eq!(default_profile(&profiles, GROUP_DEBUG, &test), None);
 }
+
+#[test]
+fn a_run_without_a_single_test_is_named_in_the_display_language() {
+    let name = |ids: Value| TestResult::new("r".into(), json!({ "targets": [{ "testIds": ids }] })).name();
+    assert_eq!((name(json!([])), name(json!(["a", "b", "c"]))), ("Test Run".to_owned(), "a +2 more".to_owned()));
+    let _pack = crate::nls::test_pack::set(crate::nls::test_pack::gaps("de"));
+    assert_eq!((name(json!([])), name(json!(["a", "b", "c"]))), ("Testlauf".to_owned(), "a +2 weitere".to_owned()));
+}

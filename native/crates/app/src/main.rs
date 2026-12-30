@@ -164,6 +164,11 @@ pub(crate) fn guess_compositor() -> &'static str {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn missing_display() -> bool {
+    std::env::var_os("GPUI_HEADLESS").is_none() && guess_compositor() == "headless"
+}
+
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -206,6 +211,14 @@ fn main() -> anyhow::Result<()> {
     #[cfg(target_os = "macos")]
     disable_automatic_window_tabbing();
     let args: Vec<String> = std::env::args().collect();
+    #[cfg(target_os = "macos")]
+    if let Some(cwd) = std::env::var_os(update::install::RELAUNCH_CWD) {
+        // SAFETY: still single-threaded. Do not pass the updater's directory to child processes.
+        unsafe { std::env::remove_var(update::install::RELAUNCH_CWD) };
+        if let Err(err) = std::env::set_current_dir(cwd) {
+            eprintln!("Update working directory unavailable, keeping the launch directory: {err}");
+        }
+    }
     let cli_start = cli::is_cli_start(std::env::var_os("ELECTRON_RUN_AS_NODE").is_some(), &args);
     if !cli_start {
         // An inherited one would reach the extension host and every program the app starts.
@@ -275,6 +288,11 @@ fn main() -> anyhow::Result<()> {
     if launch::send_to_running_instance(&socket, &args, &working_dir) {
         return Ok(());
     }
+    // A shell without a display can forward to an existing window, but must not claim the socket itself.
+    #[cfg(target_os = "linux")]
+    if missing_display() {
+        anyhow::bail!("Missing X server or $DISPLAY");
+    }
     let launches = launch::listen(&socket);
     #[cfg(unix)]
     let listening = launches.is_some();
@@ -340,16 +358,11 @@ fn main() -> anyhow::Result<()> {
     // Read once: a change of argv.json needs a restart, as upstream.
     let window_args = [args.as_slice(), &exthost::proposed_api::argv_json_arguments(&output::log_levels::argv_file(&home))].concat();
     let app = AppState { args: window_args, runtime, user_data, app_root, builtins, user_extensions_folder: extensions_folder, shared_storage };
-    let startup = startup_requests(command_line, WindowRequest { development, host_debug: ExtensionHostDebug::from_args(&args), open_url, screenshot, screenshot_keys, screenshot_input, export_default_keybindings, profile: cli_profile, ..WindowRequest::default() });
+    let mut startup: Vec<_> = startup_requests(command_line, WindowRequest { development, host_debug: ExtensionHostDebug::from_args(&args), open_url, screenshot, screenshot_keys, screenshot_input, export_default_keybindings, profile: cli_profile, ..WindowRequest::default() }).collect();
     #[cfg(target_os = "macos")]
     touch_bar::ignore_stale_finder_observations();
     let application = application();
-    // A click on the Dock icon without a window opens an empty one, as `app.on('activate')` does in app.ts.
-    application.on_reopen(|cx| {
-        if cx.windows().is_empty() {
-            open_window_or_log(WindowRequest::default(), cx);
-        }
-    });
+    application.on_reopen(reopen);
     // app.ts `open-url` and `open-file`: the bundle's CFBundleURLTypes route `code-oss://` urls here, its
     // CFBundleDocumentTypes the files and folders opened from Finder or dropped on the Dock as `file://` urls.
     let (url_sender, mut urls) = futures::channel::mpsc::unbounded::<Vec<String>>();
@@ -379,6 +392,7 @@ fn main() -> anyhow::Result<()> {
         for ui in restored.iter_mut().filter_map(|window| window.ui.as_mut()) {
             ui.minimized &= exact_restore.is_some();
         }
+        reuse_startup_backup(&app.user_data, &mut startup[0], &mut restored);
         let opens_startup = !opens_documents && (!no_cli_paths || restored.is_empty());
         cx.spawn(async move |cx| {
             let mut opened_urls = futures::StreamExt::chain(futures::stream::iter(launch_urls), urls);
@@ -390,13 +404,13 @@ fn main() -> anyhow::Result<()> {
         .detach();
         cx.set_global(user_data_profile::UserDataProfilesService::load(&app.user_data, &app.user_extensions_folder));
         cx.set_global(app);
-        #[cfg(target_os = "macos")]
-        workbench::watch_macos_quit(cx);
+        // The Dock on macOS and the session end on Windows quit through the app's quit callback, not the workbench's Quit command.
+        workbench::watch_app_quit(cx);
         for window in restored {
             open_window_or_log(restored_request(window), cx);
         }
         if opens_startup {
-            let (opened, files_window) = open_startup_windows(startup, |request| open_window(request, cx));
+            let (opened, files_window) = open_startup_windows(startup.into_iter(), |request| open_window(request, cx));
             if opened == 0 && cx.windows().is_empty() {
                 std::process::exit(1);
             }
@@ -593,6 +607,24 @@ pub(crate) fn open_window_or_log(request: WindowRequest, cx: &mut App) {
     }
 }
 
+/// A click on the Dock icon without a window opens an empty one, as `app.on('activate')` does in app.ts.
+/// AppKit can deliver a click made while the app starts before `applicationDidFinishLaunching:`. Then there is no
+/// `AppState` yet and the click does nothing, as with app.ts `windowsMainService?.`: the start opens its own windows.
+fn reopen(cx: &mut App) {
+    if cx.has_global::<AppState>() && cx.windows().is_empty() {
+        open_window_or_log(WindowRequest::default(), cx);
+    }
+}
+
+#[gpui::test]
+fn a_dock_click_before_the_app_finished_launching_opens_no_window(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        assert!(!cx.has_global::<AppState>());
+        reopen(cx);
+        assert!(cx.windows().is_empty());
+    });
+}
+
 /// windowsMainService.ts `openInBrowserWindow`: a window with its own settings, storage, trust, extension host and
 /// workbench, as each reference window has.
 pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Result<gpui::WindowHandle<Workbench>> {
@@ -636,6 +668,8 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
 pub(crate) fn load_in_window(handle: gpui::AnyWindowHandle, request: WindowRequest, activate: bool, cx: &mut App) -> anyhow::Result<()> {
     let (prepared, _) = prepare_window(request, cx)?;
     workbench::host::replace_workbench(handle, activate, cx, |window, cx| {
+        // The window keeps the appearance it opened with; the workbench it takes now starts from this theme.
+        window.set_background_appearance(prepared.theme.window_background());
         let workbench = build_workbench(prepared, window, cx);
         // A reload leaves the window where it is, another folder brings it to the front (`relaunch_with`).
         workbench.report_startup_timings(Some(if activate { "ReopenedWindow" } else { "ReloadedWindow" }), cx);
@@ -859,7 +893,7 @@ fn prepare_window(request: WindowRequest, cx: &mut App) -> anyhow::Result<(Prepa
 /// `getNewWindowState`, a restored window's size, place and mode (`ui`), the title bar and the frame. With whether it
 /// opens minimized and whether it uses simple full screen.
 fn window_options(prepared: &PreparedWindow, ui: Option<windows_state::UiState>, cx: &mut App) -> (WindowOptions, bool, bool) {
-    let PreparedWindow { workspace, backup_folder, user_data, settings, window_decorations, extension_tests, .. } = prepared;
+    let PreparedWindow { workspace, backup_folder, user_data, settings, theme, window_decorations, extension_tests, .. } = prepared;
     // Same size as the reference capture in port/tools/reference/ref-screenshot, so pixel diffs line up.
     let mut bounds = Bounds::centered(None, size(px(1024.), px(768.)), cx);
     // A half-point origin (an odd display height, e.g. 1650 px over screen sharing) makes the drawable 1 point taller.
@@ -884,7 +918,8 @@ fn window_options(prepared: &PreparedWindow, ui: Option<windows_state::UiState>,
     let (display_id, window_bounds) = ui.and_then(|ui| windows_state::window_bounds(ui, cx)).map_or((None, default_bounds), |(display, bounds)| (Some(display), bounds));
     // window.ts `WindowMinimumSize`.
     let window_min_size = Some(size(px(400.), px(270.)));
-    let options = WindowOptions { window_bounds: Some(window_bounds), display_id, titlebar: Some(titlebar), app_owns_titlebar_drag: true, window_min_size, app_id: crate::app_icon::window_app_id(), icon: crate::app_icon::window_icon(), focus: !minimized, window_decorations: *window_decorations, ..Default::default() };
+    // KWin's ext-background-effect draws the blur under the theme's translucent colors.
+    let options = WindowOptions { window_background: theme.window_background(), window_bounds: Some(window_bounds), display_id, titlebar: Some(titlebar), app_owns_titlebar_drag: true, window_min_size, app_id: crate::app_icon::window_app_id(), icon: crate::app_icon::window_icon(), focus: !minimized, window_decorations: *window_decorations, ..Default::default() };
     (options, minimized, simple_full_screen)
 }
 
@@ -991,6 +1026,7 @@ fn build_workbench(prepared: PreparedWindow, window: &mut Window, cx: &mut gpui:
         cx.quit();
     }
     workbench.restore_profile_state(storage.profile.clone(), application_storage);
+    workbench.start_kwin_blur(cx);
     workbench.restore_workspace_state(storage.workspace.clone());
     workbench.workspace_trust = workspace_trust;
     workbench.shared_storage = shared_storage;
@@ -1265,6 +1301,26 @@ fn last_session_windows(user_data: &Path, cli_paths: bool, opens_documents: bool
     windows
 }
 
+/// windowsMainService.ts `doOpen`: open files in the restored empty window that already owns their hot-exit
+/// backup. If a backup is not in the saved window list, let the new window recover it as usual.
+fn reuse_startup_backup(user_data: &Path, startup: &mut WindowRequest, restored: &mut Vec<windows_state::WindowState>) {
+    let owner = |backup: String| restored.iter().position(|window| {
+        window.workspace.is_none() && window.folder.is_none()
+            && window.backup_path.as_deref().and_then(Path::file_name).is_some_and(|name| name == backup.as_str())
+    });
+    if startup.workspace.is_none()
+        && !startup.files.is_empty()
+        && !restored.is_empty()
+        && let Some(owners) = backups::empty_window_backups(user_data).into_iter().map(owner).collect::<Option<Vec<_>>>()
+        && let Some(&index) = owners.first()
+    {
+        let window = restored.remove(index);
+        startup.backup_folder = window.backup_path;
+        // The file was asked for, so its window does not come back minimized.
+        startup.ui = window.ui.map(|ui| windows_state::UiState { minimized: false, ..ui });
+    }
+}
+
 /// windowsMainService.ts `doOpen` of a window of the last session: its workspace file, else its folder by URI
 /// (`resolveOpenable`), with its empty window backup folder and its state.
 fn restored_request(window: windows_state::WindowState) -> WindowRequest {
@@ -1289,6 +1345,49 @@ fn a_finder_launch_restores_the_last_session_only_with_preserve() {
     assert_eq!(restored_with("preserve"), [folder]);
     assert_eq!(restored_with("all"), []);
     std::fs::remove_dir_all(&user_data).unwrap();
+}
+
+#[test]
+fn a_file_startup_reuses_only_the_window_that_owns_its_backup() {
+    use workbench::command_line::{FileToOpen, FilesToOpen};
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let dir = std::env::temp_dir().join(format!("rscode-startup-backup-{}-{nanos:x}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let home = |id: &str| dir.join("Backups").join(id);
+    let draft = uri::Uri::parse("untitled:Untitled-1").unwrap();
+    let backed_up = |id: &str| {
+        backups::register(&dir, "emptyWindows", json!({ "backupFolder": id }));
+        windows_state::WindowState { backup_path: Some(home(id)), ..Default::default() }
+    };
+    let recovered = windows_state::WindowState {
+        ui: Some(windows_state::UiState { mode: windows_state::NORMAL, display: None, x: 10., y: 20., width: 800., height: 600., minimized: true }),
+        ..backed_up("after-last-session")
+    };
+    let old = backed_up("last-session");
+    let mut restored = vec![old.clone()];
+    backups::write(&home("after-last-session"), &draft, "", None, b"recovered").unwrap();
+    let files = FilesToOpen {
+        open: vec![FileToOpen { path: "requested.ts".into(), line: None, column: None }],
+        wait_marker: Some("wait".into()),
+        ..Default::default()
+    };
+    let mut startup = WindowRequest { files: files.clone(), ..Default::default() };
+    reuse_startup_backup(&dir, &mut startup, &mut restored);
+    assert!(startup.backup_folder.is_none(), "an older empty window must not shadow an unlisted backup");
+    assert_eq!(restored, [old.clone()]);
+
+    backups::write(&home("last-session"), &draft, "", None, b"older").unwrap();
+    let mut restored = vec![recovered.clone()];
+    reuse_startup_backup(&dir, &mut startup, &mut restored);
+    assert!(startup.backup_folder.is_none(), "no other window recovers the unlisted backup");
+    assert_eq!(restored, [recovered.clone()]);
+
+    restored.push(old.clone());
+    reuse_startup_backup(&dir, &mut startup, &mut restored);
+    let shown = recovered.ui.map(|ui| windows_state::UiState { minimized: false, ..ui });
+    assert_eq!((startup.backup_folder, startup.ui, startup.files), (recovered.backup_path, shown, files));
+    assert_eq!(restored, [old]);
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// windowsMainService.ts `open` with `addRecentlyOpened`: the window's folder or workspace and its file.
@@ -1387,7 +1486,7 @@ fn apply_shell_env(_force_disable: bool, _user_data: &Path) -> Option<String> {
 }
 
 /// The built-in extensions: `VSCODE_GPUI_EXTENSIONS` (a checkout's set) or `<app root>/extensions`, then the dev
-/// system extensions and, run from a checkout, the port's own (port/extensions, which a package copies into `extensions`).
+/// system extensions and, run from a checkout, the port's own (extensions/builtin, which a package copies into `extensions`).
 pub(crate) fn scan_system_extensions(app_root: &Path) -> anyhow::Result<Vec<ScannedExtension>> {
     let extensions_dir = std::env::var_os("VSCODE_GPUI_EXTENSIONS").map(PathBuf::from).unwrap_or_else(|| app_root.join("extensions"));
     let mut extensions = scan_builtin_extensions(&extensions_dir)?;
@@ -1395,7 +1494,7 @@ pub(crate) fn scan_system_extensions(app_root: &Path) -> anyhow::Result<Vec<Scan
     let names = lists.into_iter().flatten().filter_map(|extension| extension["name"].as_str());
     extensions.extend(exthost::scan::scan_dev_system_extensions(app_root, names)?);
     if !product::is_bundled(app_root) {
-        extensions.extend(scan_builtin_extensions(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../port/extensions")))?);
+        extensions.extend(scan_builtin_extensions(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../extensions/builtin")))?);
     }
     Ok(extensions)
 }
@@ -1403,9 +1502,10 @@ pub(crate) fn scan_system_extensions(app_root: &Path) -> anyhow::Result<Vec<Scan
 #[test]
 fn a_checkout_run_scans_the_port_extensions() {
     let ids: Vec<String> = scan_system_extensions(Path::new(env!("VSCODE_SRC"))).unwrap().into_iter().map(|extension| extension.id).collect();
-    assert!(ids.iter().any(|id| id == "rscode.apache") && ids.iter().any(|id| id == "rscode.blood") && ids.iter().any(|id| id == "rscode.dotenv-intellisense"), "{ids:?}");
     // CFactory IDE (FR-017): the cfactory-ide-defaults overlay ships its themes and configuration defaults.
-    assert!(ids.iter().any(|id| id == "cfly.cfactory-ide-defaults"), "{ids:?}");
+    for port_extension in ["rscode.apache", "rscode.blood", "rscode.dotenv-intellisense", "rokartur.intl-peek", "cfly.cfactory-ide-defaults"] {
+        assert!(ids.iter().any(|id| id == port_extension), "{port_extension} in {ids:?}");
+    }
 }
 
 /// `os.homedir()`: a Windows session started from Explorer has `USERPROFILE` but no `HOME`.

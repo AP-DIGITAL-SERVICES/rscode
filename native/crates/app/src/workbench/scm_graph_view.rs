@@ -332,7 +332,7 @@ impl Workbench {
         let graph = &self.scm_graph;
         let handle = provider.handle;
         let scroll_top = -f32::from(graph.scroll.offset().y);
-        let view = scroll_top - 110.0..scroll_top + f32::from(window.viewport_size().height);
+        let view = scroll_top - 110.0..scroll_top + self.pane_body_height(SCM_HISTORY_VIEW, window);
         let space = |height: f32| div().h(px(height)).flex_none().into_any_element();
         let mut rows: Vec<gpui::AnyElement> = Vec::new();
         let mut top = 0.;

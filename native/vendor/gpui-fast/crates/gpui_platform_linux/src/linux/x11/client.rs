@@ -1898,6 +1898,11 @@ impl X11Client {
         state.clipboard_item.replace(item);
     }
 
+    /// The X11 clipboard serves selection requests on a thread of its own, and GTK on X11 needs no mirror.
+    pub(crate) fn mirror_clipboard(&self, _item: gpui::ClipboardItem) -> Option<String> {
+        None
+    }
+
     pub(crate) fn write_clipboard_format(&self, format: &str, data: Vec<u8>, beside_text: bool) {
         let mut state = self.0.borrow_mut();
         let text = match beside_text {
@@ -3076,6 +3081,17 @@ mod tests {
         }
 
         panic!("test keymap should support a non-locked secondary layout");
+    }
+
+    #[test]
+    fn dead_acute_does_not_type_the_us_bracket() {
+        let keymap = test_keymap("br");
+        let keycode = keymap.key_by_name("AD11").unwrap();
+        let state = xkbc::State::new(&keymap);
+        for modifiers in [gpui::Modifiers::default(), gpui::Modifiers::control()] {
+            let key = keystroke_from_xkb(&state, modifiers, keycode);
+            assert_eq!((key.key.as_str(), key.key_char), ("dead_acute", None));
+        }
     }
 
     #[test]

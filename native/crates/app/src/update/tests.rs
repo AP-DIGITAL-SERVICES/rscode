@@ -416,3 +416,26 @@ fn fetch_feed_reads_the_status_and_body_of_a_local_feed() {
     assert_eq!(fetch_feed(&url).unwrap(), (200, b"{\n}\n".to_vec()));
     server.join().unwrap();
 }
+
+#[test]
+fn a_refused_feed_is_explained_in_the_display_language() {
+    let _pack = crate::nls::test_pack::set(crate::nls::test_pack::gaps("de"));
+    let refused = |status, value: Value| {
+        parse_feed(FEED, status, value.to_string().as_bytes(), PLATFORM, &build()).unwrap_err().to_string()
+    };
+    let valid = || serde_json::from_slice::<Value>(&entry("bbbb", 2_000)).unwrap();
+    assert_eq!(refused(500, valid()), "Der Server hat 500 zurückgegeben");
+    assert_eq!(parse_feed(FEED, 200, b"<html>", PLATFORM, &build()).unwrap_err().to_string(), "Der Updatefeed ist kein JSON");
+    let mut feed = valid();
+    feed["platforms"][PLATFORM]["sha256"] = json!("ab");
+    assert_eq!(refused(200, feed), "Der Updatefeed enthält keinen SHA-256-Hash");
+    let mut feed = valid();
+    feed["platforms"][PLATFORM]["url"] = json!("http://example.com/a.zip");
+    assert_eq!(refused(200, feed), "Die Update-URL muss https verwenden: http://example.com/a.zip");
+    let mut feed = valid();
+    feed["version"] = json!("next");
+    assert_eq!(refused(200, feed), "Die Version next des Updates ist keine semantische Version");
+    let mut feed = valid();
+    feed["version"] = json!("1.148.0.x");
+    assert_eq!(refused(200, feed), "Die Releasenummer x des Updates ist keine nicht negative ganze Zahl");
+}
