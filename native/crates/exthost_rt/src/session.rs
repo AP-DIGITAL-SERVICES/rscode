@@ -1613,6 +1613,57 @@ mod tests {
         }
     }
 
+    /// The async-settlement tests' guest: `host_call` parks every call under a fixed call id, and
+    /// `take_host_settlements` yields one queued outcome once the test pushes it — the async host-call
+    /// shape the parent's facade produces, driven by hand so the settle path is exercised directly.
+    #[derive(Clone, Default)]
+    struct ParkGuest {
+        interrupts: Arc<std::sync::atomic::AtomicUsize>,
+        queued: Arc<std::sync::Mutex<Vec<(u32, bool, String)>>>,
+    }
+
+    impl ParkGuest {
+        /// Queues one settlement the next `take_host_settlements` drain will yield.
+        fn queue_settlement(&self, call_id: u32, ok: bool, payload: Value) {
+            self.queued
+                .lock()
+                .unwrap()
+                .push((call_id, ok, payload.to_string()));
+        }
+    }
+
+    impl crate::guest::GuestRuntime for ParkGuest {
+        fn activate(
+            &mut self,
+            _extension: &crate::guest::ExtensionDescription,
+            _event: &str,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        fn deactivate(&mut self, _id: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        fn interrupt(&mut self) {
+            self.interrupts
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+
+        fn take_host_settlements(&mut self) -> Vec<(u32, bool, String)> {
+            std::mem::take(&mut *self.queued.lock().unwrap())
+        }
+
+        fn host_call(
+            &mut self,
+            _proxy: &str,
+            _method: &str,
+            _args_json: &str,
+        ) -> anyhow::Result<Option<String>> {
+            Ok(Some(json!({ "settled": false, "callId": 1 }).to_string()))
+        }
+    }
+
     /// A cancellable request on the wire: the parent's codec, the parent's request id space.
     fn wire_request(req: u32, method: &str, args: Vec<Value>, cancellable: bool) -> Vec<u8> {
         exthost::rpc::encode(&exthost::rpc::Message::Request {
@@ -1724,6 +1775,75 @@ mod tests {
         assert_eq!(error["$isError"], true);
         assert_eq!(error["name"], "Canceled");
         assert_eq!(error["message"], "Canceled");
+    }
+
+    /// The corrected async-settlement path (task 22, §5.4): a facade host call that parks and settles
+    /// later must route its reply through `answer`/`answer_err`, so the request leaves the cancellation
+    /// registry — a direct `Client` reply would leave it registered and a late `Cancel` would then
+    /// interrupt work that already finished. Covers the ok and the error settlement. Fails without the
+    /// fix (the late cancel would reach the guest).
+    fn late_cancel_after_async_settlement_is_a_no_op(ok: bool) {
+        let (mut session, _inbound, peer, mut reader) = pair(HOST_VERSION);
+        let guest = ParkGuest::default();
+        session.set_guest(Box::new(guest.clone()));
+        assert_eq!(read_payload(&peer, &mut reader), [MESSAGE_READY]);
+        session
+            .step(&serde_json::to_vec(&test_init(HOST_VERSION)).unwrap())
+            .unwrap();
+        assert_eq!(read_payload(&peer, &mut reader), [MESSAGE_INITIALIZED]);
+
+        // A cancellable request whose facade handler parks: it is acknowledged, and no reply crosses yet.
+        session
+            .step(&wire_request(50, "ExtHostPark.$wait", vec![json!(1)], true))
+            .unwrap();
+        let ack = read_payload(&peer, &mut reader);
+        assert!(matches!(
+            exthost::rpc::decode(&ack).unwrap(),
+            exthost::rpc::Message::Acknowledged { req: 50 }
+        ));
+
+        // The async work settles: queued, then drained on the next step. The unrelated cancel drives the
+        // drain and must not touch request 50.
+        guest.queue_settlement(1, ok, json!({ "answer": 1 }));
+        session
+            .step(&exthost::rpc::encode(&exthost::rpc::Message::Cancel {
+                req: 999,
+            }))
+            .unwrap();
+        let reply = read_payload(&peer, &mut reader);
+        match exthost::rpc::decode(&reply).unwrap() {
+            exthost::rpc::Message::ReplyOk { req, .. } => {
+                assert!(ok, "a failed settlement must not reply ok");
+                assert_eq!(req, 50);
+            }
+            exthost::rpc::Message::ReplyErr { req, .. } => {
+                assert!(!ok, "a successful settlement must not reply an error");
+                assert_eq!(req, 50);
+            }
+            other => panic!("unexpected settle reply: {other:?}"),
+        }
+
+        // The request left the registry: a late Cancel is upstream's no-op — the guest is not interrupted.
+        session
+            .step(&exthost::rpc::encode(&exthost::rpc::Message::Cancel {
+                req: 50,
+            }))
+            .unwrap();
+        assert_eq!(
+            guest.interrupts.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "a request settled through the async path forgets its cancel"
+        );
+    }
+
+    #[test]
+    fn late_cancel_after_a_successful_async_settlement_is_a_no_op() {
+        late_cancel_after_async_settlement_is_a_no_op(true);
+    }
+
+    #[test]
+    fn late_cancel_after_a_failed_async_settlement_is_a_no_op() {
+        late_cancel_after_async_settlement_is_a_no_op(false);
     }
 
     /// FR-005's cancellation half (task 15): a cancel interrupts only its own request's guest route — the

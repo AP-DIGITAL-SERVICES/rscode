@@ -55,6 +55,21 @@ pub unsafe fn load_addon(path: &Path, env: napi_env) -> Result<LoadedAddon, Load
 
     // SAFETY: `env` is the live host env and `register` is a valid addon entry point.
     let result = unsafe { register(env, exports) };
+
+    // A register function that throws (`napi_throw_error`) leaves a pending JS exception and usually
+    // returns NULL. Returning its exports anyway would hand JavaScript the exports of a failed
+    // registration while the exception stays pending — Node's loader treats a pending exception as a
+    // failed load. Check it *before* the NULL fallback, so the fallback only applies to a clean NULL.
+    let mut pending = false;
+    // SAFETY: `env` is a live `napi_env`; the out-param is a valid local.
+    let status = crate::shim::napi_is_exception_pending(env, &mut pending);
+    if status != crate::types::napi_ok {
+        return Err(LoadError::Pending(status));
+    }
+    if pending {
+        return Err(LoadError::Registration);
+    }
+
     // The register function may return the exports object, or NULL after populating the object it was
     // handed (Node's loader tolerates both and falls back to the passed-in exports); only a NULL return
     // *with* an untouched exports object would be an empty module, which is still a valid load.
@@ -73,6 +88,11 @@ pub enum LoadError {
     Open(libloading::Error),
     Symbol(libloading::Error),
     CreateObject(crate::types::napi_status),
+    /// The addon's `napi_register_module_v1` left a pending exception; the caller rethrows that
+    /// exception (it is still set on the context) rather than wrapping it in a loader error.
+    Registration,
+    /// Querying the pending-exception state itself failed.
+    Pending(crate::types::napi_status),
 }
 
 impl std::fmt::Display for LoadError {
@@ -81,6 +101,8 @@ impl std::fmt::Display for LoadError {
             LoadError::Open(e) => write!(f, "failed to open addon: {e}"),
             LoadError::Symbol(e) => write!(f, "missing napi_register_module_v1: {e}"),
             LoadError::CreateObject(s) => write!(f, "failed to create exports object: status {s}"),
+            LoadError::Registration => write!(f, "addon registration threw"),
+            LoadError::Pending(s) => write!(f, "failed to query the pending exception: status {s}"),
         }
     }
 }

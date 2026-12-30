@@ -56,7 +56,9 @@
         return out;
     }
 
-    const utf8Decoder = new TextDecoder('utf-8', { fatal: false });
+    // `ignoreBOM: true` keeps a leading U+FEFF: Node's `parse('x=%EF%BB%BFa')` yields its `x` as
+    // '\uFEFFa', not 'a'. A default decoder strips the BOM from every percent-decoded run.
+    const utf8Decoder = new TextDecoder('utf-8', { fatal: false, ignoreBOM: true });
 
     // Node's `unescapeBuffer`: `%XX` runs decode as UTF-8 (an invalid sequence becomes one U+FFFD
     // per the bytes it covered, TextDecoder's own replacement), and every other character is copied.

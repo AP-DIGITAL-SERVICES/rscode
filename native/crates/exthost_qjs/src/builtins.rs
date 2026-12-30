@@ -901,6 +901,9 @@ import('fs/promises').then(function (m) {
     assert.ok(deep.b === 'hello world', 'querystring + as space');
     assert.ok(deep.c === '&', 'querystring percent decode');
     assert.ok(qs.stringify({ a: 1, b: 'x y' }) === 'a=1&b=x%20y', 'querystring.stringify: ' + qs.stringify({ a: 1, b: 'x y' }));
+    // A leading U+FEFF survives decoding (Node keeps it; a BOM-stripping decoder drops it).
+    assert.ok(qs.parse('x=%EF%BB%BFa').x === '\uFEFFa', 'querystring parse BOM: ' + JSON.stringify(qs.parse('x=%EF%BB%BFa').x));
+    assert.ok(qs.unescape('left%EF%BB%BFright') === 'left\uFEFFright', 'querystring unescape BOM: ' + JSON.stringify(qs.unescape('left%EF%BB%BFright')));
 
     const timers = require('timers');
     assert.ok(typeof timers.setTimeout === 'function' && typeof timers.setImmediate === 'function', 'timers surface');
@@ -1259,6 +1262,14 @@ import('fs/promises').then(function (m) {
     if (!strictThrew) throw new Error('assert.strict.equal is not strict');
     assert.equal(1, '1');
 
+    // `assert.strict` is itself callable (Node's `assert.strict(value)` === `assert.strict.ok`); a
+    // plain object would make `assert.strict(true)` throw a TypeError.
+    if (typeof assert.strict !== 'function') throw new Error('assert.strict is not callable');
+    assert.strict(true);
+    var strictCallThrew = false;
+    try { assert.strict(false); } catch (e) { strictCallThrew = e.code === 'ERR_ASSERTION'; }
+    if (!strictCallThrew) throw new Error('assert.strict(false) did not raise AssertionError');
+
     globalThis.__assert_shim_ok = true;
 })()
 "#,
@@ -1391,6 +1402,20 @@ import('fs/promises').then(function (m) {
         if (!caught) throw new Error('https server half did not throw');
         if (caught.name !== 'UnsupportedBuiltin') throw new Error('https server half threw ' + caught.name);
         if (caught.code !== 'ERR_UNSUPPORTED_BUILTIN') throw new Error('https server half missing code');
+    }
+
+    // A non-`https:` effective URL is rejected with ERR_INVALID_PROTOCOL before any I/O — including
+    // when the plaintext URL arrives through `options.href`, which the input-only guard misses.
+    for (const attempt of [
+        function () { https.get('http://127.0.0.1/x'); },
+        function () { https.request('http://127.0.0.1/x'); },
+        function () { https.get('https://127.0.0.1/base', { href: 'http://127.0.0.1/next' }); },
+        function () { https.request({ protocol: 'http:', hostname: '127.0.0.1' }); },
+    ]) {
+        let caught = null;
+        try { attempt(); } catch (error) { caught = error; }
+        if (!caught) throw new Error('https accepted a plaintext effective URL');
+        if (caught.code !== 'ERR_INVALID_PROTOCOL') throw new Error('https plaintext rejection code: ' + caught.code);
     }
 })()
 "#,

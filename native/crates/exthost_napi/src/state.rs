@@ -399,9 +399,16 @@ pub unsafe fn free_env(env: napi_env) {
     // (Node-API env destruction order), after the cleanup hooks and before the env is dropped.
     if let Some(instance) = env_box.instance_data.take() {
         if let Some(finalize) = instance.finalize {
+            // Node gives the instance-data finalizer an implicit handle scope: temporary handles it
+            // creates (say `napi_create_string_utf8`) are released when it returns. Without one,
+            // `new_value` leaves the handle unrooted in the context and it leaks — the finalizer runs
+            // once, on the teardown path, so nothing else ever frees it.
+            let scope = env_box.open_scope(false);
             // SAFETY: finalize was registered through napi_set_instance_data as a valid function
             // pointer; `env` is still the live env pointer and `data` is its recorded payload.
             unsafe { finalize(env, instance.data, instance.finalize_hint) };
+            // SAFETY: `scope` is the scope opened immediately above and is still the current one.
+            unsafe { env_box.close_scope(scope) };
         }
     }
 }

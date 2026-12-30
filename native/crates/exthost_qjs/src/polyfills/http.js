@@ -274,6 +274,14 @@
 
     function ClientRequest(input, options, cb, protocol, defaultPort) {
         const args = normalizeArguments(input, options, protocol, defaultPort);
+        // The effective URL `normalizeArguments` folded together (`input`, `options.href`, the field
+        // overrides) is what `fetch` opens. The earlier `assertHttpsProtocol` only inspects the raw
+        // `input`/`options`, so `https.get('https://…', {href: 'http://…'})` would slip an `http:`
+        // effective URL past it and send credentials and a payload in the clear; reject the effective
+        // scheme here, before any header or body is written.
+        if (protocol === 'https:') {
+            assertEffectiveHttpsUrl(args.url);
+        }
         const self = this;
         this._requestUrl = args.url;
         this._requestMethod = args.method;
@@ -526,6 +534,18 @@
                 error.code = 'ERR_INVALID_PROTOCOL';
                 throw error;
             }
+        }
+    }
+
+    // The same guard on the *effective* URL `normalizeArguments` produced: any non-`https:` scheme is
+    // rejected with Node's `ERR_INVALID_PROTOCOL` and message shape, so an `http:` reached through
+    // `options.href` cannot carry an `https` client's headers over plaintext.
+    function assertEffectiveHttpsUrl(url) {
+        const match = /^([a-z][a-z0-9+.-]*):/i.exec(url);
+        if (match && match[1].toLowerCase() !== 'https') {
+            const error = new Error(`Protocol "${match[1].toLowerCase()}:" not supported. Expected "https:"`);
+            error.code = 'ERR_INVALID_PROTOCOL';
+            throw error;
         }
     }
 
