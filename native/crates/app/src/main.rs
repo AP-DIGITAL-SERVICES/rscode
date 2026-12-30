@@ -187,10 +187,24 @@ use languages::Languages;
 use theme::load_theme;
 use workbench::Workbench;
 
+/// Chromium sets `NSWindow.allowsAutomaticWindowTabbing` to NO for the whole app (a browser window is never
+/// folded into another window as a native tab); Electron shells inherit it, and upstream VS Code only opts a
+/// window back into native tabs through `window.nativeTabs` (`windows.ts` sets `tabbingIdentifier`). GPUI leaves
+/// the AppKit default (YES), so with the macOS "Prefer tabs" preference an auxiliary window — cfly.cfactory's
+/// Agent Manager, or "Move Editor into New Window" — is shown as a tab of the main window instead of its own
+/// window. Opting out makes every window stand alone, as in VS Code (port/notes.md "Native macOS window tabs").
+#[cfg(target_os = "macos")]
+fn disable_automatic_window_tabbing() {
+    let mtm = objc2::MainThreadMarker::new().expect("main runs on the main thread");
+    objc2_app_kit::NSWindow::setAllowsAutomaticWindowTabbing(false, mtm);
+}
+
 fn main() -> anyhow::Result<()> {
     perf::mark("code/didStartMain");
     #[cfg(target_os = "macos")]
     app_cef::initialize();
+    #[cfg(target_os = "macos")]
+    disable_automatic_window_tabbing();
     let args: Vec<String> = std::env::args().collect();
     let cli_start = cli::is_cli_start(std::env::var_os("ELECTRON_RUN_AS_NODE").is_some(), &args);
     if !cli_start {

@@ -17,6 +17,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::TcpStream;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -41,6 +42,15 @@ struct Session {
     commands: Sender<Value>,
 }
 
+/// Stable view-id → CEF page-target assignments shared by every session thread. URL-only lookup is ambiguous when
+/// two tabs show the same site; once assigned, another view can never adopt the same page target.
+#[derive(Default)]
+struct TargetAssignments {
+    by_view: HashMap<String, String>,
+}
+
+type SharedTargetAssignments = Arc<Mutex<TargetAssignments>>;
+
 /// The broker owns one proxy thread per extension session, each with its own websocket to CEF's
 /// browser endpoint (upstream's per-connection group proxy).
 pub struct CdpBroker {
@@ -50,6 +60,7 @@ pub struct CdpBroker {
     /// The browser target's title, the product name the workbench reports (upstream's browser
     /// target carries it).
     browser_title: String,
+    assignments: SharedTargetAssignments,
 }
 
 impl CdpBroker {
@@ -60,6 +71,7 @@ impl CdpBroker {
             events,
             receiver,
             browser_title: browser_title.to_owned(),
+            assignments: Arc::default(),
         }
     }
 
@@ -83,10 +95,11 @@ impl CdpBroker {
         let url = browser_url.to_owned();
         let view_id = view_id.to_owned();
         let browser_title = self.browser_title.clone();
+        let assignments = self.assignments.clone();
         let thread_id = session_id.clone();
         std::thread::Builder::new()
             .name(format!("cdp-{session_id}"))
-            .spawn(move || run_session(&url, &view_id, &browser_title, commands_rx, events, thread_id))?;
+            .spawn(move || run_session(&url, &view_id, &browser_title, assignments, commands_rx, events, thread_id))?;
         self.sessions.insert(session_id, Session { commands });
         Ok(())
     }
@@ -135,8 +148,9 @@ struct Proxy {
     tab_url: String,
     /// Stamped into forwarded targetInfos as `vscodeBrowserViewId`.
     view_id: String,
-    /// The tab's page target, resolved lazily from discovery (empty url picks the first page).
+    /// The tab's page target, resolved lazily from discovery and shared with the broker's other sessions.
     tab_target: Option<String>,
+    assignments: SharedTargetAssignments,
     /// Every target the browser endpoint announced, by targetId.
     /// The browser target's title (the product name).
     browser_title: String,
@@ -207,12 +221,19 @@ enum Route {
 }
 
 impl Proxy {
+    #[cfg(test)]
     fn new(tab_url: &str, view_id: &str, browser_title: &str) -> Self {
+        Self::with_assignments(tab_url, view_id, browser_title, Arc::default())
+    }
+
+    fn with_assignments(tab_url: &str, view_id: &str, browser_title: &str, assignments: SharedTargetAssignments) -> Self {
+        let tab_target = assignments.lock().unwrap().by_view.get(view_id).cloned();
         Self {
             tab_url: tab_url.to_owned(),
             view_id: view_id.to_owned(),
             browser_title: browser_title.to_owned(),
-            tab_target: None,
+            tab_target,
+            assignments,
             targets: HashMap::new(),
             sessions: HashMap::new(),
             browser_sessions: HashSet::new(),
@@ -269,22 +290,49 @@ impl Proxy {
         }
         match &self.tab_target {
             Some(tab) => info["targetId"].as_str() == Some(tab.as_str()),
-            // Unresolved yet (empty-url tab): the first page seen becomes the tab's.
-            None => true,
+            None => {
+                let id = info["targetId"].as_str().unwrap_or_default();
+                self.url_matches(info["url"].as_str().unwrap_or_default()) && self.target_available(id)
+            }
         }
     }
 
-    /// Resolve the tab's page from a freshly seen target, as upstream's group picks its view.
-    fn resolve_tab(&mut self, info: &Value) {
-        if info["type"].as_str() != Some("page") || self.tab_target.is_some() {
+    fn url_matches(&self, url: &str) -> bool {
+        url == self.tab_url || (self.tab_url.is_empty() && url == "about:blank")
+    }
+
+    fn target_available(&self, target_id: &str) -> bool {
+        self.assignments.lock().unwrap().by_view.iter().all(|(view, assigned)| view == &self.view_id || assigned != target_id)
+    }
+
+    /// Resolve this view's page from the targets seen so far. Exact URL matches win; an initially blank CEF target
+    /// is safe only when it is the sole unassigned candidate. Assignment is shared, so duplicate URLs and multiple
+    /// empty tabs still produce distinct sessions instead of every session attaching to the first page.
+    fn resolve_tab(&mut self) {
+        if self.tab_target.is_some() {
             return;
         }
-        // CEF keeps the target's url empty until the navigation commits, so a pending about:blank
-        // tab shows as "": take it on sight, the way upstream's group adopts its view's target.
-        let url = info["url"].as_str().unwrap_or_default();
-        let url_matches = self.tab_url.is_empty() || url.is_empty() || url == self.tab_url;
-        if url_matches {
-            self.tab_target = info["targetId"].as_str().map(str::to_owned);
+        // Selection and insertion are one critical section: two session threads that start together for duplicate
+        // URLs must not both observe the same target as available.
+        let mut assignments = self.assignments.lock().unwrap();
+        if let Some(target) = assignments.by_view.get(&self.view_id).cloned() {
+            self.tab_target = Some(target);
+            return;
+        }
+        let mut pages: Vec<(String, String)> = self
+            .targets
+            .values()
+            .filter(|info| info["type"].as_str() == Some("page"))
+            .filter_map(|info| Some((info["targetId"].as_str()?.to_owned(), info["url"].as_str().unwrap_or_default().to_owned())))
+            .filter(|(target, _)| assignments.by_view.values().all(|assigned| assigned != target))
+            .collect();
+        pages.sort();
+        let exact = pages.iter().find(|(_, url)| self.url_matches(url)).map(|(target, _)| target.clone());
+        let blank = pages.iter().filter(|(_, url)| url.is_empty()).map(|(target, _)| target.clone()).collect::<Vec<_>>();
+        let target = exact.or_else(|| (blank.len() == 1).then(|| blank[0].clone()));
+        if let Some(target) = target {
+            assignments.by_view.insert(self.view_id.clone(), target.clone());
+            self.tab_target = Some(target);
         }
     }
 
@@ -503,12 +551,18 @@ impl Proxy {
             .collect()
     }
 
-    /// Record a target from the wire, resolving the tab's page on first sight.
+    /// Record a target from the wire and try to resolve this view's page.
     fn note_target(&mut self, info: &Value) {
+        self.record_target(info);
+        self.resolve_tab();
+    }
+
+    /// Insert without resolving: a seed list is resolved only after all its entries are present, so its first blank
+    /// entry cannot win before the other tabs are known.
+    fn record_target(&mut self, info: &Value) {
         if let Some(target_id) = info["targetId"].as_str() {
             self.targets.insert(target_id.to_owned(), info.clone());
         }
-        self.resolve_tab(info);
     }
 
     /// Handle a message from CEF: bookkeeping, then the events to forward.
@@ -520,8 +574,9 @@ impl Proxy {
                 if let Some(target_infos) = message["result"]["targetInfos"].as_array() {
                     let infos: Vec<Value> = target_infos.to_vec();
                     for info in &infos {
-                        self.note_target(info);
+                        self.record_target(info);
                     }
+                    self.resolve_tab();
                     for info in &infos {
                         out.extend(self.announce_created(info));
                     }
@@ -617,6 +672,7 @@ impl Proxy {
                 // The map entry is the dedupe: CEF reports a dying target once per agent, so a
                 // repeated `targetDestroyed` for a target already gone is dropped.
                 let Some(info) = self.targets.remove(&target_id) else { return out };
+                self.assignments.lock().unwrap().by_view.retain(|_, assigned| assigned != &target_id);
                 if self.in_group(&info) {
                     for subscriber in self.discover.clone() {
                         let to = (subscriber != ROOT_SESSION_ID).then_some(subscriber.as_str());
@@ -873,7 +929,7 @@ fn browser_ws_on(port: u16) -> anyhow::Result<String> {
 /// The session thread: connect to the browser endpoint, seed target discovery, then proxy
 /// messages both ways until either side closes. A failure at any point is terminal: the channel
 /// closes and the next `send` reports the session closed.
-fn run_session(browser_url: &str, view_id: &str, browser_title: &str, commands: Receiver<Value>, events: Sender<CdpEvent>, session_id: String) {
+fn run_session(browser_url: &str, view_id: &str, browser_title: &str, assignments: SharedTargetAssignments, commands: Receiver<Value>, events: Sender<CdpEvent>, session_id: String) {
     // Retry briefly: the debugging server can accept the TCP connection before it is ready to
     // answer the HTTP GET (an EAGAIN race inside `http_get_json` already retries a bare WouldBlock).
     let deadline = Instant::now() + Duration::from_secs(2);
@@ -884,7 +940,7 @@ fn run_session(browser_url: &str, view_id: &str, browser_title: &str, commands: 
             Err(_) => return,
         }
     };
-    relay(&ws_url, browser_url, view_id, browser_title, commands, events, session_id);
+    relay(&ws_url, browser_url, view_id, browser_title, assignments, commands, events, session_id);
 }
 
 /// `run_session` against a chosen port, for tests.
@@ -893,11 +949,12 @@ fn run_session_on(port: u16, browser_url: &str, view_id: &str, browser_title: &s
     let Ok(ws_url) = browser_ws_on(port) else {
         return;
     };
-    relay(&ws_url, browser_url, view_id, browser_title, commands, events, session_id);
+    relay(&ws_url, browser_url, view_id, browser_title, Arc::default(), commands, events, session_id);
 }
 
 /// Shuttle messages both ways on the browser endpoint's websocket until either side closes.
-fn relay(ws_url: &str, browser_url: &str, view_id: &str, browser_title: &str, commands: Receiver<Value>, events: Sender<CdpEvent>, session_id: String) {
+#[allow(clippy::too_many_arguments, reason = "the relay carries independent transport, identity, and shared assignment channels")]
+fn relay(ws_url: &str, browser_url: &str, view_id: &str, browser_title: &str, assignments: SharedTargetAssignments, commands: Receiver<Value>, events: Sender<CdpEvent>, session_id: String) {
         // Retry briefly: the CEF helper can take a moment to open the debugging port.
         let deadline = Instant::now() + Duration::from_secs(2);
         let mut socket = loop {
@@ -914,7 +971,7 @@ fn relay(ws_url: &str, browser_url: &str, view_id: &str, browser_title: &str, co
         // Loopback-only broker: TLS variants never occur.
         _ => {}
     }
-    let mut proxy = Proxy::new(browser_url, view_id, browser_title);
+    let mut proxy = Proxy::with_assignments(browser_url, view_id, browser_title, assignments);
     // Always-on discovery seeds the target map; the extension's own `Target.setDiscoverTargets`
     // subscriptions only gate what is forwarded (upstream's per-session subscription state).
     // CEF's DevTools agent attaches asynchronously after the 101: a frame that arrives in the
@@ -1189,6 +1246,47 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_url_tabs_keep_distinct_shared_target_assignments() {
+        let assignments = SharedTargetAssignments::default();
+        let first_target = json!({ "targetId": "A", "type": "page", "url": "https://example.com/same", "title": "Same", "attached": false, "canAccessOpener": false });
+        let second_target = json!({ "targetId": "B", "type": "page", "url": "https://example.com/same", "title": "Same", "attached": false, "canAccessOpener": false });
+        let mut first = Proxy::with_assignments("https://example.com/same", "view-1", "Test", assignments.clone());
+        first.note_target(&first_target);
+        first.note_target(&second_target);
+        let mut second = Proxy::with_assignments("https://example.com/same", "view-2", "Test", assignments.clone());
+        second.note_target(&first_target);
+        second.note_target(&second_target);
+        let first_again = Proxy::with_assignments("https://example.com/same", "view-1", "Test", assignments);
+        assert_eq!(first.tab_target.as_deref(), Some("A"));
+        assert_eq!(second.tab_target.as_deref(), Some("B"));
+        assert_eq!(first_again.tab_target.as_deref(), Some("A"), "another session of the same tab reuses its target");
+        let Route::Respond(first_listing) = first.on_request(&json!({ "id": 1, "method": "Target.getTargets" })) else { panic!("the first tab lists its target") };
+        let Route::Respond(second_listing) = second.on_request(&json!({ "id": 1, "method": "Target.getTargets" })) else { panic!("the second tab lists its target") };
+        assert_eq!(first_listing["result"]["targetInfos"].as_array().unwrap()[0]["targetId"], "A");
+        assert_eq!(second_listing["result"]["targetInfos"].as_array().unwrap()[0]["targetId"], "B");
+    }
+
+    #[test]
+    fn unique_empty_tab_urls_select_their_own_targets() {
+        let assignments = SharedTargetAssignments::default();
+        let first_url = "data:text/html,new-tab#view-1";
+        let second_url = "data:text/html,new-tab#view-2";
+        let mut first = Proxy::with_assignments(first_url, "view-1", "Test", assignments.clone());
+        let mut second = Proxy::with_assignments(second_url, "view-2", "Test", assignments);
+        for info in [
+            json!({ "targetId": "A", "type": "page", "url": first_url, "title": "New Tab", "attached": false, "canAccessOpener": false }),
+            json!({ "targetId": "B", "type": "page", "url": second_url, "title": "New Tab", "attached": false, "canAccessOpener": false }),
+        ] {
+            first.record_target(&info);
+            second.record_target(&info);
+        }
+        first.resolve_tab();
+        second.resolve_tab();
+        assert_eq!(first.tab_target.as_deref(), Some("A"));
+        assert_eq!(second.tab_target.as_deref(), Some("B"));
+    }
+
+    #[test]
     fn browser_sessions_attach_and_discover_without_cef() {
         let mut proxy = Proxy::new("", "view-1", "Test");
         // attachToBrowserTarget is root-only: a browser session's call is rejected. The attach is
@@ -1234,7 +1332,7 @@ mod tests {
         let (events, events_rx) = channel::<CdpEvent>();
         std::thread::spawn(move || {
             let ws_url = std::env::var("CDP_PROBE_URL").unwrap_or_else(|_| browser_ws_on(port).expect("browser_ws_on"));
-            relay(&ws_url, "about:blank", "probe-view", "Test", commands_rx, events, "probe".to_owned());
+            relay(&ws_url, "about:blank", "probe-view", "Test", Arc::default(), commands_rx, events, "probe".to_owned());
         });
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut native_seen = 0;

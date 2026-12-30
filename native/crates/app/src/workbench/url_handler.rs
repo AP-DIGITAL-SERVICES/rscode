@@ -5,7 +5,7 @@ use crate::nls::localize_key;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-pub use exthost::session::URL_PROTOCOL;
+pub use exthost::session::url_protocol;
 use gpui::{AsyncWindowContext, Context, PromptLevel, WeakEntity, Window};
 use serde_json::{Value, json};
 
@@ -60,7 +60,7 @@ impl Workbench {
     /// `ElectronURLListener`: a url the system hands the app, or `--open-url`.
     pub fn open_protocol_url(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Ok(uri) = Uri::parse(url) else { return };
-        if uri.scheme != URL_PROTOCOL {
+        if uri.scheme != url_protocol() {
             return;
         }
         cx.spawn_in(window, async move |workbench, cx| {
@@ -331,7 +331,7 @@ mod tests {
         let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
         let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), settings, crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
         workbench.update(cx, |workbench, _| workbench.update_setting("security.promptForLocalFileProtocolHandling", json!(false)));
-        cx.cx.update(|cx| open_system_url(format!("{URL_PROTOCOL}://file{}:2:1", url_path(&file)), cx));
+        cx.cx.update(|cx| open_system_url(format!("{}://file{}:2:1", url_protocol(), url_path(&file)), cx));
         cx.run_until_parked();
         let opened = workbench.read_with(cx, |workbench, _| workbench.editors.active().map(|editor| (editor.document().path.clone(), editor.selections[0].start().line)));
         assert_eq!(opened, Some((fs_path_of(&file), 1)));
@@ -426,7 +426,7 @@ mod tests {
         let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
         let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), settings, crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
         workbench.update(cx, |workbench, _| workbench.update_setting("security.promptForLocalFileProtocolHandling", json!(false)));
-        let url = format!("{URL_PROTOCOL}://file{}:2:1?windowId=_blank", url_path(&file));
+        let url = format!("{}://file{}:2:1?windowId=_blank", url_protocol(), url_path(&file));
         workbench.update_in(cx, |workbench, window, cx| workbench.open_protocol_url(&url, window, cx));
         cx.run_until_parked();
         assert!(workbench.read_with(cx, |workbench, _| workbench.editors.active().is_none()), "this window opens nothing");
@@ -449,7 +449,7 @@ mod tests {
         let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
         let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), settings, crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
         workbench.update(cx, |workbench, _| workbench.update_setting("security.promptForLocalFileProtocolHandling", json!(false)));
-        let link = format!("{URL_PROTOCOL}://file{}:2:1", url_path(&file));
+        let link = format!("{}://file{}:2:1", url_protocol(), url_path(&file));
         workbench.update_in(cx, |workbench, window, cx| workbench.open_webview_link(&link, &json!(false), window, cx));
         cx.run_until_parked();
         let opened = workbench.read_with(cx, |workbench, _| workbench.editors.active().map(|editor| editor.document().path.clone()));
@@ -470,7 +470,7 @@ mod tests {
         workbench.update_in(cx, |workbench, window, cx| {
             workbench.register_uri_handler(7, "Pub.Ext", "Pub Ext");
             workbench.confirm_extension("pub.ext");
-            workbench.open_webview_link(&format!("{URL_PROTOCOL}://pub.ext/callback?code=1"), &json!(false), window, cx);
+            workbench.open_webview_link(&format!("{}://pub.ext/callback?code=1", url_protocol()), &json!(false), window, cx);
         });
         cx.run_until_parked();
         let handled: Vec<Value> = receiver.try_iter().filter(|message| message.method == "$handleExternalUri").map(|message| message.args[0].clone()).collect();

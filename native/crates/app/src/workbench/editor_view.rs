@@ -201,7 +201,7 @@ impl Workbench {
         !self.playground_active()
             && !(scheme == WEBVIEW_PANEL_SCHEME && self.custom_editor_resource(&document.path).is_none())
             && !self.active_notebook_resource().is_some_and(|(scheme, _)| scheme == "untitled")
-            && !matches!(scheme, super::extension_editor::EXTENSION_EDITOR_SCHEME | super::welcome_page::WALKTHROUGH_SCHEME | super::disassembly_view::DISASSEMBLY_SCHEME | SEARCH_EDITOR_SCHEME | crate::output::OUTPUT_SCHEME | "untitled" | TERMINAL_EDITOR_SCHEME)
+            && !matches!(scheme, super::extension_editor::EXTENSION_EDITOR_SCHEME | super::welcome_page::WALKTHROUGH_SCHEME | super::disassembly_view::DISASSEMBLY_SCHEME | super::browser_uri::SCHEME | SEARCH_EDITOR_SCHEME | crate::output::OUTPUT_SCHEME | "untitled" | TERMINAL_EDITOR_SCHEME)
             && self.editors.active_multi_diff().is_none()
     }
 
@@ -532,7 +532,10 @@ impl Workbench {
                     let toggled_icon = toggled.and_then(|toggled| toggled.icon.clone()).map(crate::menus::CommandIcon::Codicon);
                     let icon = toggled_icon.as_ref().or(self.command_icons.get(id));
                     let toggled_background = self.theme.color("actionBar.toggledBackground").unwrap_or(self.color("inputOption.activeBackground"));
-                    let button = self.command_button_with_icon(id, icon, title, resource.clone(), foreground, cx).when(toggled.is_some(), |button| button.bg(toggled_background));
+                    let button = self
+                        .command_button_with_icon(id, icon, title, resource.clone(), foreground, cx)
+                        .when(id == "workbench.action.browser.newTab", |button| button.debug_selector(|| "browser-new-tab".into()))
+                        .when(toggled.is_some(), |button| button.bg(toggled_background));
                     actions.push((item.order, self.title_action(bar, &actions.len().to_string(), button, cx)));
                 }
                 // layoutActions.ts: the only workbench submenu here, with its `Codicon.gear` icon.

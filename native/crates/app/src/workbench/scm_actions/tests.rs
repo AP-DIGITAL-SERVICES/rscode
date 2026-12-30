@@ -221,6 +221,31 @@ fn contributed_scm_title_submenus_stay_nested_in_more_actions(cx: &mut TestAppCo
     });
 }
 
+/// scmInput.ts `SCMInputWidgetToolbar`: the SCM input row's context carries `scmProvider`, so the `scm/inputBox`
+/// menu's `inline` group (an extension's commit action, e.g. cfly's Generate Commit Message, `when: scmProvider ==
+/// git`) is selected for the row and drawn inside the input.
+#[gpui::test]
+fn the_scm_input_box_selects_a_scm_inputbox_menu_action(cx: &mut TestAppContext) {
+    use crate::menus::{Entry, MenuItem};
+    let (workbench, _receiver, cx) = workbench_in("scm-inputbox-menu", cx);
+    request(&workbench, cx, "$registerSourceControl", register(0, "/w/repo"));
+    workbench.update_in(cx, |workbench, window, _cx| {
+        workbench.menus.push(MenuItem {
+            menu: MenuId::ScmInputBox,
+            entry: Entry::Command { id: "cfactory.generateCommitMessage".into(), precondition: None, toggled: None, alt: None },
+            title: "Generate Commit Message".into(),
+            group: "inline".into(),
+            order: 0.,
+            when: crate::contextkey::Expr::deserialize("scmProvider == git"),
+        });
+        let provider = workbench.scm.model.providers.first().expect("the git source control registers");
+        let context = workbench.scm_context(provider, None, None, window);
+        let items = workbench.toolbar_primary_items(MenuId::ScmInputBox, &context);
+        assert_eq!(items.len(), 1, "the scm/inputBox action is selected for the git provider");
+        assert!(matches!(&items[0].entry, Entry::Command { id, .. } if id == "cfactory.generateCommitMessage"));
+    });
+}
+
 /// panecomposite.ts `getSecondaryActions`: Changes alone in Source Control (Graph hidden) puts the Views submenu and
 /// a separator before its own "..." actions.
 #[gpui::test]

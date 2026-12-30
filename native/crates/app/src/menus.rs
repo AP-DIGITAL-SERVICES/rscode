@@ -747,6 +747,9 @@ const WORKBENCH_MENUS: &[Row] = &[
     // editor.contribution.ts: the editor title's `...` (its groups but `navigation`). Lock Group is a title icon in an
     // editor window and Maximize Group needs several groups.
     (MenuId::EditorTitle, Some(MenuId::DiffEditorViewSubmenu), "", "Diff View", "1_diff", 10., Some("isInDiffEditor && !isSessionsWindow"), None),
+    // browserTabManagementFeatures.ts: only the Agents window gets a second New Tab icon here. The regular window
+    // already has the standard Add Tab button, whose menu includes New Integrated Browser.
+    (MenuId::EditorTitle, None, "workbench.action.browser.newTab", "New Tab", "navigation", 1., Some("activeEditor == 'workbench.editor.browser' && isSessionsWindow"), None),
     // multiDiffEditor/browser/actions.ts: Toggle Files, a split button (`isSplitButton: { excludePrimaryActionFromDropdown: true }`).
     (MenuId::EditorTitle, Some(MenuId::MultiDiffEditorFileListToggle), "", "Files View & Position", "navigation", 100001., Some("activeEditor == 'multiDiffEditor' && multiDiffEditorFileListAvailable && !isSessionsWindow"), None),
     (MenuId::EditorTitle, None, "workbench.action.showEditorsInGroup", "Show Opened Editors", "3_open", 10., Some("!editorPartModal"), None),
@@ -774,10 +777,11 @@ const WORKBENCH_MENUS: &[Row] = &[
     (MenuId::EmptyEditorGroupContext, None, "workbench.action.splitEditorRight", "Split Right", "2_split", 40., None, None),
     (MenuId::EmptyEditorGroupContext, None, "workbench.action.newEmptyEditorWindow", "New Window", "3_window", 10., None, None),
     (MenuId::EmptyEditorGroupContext, None, "workbench.action.closeGroup", "Close", "5_close", 10., Some("multipleEditorGroups"), None),
-    // newTabButtonActions.ts: the add tab button's entries. The integrated browser's (order 4) and the chat's are of
-    // features the port has not (browserView is removed, chat is the extension's).
+    // newTabButtonActions.ts and browserTabManagementFeatures.ts: the add tab button's entries (chat is the
+    // extension's).
     (MenuId::EditorTabsBarAddTab, None, "workbench.action.files.newUntitledFileFromNewTabButton", "New Untitled Text File", "navigation", 1., Some("config.workbench.editor.newTabButton"), None),
     (MenuId::EditorTabsBarAddTab, None, "workbench.action.files.newMarkdownDocumentFromNewTabButton", "New Markdown Document", "navigation", 2., Some("config.workbench.editor.newTabButton"), None),
+    (MenuId::EditorTabsBarAddTab, None, "workbench.action.browser.open.fromNewTabButton", "New Integrated Browser", "navigation", 4., Some("config.workbench.editor.newTabButton"), None),
     // fileActions.contribution.ts, terminalMenus.ts and editor.contribution.ts: the tab bar's context menu.
     (MenuId::EditorTabsBarContext, None, "workbench.action.files.newUntitledFile", "New Text File", "1_file", 10., None, None),
     (MenuId::EditorTabsBarContext, None, "workbench.action.quickOpen", "Open File...", "1_file", 20., None, None),
@@ -1387,6 +1391,9 @@ pub fn command_icons(extensions: &[ScannedExtension]) -> std::collections::HashM
     icons.insert("multiDiffEditor.toggleFileList".to_string(), CommandIcon::Codicon("list-flat".into()));
     // debugIcons.ts `debugInspectMemory`.
     icons.insert("workbench.debug.viewlet.action.viewMemory".to_string(), CommandIcon::Codicon("debug-inspect-memory".into()));
+    // browserTabManagementFeatures.ts: New Tab and the generic Add Tab menu's Integrated Browser entry.
+    icons.insert("workbench.action.browser.newTab".to_string(), CommandIcon::Codicon("add".into()));
+    icons.insert("workbench.action.browser.open.fromNewTabButton".to_string(), CommandIcon::Codicon("globe".into()));
     // localHistory.ts `LOCAL_HISTORY_ICON_RESTORE`.
     icons.insert("workbench.action.localHistory.restoreViaEditor".to_string(), CommandIcon::Codicon("check".into()));
     icons.insert("workbench.files.action.acceptLocalChanges".to_string(), CommandIcon::Codicon("check".into()));

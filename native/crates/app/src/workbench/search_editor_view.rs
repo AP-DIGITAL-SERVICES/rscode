@@ -145,6 +145,7 @@ impl Workbench {
             None if editor.document().scheme == super::welcome_page::WALKTHROUGH_SCHEME => self.walkthrough_editor_name(&editor.document().path),
             None if editor.document().scheme == super::disassembly_view::DISASSEMBLY_SCHEME => crate::nls::localize_key(Some("vs/workbench/contrib/debug/common/disassemblyViewInput#disassemblyInputName"), "Disassembly").into_owned(),
             None if editor.document().scheme == super::terminal_editor::TERMINAL_EDITOR_SCHEME => self.terminal_editor_name(&editor.document().path),
+            None if editor.document().scheme == super::browser_uri::SCHEME => self.browser_editor_name(&editor.document().path).unwrap_or_else(|| editor.document().name()),
             None if editor.document().scheme == super::modal_editor_group::PREFERENCES_EDITOR_SCHEME => match editor.document().path.to_str() {
                 Some(super::modal_editor_group::SETTINGS_EDITOR_PATH) => crate::nls::localize_key(Some("vs/workbench/services/preferences/common/preferencesEditorInput#settingsEditor2InputName"), "Settings").into_owned(),
                 Some(super::modal_editor_group::PROFILES_EDITOR_PATH) => crate::nls::localize_key(Some("vs/workbench/contrib/userDataProfile/browser/userDataProfilesEditor#userDataProfiles"), "Profiles").into_owned(),

@@ -774,6 +774,8 @@ impl Workbench {
                 super::welcome_page::WALKTHROUGH_SCHEME => "gettingStartedPage",
                 super::disassembly_view::DISASSEMBLY_SCHEME => "workbench.debug.disassemblyView",
                 _ if self.active_notebook_editor().is_some() => "workbench.editor.notebook",
+                // browserEditorInput.ts `BrowserViewEditorId`: the browser's Cmd/Ctrl+T and editor-title actions.
+                super::browser_uri::SCHEME => super::browser_tabs::BROWSER_EDITOR_ID,
                 // editor.contribution.ts: `TextResourceEditor` shows `UntitledTextEditorInput`.
                 "untitled" => "workbench.editors.textResourceEditor",
                 // textfiles.ts `TEXT_FILE_EDITOR_ID`.

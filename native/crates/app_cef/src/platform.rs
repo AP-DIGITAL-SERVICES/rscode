@@ -7,20 +7,21 @@ use std::sync::OnceLock;
 use cef::{
     api_hash, args::Args, browser_host_create_browser_sync, execute_process, initialize as cef_initialize,
     library_loader::LibraryLoader, sys, wrap_app, wrap_browser_process_handler,
-    wrap_client, wrap_display_handler, wrap_life_span_handler, App, Browser, BrowserProcessHandler,
+    wrap_client, wrap_display_handler, wrap_life_span_handler, wrap_load_handler, App, Browser, BrowserProcessHandler,
     BrowserSettings, CefString, CefStringList, Client, CommandLine, DisplayHandler, Frame,
     ImplApp, ImplBrowser, ImplBrowserProcessHandler, ImplBrowserHost, ImplClient, ImplDisplayHandler,
-    ImplFrame, ImplLifeSpanHandler, LifeSpanHandler, Rect, Settings, WindowInfo,
-    WrapApp, WrapBrowserProcessHandler, WrapClient, WrapDisplayHandler, WrapLifeSpanHandler,
+    ImplFrame, ImplLifeSpanHandler, ImplLoadHandler, LifeSpanHandler, LoadHandler, Rect, Settings, WindowInfo,
+    WrapApp, WrapBrowserProcessHandler, WrapClient, WrapDisplayHandler, WrapLifeSpanHandler, WrapLoadHandler,
 };
 use cef::ImplCommandLine as _;
 use cef::rc::Rc as _;
-use gpui::{Bounds, Pixels, Window};
+use gpui::{Bounds, NativeView, Pixels, Window};
 use objc2::Message as _;
 use objc2::rc::Retained;
 use objc2_app_kit::NSView;
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use std::ptr::NonNull;
 
 thread_local! {
     /// The client built in `on_context_initialized`, stashed so the workbench can create browsers.
@@ -117,6 +118,10 @@ wrap_client! {
         fn display_handler(&self) -> Option<cef::DisplayHandler> {
             Some(BrowserDisplayHandler::new(self.event_handler.clone()))
         }
+
+        fn load_handler(&self) -> Option<cef::LoadHandler> {
+            Some(BrowserLoadHandler::new(self.event_handler.clone()))
+        }
     }
 }
 
@@ -175,14 +180,14 @@ wrap_display_handler! {
             let Some(browser) = browser else { return };
             let id = browser.identifier();
             let url = url.map(|u| u.to_string()).unwrap_or_default();
-            (self.event_handler)(id, BrowserEvent { url, title: String::new(), favicon: None });
+            (self.event_handler)(id, BrowserEvent::Address { url });
         }
 
         fn on_title_change(&self, browser: Option<&mut Browser>, title: Option<&CefString>) {
             let Some(browser) = browser else { return };
             let id = browser.identifier();
             let title = title.map(|t| t.to_string()).unwrap_or_default();
-            (self.event_handler)(id, BrowserEvent { url: String::new(), title, favicon: None });
+            (self.event_handler)(id, BrowserEvent::Title { title });
         }
 
         fn on_favicon_urlchange(&self, browser: Option<&mut Browser>, icon_urls: Option<&mut CefStringList>) {
@@ -192,17 +197,38 @@ wrap_display_handler! {
                 let taken = std::mem::take(urls);
                 taken.into_iter().next()
             });
-            (self.event_handler)(id, BrowserEvent { url: String::new(), title: String::new(), favicon });
+            (self.event_handler)(id, BrowserEvent::Favicon { favicon });
         }
     }
 }
 
-/// An event from a CEF browser: navigation, title, or favicon change.
-#[derive(Clone, Debug, Default)]
-pub struct BrowserEvent {
-    pub url: String,
-    pub title: String,
-    pub favicon: Option<String>,
+wrap_load_handler! {
+    struct BrowserLoadHandler {
+        event_handler: std::rc::Rc<dyn Fn(i32, BrowserEvent)>,
+    }
+
+    impl LoadHandler {
+        // browserNavigationFeatures.ts: a load's `canGoBack`/`canGoForward` enable the address bar's Back and
+        // Forward; reported as the load finishes (CefLoadHandler::OnLoadingStateChange) alongside the navigation's
+        // `did-navigate` URL, as upstream's browserViewWorkbenchService reports both together.
+        fn on_loading_state_change(&self, browser: Option<&mut Browser>, _is_loading: ::std::os::raw::c_int, can_go_back: ::std::os::raw::c_int, can_go_forward: ::std::os::raw::c_int) {
+            let Some(browser) = browser else { return };
+            let id = browser.identifier();
+            (self.event_handler)(id, BrowserEvent::History { can_go_back: can_go_back != 0, can_go_forward: can_go_forward != 0 });
+        }
+    }
+}
+
+/// One CEF callback. Keeping its kind and payload together prevents an empty title or a history update from being
+/// mistaken for an empty address: only `Address` changes the address bar's URL.
+#[derive(Clone, Debug)]
+pub enum BrowserEvent {
+    Address { url: String },
+    Title { title: String },
+    Favicon { favicon: Option<String> },
+    /// The page's history after a committed navigation (`OnNavigationCommitted`); the address bar enables its Back
+    /// and Forward buttons from it.
+    History { can_go_back: bool, can_go_forward: bool },
 }
 
 /// Initialize CEF once per process. Must be called from the main thread before creating any
@@ -215,6 +241,19 @@ pub fn initialize() {
         }
         INITIALIZED.with(|i| *i.borrow_mut() = true);
     });
+}
+
+/// The directory CEF keeps its installation-wide data in: `<app bundle name>` under the user's Application
+/// Support, as Electron's `<AppName>` user data. See the `root_cache_path` setting in `try_initialize`.
+fn root_cache_path(exe: &std::path::Path) -> Option<std::path::PathBuf> {
+    // `<Name>.app/Contents/MacOS/<exe>` -> `<Name>.app`.
+    let bundle = exe.parent()?.parent()?.parent()?;
+    if bundle.extension()? != "app" {
+        return None;
+    }
+    let name = bundle.file_stem()?;
+    let home = std::env::var_os("HOME")?;
+    Some(std::path::PathBuf::from(home).join("Library/Application Support").join(name).join("CEF"))
 }
 
 fn try_initialize() -> bool {
@@ -263,6 +302,12 @@ fn try_initialize() -> bool {
         multi_threaded_message_loop: 0,
         external_message_pump: 1,
         remote_debugging_port: 9222,
+        // CEF's default `root_cache_path` is one `~/Library/Application Support/CEF/User Data` shared by every
+        // CEF app on the machine, and CEF 120+ takes a process singleton lock keyed on it: a second instance
+        // (another build, a copy of the app, or a leftover from a previous run) makes this one log "Opening in
+        // existing browser session" and defer to it, so its own browser view never appears. A per-app directory
+        // derived from the bundle name (as Electron uses `<AppName>`) keeps instances apart.
+        root_cache_path: root_cache_path(&exe).map(|path| CefString::from(path.to_string_lossy().as_ref())).unwrap_or_default(),
         framework_dir_path: path(framework_dir.as_ref()),
         resources_dir_path: path(resources.as_ref()),
         locales_dir_path: path(locales.as_ref()),
@@ -311,13 +356,42 @@ pub fn supported() -> bool {
 }
 
 /// A CEF browser rendered as a child NSView of a GPUI window.
+/// The `Browser` lives behind an `Rc` so the view can be cloned cheaply for a render pass
+/// (`BrowserPlace::Cef` in `browser_tabs`): closing on drop belongs to the holder, so only the last
+/// reference — the tab's surface — tears the browser down. Closing in the per-render clone's drop
+/// destroyed the browser right after its first paint, leaving the tab blank.
 pub struct BrowserView {
+    holder: std::rc::Rc<BrowserHolder>,
+}
+
+struct BrowserHolder {
     browser: Browser,
+    /// The GPUI element that composites the browser's `NSView` beneath the window's GPUI content, as
+    /// `webview/macos.rs` does: elements painted after it — the browser's address bar — cover it and take input.
+    /// `RefCell`: the workbench holds the view behind an `Rc` and reattaches it through `&self` when its editor
+    /// body moves windows. `None` while the element is being rebuilt (`reattach`).
+    element: RefCell<Option<NativeView>>,
+    /// The window `element` shows in: an element only resolves in the window that made it.
+    window: RefCell<Option<gpui::AnyWindowHandle>>,
 }
 
 impl Clone for BrowserView {
     fn clone(&self) -> Self {
-        Self { browser: self.browser.clone() }
+        Self { holder: self.holder.clone() }
+    }
+}
+
+impl Drop for BrowserHolder {
+    fn drop(&mut self) {
+        // A closed browser (see `BrowserView::live`): `on_before_close` already dropped its callback
+        // and count, and `identifier()` / `close_browser` on an invalid browser are not safe to call.
+        if self.browser.is_valid() == 0 {
+            return;
+        }
+        EVENT_CALLBACKS.with(|callbacks| callbacks.borrow_mut().remove(&self.browser.identifier()));
+        if let Some(host) = self.browser.host() {
+            host.close_browser(0);
+        }
     }
 }
 
@@ -350,12 +424,69 @@ impl BrowserView {
         )?;
         let id = browser.identifier();
         EVENT_CALLBACKS.with(|callbacks| callbacks.borrow_mut().insert(id, std::rc::Rc::new(on_event)));
-        // A fresh child browser starts hidden in CEF's book (see `place`): report it shown so it
-        // registers with the DevTools agent host even before the first layout pass.
-        if let Some(host) = browser.host() {
+        let view = BrowserView {
+            holder: std::rc::Rc::new(BrowserHolder { browser, element: RefCell::new(None), window: RefCell::new(None) }),
+        };
+        // The element is built lazily by `reattach` on the first paint (`NativeView::new` needs an active render
+        // pass): not here, outside prepaint. A fresh child browser starts hidden in CEF's book; report it shown so
+        // it registers with the DevTools agent host even before that first layout pass.
+        if let Some(host) = view.holder.browser.host() {
             host.was_hidden(0);
         }
-        Some(BrowserView { browser })
+        Some(view)
+    }
+
+    /// The GPUI element that shows the browser, for `browser_editor_body`'s `children(element …)`: GPUI places,
+    /// shows and z-orders it under the address bar. Mirrors `webview/macos.rs` `native_element`/`reattach`; a no-op
+    /// when the browser is already this window's element.
+    pub fn reattach(&self, window: &mut Window, cx: &mut ::gpui::App) -> bool {
+        let handle = Window::window_handle(window);
+        if self.holder.window.borrow().is_some_and(|current| current == handle) && self.holder.element.borrow().is_some() {
+            return true;
+        }
+        if !self.live() {
+            return false;
+        }
+        let Some(host) = self.holder.browser.host() else { return false };
+        let native = host.window_handle();
+        if native.is_null() {
+            return false;
+        }
+        // SAFETY: CEF's window handle on macOS is the browser's NSView, retained by CEF while the browser is open.
+        // This is called on the main thread.
+        let view: &NSView = unsafe { &*(native as *mut NSView) };
+        let window_handle = Window::window_handle(window);
+        // An old frame can still hold an element clone. Drop ours so GPUI detaches the view before re-wrapping it.
+        self.holder.element.replace(None);
+        // `set_as_child` put the view directly under GPUI's view: a raw child view paints on top of GPUI over the
+        // whole window and swallows the address bar's input. Take it out so `NativeView::new` can composite it
+        // beneath the chrome instead. CEF retains the view; `NativeView::new` re-adds it under GPUI's control.
+        // SAFETY: the view is live (CEF retains it) and this runs on the main thread.
+        if unsafe { view.superview() }.is_some() {
+            view.removeFromSuperview();
+        }
+        // SAFETY: CEF retains the view and it has no superview, removed above on the main thread. GPUI controls its
+        // frame, visibility and superview until the last clone of the element drops.
+        match unsafe { NativeView::new(NonNull::from(view).cast(), window, cx) } {
+            Ok(element) => {
+                self.holder.element.replace(Some(element));
+                self.holder.window.replace(Some(window_handle));
+                // A hidden CEF browser pauses rendering and skips the DevTools agent host (see `place`): report it shown.
+                if let Some(host) = self.holder.browser.host() {
+                    host.was_hidden(0);
+                }
+                true
+            }
+            Err(_) => {
+                self.holder.window.replace(None);
+                false
+            }
+        }
+    }
+
+    /// The element that shows the browser in the window's content, or `None` while it is being rebuilt.
+    pub fn element(&self) -> Option<NativeView> {
+        self.holder.element.borrow().clone()
     }
 
     /// Move/resize the browser to `bounds` in window coordinates.
@@ -363,7 +494,7 @@ impl BrowserView {
         if !self.live() {
             return;
         }
-        let Some(host) = self.browser.host() else { return };
+        let Some(host) = self.holder.browser.host() else { return };
         let handle = host.window_handle();
         if handle.is_null() {
             return;
@@ -389,7 +520,7 @@ impl BrowserView {
         // never shows up in `Target.getTargets`). Child windows inherit the parent's state, and a
         // view created hidden leaves the browser hidden even after `setHidden(false)` on the
         // NSView — the host must be told explicitly (`was_hidden(0)` is CEF's "was shown").
-        if let Some(host) = self.browser.host() {
+        if let Some(host) = self.holder.browser.host() {
             host.was_hidden(0);
         }
     }
@@ -398,7 +529,7 @@ impl BrowserView {
         if !self.live() {
             return;
         }
-        let Some(host) = self.browser.host() else { return };
+        let Some(host) = self.holder.browser.host() else { return };
         let handle = host.window_handle();
         if handle.is_null() {
             return;
@@ -413,7 +544,7 @@ impl BrowserView {
         if !self.live() {
             return;
         }
-        if let Some(host) = self.browser.host() {
+        if let Some(host) = self.holder.browser.host() {
             host.set_focus(1);
         }
     }
@@ -422,14 +553,33 @@ impl BrowserView {
         if !self.live() {
             return;
         }
-        if let Some(frame) = self.browser.main_frame() {
+        if let Some(frame) = self.holder.browser.main_frame() {
             frame.load_url(Some(&CefString::from(url)));
+        }
+    }
+
+    /// browserNavigationFeatures.ts `goBack` / `goForward` / `reload`: the address bar's history buttons.
+    pub fn go_back(&self) {
+        if self.live() {
+            self.holder.browser.go_back();
+        }
+    }
+
+    pub fn go_forward(&self) {
+        if self.live() {
+            self.holder.browser.go_forward();
+        }
+    }
+
+    pub fn reload(&self) {
+        if self.live() {
+            self.holder.browser.reload();
         }
     }
 
     /// The CEF browser identifier, used to pair event callbacks with this view.
     pub fn id(&self) -> i32 {
-        self.browser.identifier()
+        self.holder.browser.identifier()
     }
 
     /// Whether the CEF browser is still alive. `CefBrowser::IsValid()` returns false after
@@ -439,7 +589,7 @@ impl BrowserView {
     /// crashed in `NSView::frame` (an AppKit message to a dead object) because a later frame placed
     /// the closed browser.
     fn live(&self) -> bool {
-        self.browser.is_valid() != 0
+        self.holder.browser.is_valid() != 0
     }
 }
 
@@ -465,19 +615,5 @@ fn rect_from_bounds(bounds: Bounds<Pixels>) -> Rect {
         y: bounds.origin.y.as_f32() as i32,
         width: bounds.size.width.as_f32() as i32,
         height: bounds.size.height.as_f32() as i32,
-    }
-}
-
-impl Drop for BrowserView {
-    fn drop(&mut self) {
-        // A closed browser (see `live`): `on_before_close` already dropped its callback and count, and
-        // `identifier()` / `close_browser` on an invalid browser are not safe to call.
-        if !self.live() {
-            return;
-        }
-        EVENT_CALLBACKS.with(|callbacks| callbacks.borrow_mut().remove(&self.browser.identifier()));
-        if let Some(host) = self.browser.host() {
-            host.close_browser(0);
-        }
     }
 }

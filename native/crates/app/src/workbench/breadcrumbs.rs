@@ -99,7 +99,7 @@ impl Workbench {
 
     /// breadcrumbsControl.ts `update`: a merge editor's resource is its result (mergeEditorInput.ts).
     pub(super) fn breadcrumbs_possible(&self, editor: &crate::editor::OpenEditor) -> bool {
-        !matches!(editor.document().scheme.as_str(), "untitled" | super::terminal_editor::TERMINAL_EDITOR_SCHEME)
+        !matches!(editor.document().scheme.as_str(), "untitled" | super::terminal_editor::TERMINAL_EDITOR_SCHEME | super::browser_uri::SCHEME)
     }
 
     pub(super) fn breadcrumbs_visible(&self, editor: &crate::editor::OpenEditor) -> bool {

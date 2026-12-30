@@ -1362,6 +1362,16 @@ impl Workbench {
         let container = self.movable_view(SCM_CHANGES_VIEW).map_or(PaneContainer::Scm.container_id(), |view| self.view_container(&view));
         let in_panel = self.container_location(container) == super::layout::Part::Panel;
         let handle = provider.handle;
+        // scmInput.ts `SCMInputWidgetToolbar`: the `scm/inputBox` menu's inline group (`getFlatActionBarActions` of
+        // `MenuId.SCMInputBox`) as icon buttons inside the editor's right edge — an extension's commit action, e.g.
+        // cfly's "Generate Commit Message" (`when: scmProvider == git`). The input's provider context carries
+        // `scmProvider`, which the menu's `when` reads.
+        let input_actions = editing.then(|| {
+            let context = self.scm_context(provider, None, None, window);
+            (!self.toolbar_primary_items(MenuId::ScmInputBox, &context).is_empty()).then(|| {
+                self.inline_actions(MenuId::ScmInputBox, None, &context, vec![Self::provider_arg(provider)], self.foreground_or("input.foreground"), cx)
+            })
+        }).flatten();
         let field = div()
             .debug_selector(move || format!("scm-input-field-{handle}"))
             // The editor's content height inside the 1px border.
@@ -1371,13 +1381,15 @@ impl Workbench {
             .text_size(px(self.scm_input_font_size()))
             .flex()
             .items_start()
+            .gap(px(2.))
             .rounded(px(if in_panel { 4. } else { 2. }))
             .bg(self.color("input.background"))
             .text_color(self.color("input.foreground"))
             .border_1()
             .border_color(border.unwrap_or(gpui::transparent_black().into()))
             .cursor_text()
-            .child(input);
+            .child(div().flex_1().min_w_0().h_full().child(input))
+            .children(input_actions);
         let validation = provider.input.validation.clone().filter(|_| focused).map(|(message, kind)| {
             let key = ["error", "warning", "info"][kind.min(2) as usize];
             div()

@@ -1040,7 +1040,7 @@ impl Workbench {
             search_editors: HashMap::new(),
             search_editor_widget: search_editor_widget::SearchEditorWidget::new(cx),
             webview_panels: Default::default(),
-            browser_tabs: Default::default(),
+            browser_tabs: browser_tabs::BrowserTabs::new(cx),
             notebook_views: notebook_editor::NotebookViews::new(cx),
             notebook_variables: Default::default(),
             editor_type_controls: Default::default(),
@@ -1158,6 +1158,7 @@ impl Workbench {
         workbench.register_scm_actions();
         workbench.register_text_file_commands();
         workbench.register_add_tab_commands();
+        workbench.register_browser_commands();
         workbench.register_save_conflict_commands();
         workbench.register_cancel_operation_command();
         workbench.register_large_file_commands();

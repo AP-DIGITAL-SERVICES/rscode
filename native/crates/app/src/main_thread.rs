@@ -10,7 +10,7 @@ use exthost::extension_management::WindowExtensions;
 use exthost::main_thread::{MainThread, Path, serialized_error};
 use exthost::main_thread_files::{Providers, resource};
 use exthost::rpc::{Arg, Reply};
-use exthost::session::{CallResult, ForwardedRequest, Session, URL_PROTOCOL};
+use exthost::session::{CallResult, ForwardedRequest, Session, url_protocol};
 use files::FileSystem;
 use futures::channel::mpsc::UnboundedSender;
 use futures::channel::oneshot;
@@ -335,7 +335,7 @@ fn as_external_uri(session: &mut Session, uri: &Value) -> Result<Reply, Value> {
     if (Providers { session }).capabilities(&uri.scheme).is_none() {
         return Err(serialized_error(&format!("Could not resolve external URI: {}", uri.to_string(false))));
     }
-    Ok(Reply::Json(json!({ "$mid": 1, "scheme": URL_PROTOCOL, "path": "workspace", "query": uri.to_string(false) })))
+    Ok(Reply::Json(json!({ "$mid": 1, "scheme": url_protocol(), "path": "workspace", "query": uri.to_string(false) })))
 }
 
 fn uri_text(uri: &Value) -> String {

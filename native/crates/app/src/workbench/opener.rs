@@ -177,7 +177,7 @@ async fn open(workbench: &WeakEntity<Workbench>, target: Target, options: OpenOp
     if !options.open_external && open_folder_link(workbench, &uri, cx) {
         return true;
     }
-    if uri.scheme == super::url_handler::URL_PROTOCOL {
+    if uri.scheme == super::url_handler::url_protocol() {
         return super::url_handler::handle_url(workbench, uri, false, cx).await;
     }
     if external {

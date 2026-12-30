@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use exthost::session::{URL_PROTOCOL, VSBUFFER_KEY};
+use exthost::session::{VSBUFFER_KEY, url_protocol};
 use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedSender, unbounded};
 use gpui::{App, Bounds, Context, Div, Keystroke, Modifiers, Pixels, Window, canvas, div, prelude::*};
@@ -722,9 +722,9 @@ impl Workbench {
         let command = rest.split_once('?').map_or(rest, |(command, _)| command);
         let allow_commands = enable_command_uris == true || enable_command_uris.as_array().is_some_and(|ids| ids.iter().any(|id| id == command));
         let supported = match scheme {
-            "http" | "https" | "mailto" | URL_PROTOCOL => true,
+            "http" | "https" | "mailto" => true,
             "command" => allow_commands,
-            _ => false,
+            _ => scheme == url_protocol(),
         };
         if supported {
             let options = OpenOptions { allow_commands, from_workspace: true, contributed_openers: ContributedOpeners::Any, ..OpenOptions::default() };
