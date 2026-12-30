@@ -1,0 +1,32 @@
+#!/usr/bin/env perl
+# GNU timeout(1) core shim for port tools on machines without coreutils: `timeout <seconds> <cmd...>`
+# sends SIGTERM at the deadline (SIGKILL 2 s later) and exits 124 when it had to; otherwise the
+# command's own exit status, or 128+signal when the command died of one itself.
+use strict;
+use warnings;
+my $secs = shift @ARGV or die "usage: timeout <seconds> <cmd...>\n";
+die "usage: timeout <seconds> <cmd...>\n" unless @ARGV;
+my $timed_out = 0;
+my $pid = fork // die "fork: $!";
+# The child leads its own process group so the deadline reaches its descendants too; a bare
+# `kill $pid` left a spawned grandchild running past the timeout.
+if ($pid == 0) { setpgrp(0, 0); exec @ARGV or die "exec: $!" }
+local $SIG{ALRM} = sub { $timed_out = 1; kill 'TERM', -$pid; sleep 2; kill 'KILL', -$pid; };
+# The child is in its own group, so a terminal signal (Ctrl-C's SIGINT, a SIGTERM to us) reaches
+# only this wrapper: without forwarding, the wrapper would die and its SIGALRM would vanish, leaving
+# the command running with no deadline. Forward every interruption signal to the whole child group and
+# keep waiting for cleanup on the same group-wide deadline.
+for my $signal (qw(INT TERM HUP QUIT)) {
+    $SIG{$signal} = sub { kill $signal, -$pid; };
+}
+alarm $secs;
+# A forwarded signal interrupts waitpid (EINTR); retry until the child is actually reaped.
+while (1) {
+    my $got = waitpid($pid, 0);
+    last if $got == $pid;
+    last if $got == -1 && $! != 4; # 4 = EINTR
+}
+alarm 0;
+my $status = $?;
+exit 124 if $timed_out;
+exit($status & 127 ? 128 + ($status & 127) : $status >> 8);

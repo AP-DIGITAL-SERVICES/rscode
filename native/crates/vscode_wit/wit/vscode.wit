@@ -1,0 +1,469 @@
+// The versioned contract between RSCode's extension host and Rust-native
+// extensions (design §8.1, FR-015). This file is the single source of truth:
+// host (exthost_wasm / exthost_native) and SDK (rscode_sdk) bindings are both
+// generated from it, so they cannot drift.
+//
+// Versioning rules and the change process live in GOVERNANCE.md next to this
+// file (FR-017). The crate `vscode_wit` mirrors the package version below in
+// its `WIT_VERSION` constant; a test keeps them in lockstep.
+//
+// ## Shape (v0.1.0, mirrors the FR-008 Tier 1 surface)
+//
+// - Guest → host (world imports): one interface per Tier-1 domain — commands,
+//   window, webviews, workspace, workspace-fs, configuration, documents,
+//   editors, languages, scm, storage, secrets, output, env, process.
+// - Host → guest (world exports): `activate` / `deactivate` lifecycle plus
+//   event delivery and language-provider callbacks as exported interfaces.
+//   Streams/futures are outside the wasmtime-48 component-model envelope
+//   (WASI 0.2 ABI), so events are plain exported function calls; long
+//   guest→host transfers are repeated calls.
+// - Errors: every fallible call returns `result<_, types.error>`; the variant
+//   carries FR-006's named gaps (`capability-denied`, `not-implemented`) and
+//   cancellation (`cancelled`).
+// - Capabilities (design §8.2): the imports ARE the capabilities. The host's
+//   linker defines exactly the functions the manifest's `rscode.capabilities`
+//   grant; an undeclared call is an unsatisfied import at instantiation and is
+//   surfaced to the extension as `CapabilityDenied("<capability>")` — never a
+//   trap of the host or another guest. Gated functions are annotated
+//   `// capability: <name>` below.
+// - Positions and ranges are zero-based and counted in UTF-16 code units, the
+//   `vscode` API's wire unit; conversion happens at the guest API surface
+//   only (FR-004, C5).
+// - JSON payloads: unbounded values (command arguments/results, configuration
+//   values, storage values, webview messages) are `string`s carrying JSON.
+//   Typed WIT records are used wherever the shape is bounded.
+
+package rscode:vscode@0.1.0;
+
+/// Shared value types used across the Tier-1 interfaces.
+interface types {
+    /// The wire shape of every failure a guest can observe (FR-006: named
+    /// gaps, never a crash, hang, or silent no-op).
+    variant error {
+        /// The call needed a capability the extension's manifest does not
+        /// declare. The string names the capability, e.g. "process.spawn".
+        capability-denied(string),
+        /// The API is part of the tiered plan but not served by this host
+        /// build (the port's `not_ported` fallback). The string names the API.
+        not-implemented(string),
+        /// An argument failed validation (bad URI, out-of-range UTF-16
+        /// position, malformed JSON payload, …).
+        invalid-argument(string),
+        /// Underlying I/O failed (filesystem, socket, keychain).
+        io(string),
+        /// The operation was cancelled: its cancellation token fired or the
+        /// host is shutting down mid-call (design §5.4).
+        cancelled,
+        /// Anything else; the string is a log-oriented message.
+        other(string),
+    }
+
+    /// A zero-based line/character position in UTF-16 code units (FR-004).
+    record position {
+        line: u32,
+        character: u32,
+    }
+
+    /// A half-open [start, end) range of UTF-16 positions.
+    record range {
+        start: position,
+        end: position,
+    }
+
+    /// A VS Code URI string (`file:///…`, `untitled:…`, …).
+    type uri = string;
+
+    /// A workspace root.
+    record workspace-folder {
+        uri: uri,
+        name: string,
+    }
+
+    /// Where a configuration write lands.
+    enum configuration-target {
+        global,
+        workspace,
+        workspace-folder,
+    }
+
+    enum diagnostic-severity {
+        error,
+        warning,
+        information,
+        hint,
+    }
+
+    /// One diagnostic entry; `source` is the producer name shown in the UI.
+    record diagnostic {
+        range: range,
+        severity: diagnostic-severity,
+        message: string,
+        source: option<string>,
+    }
+
+    /// A single-document text replacement.
+    record text-edit {
+        range: range,
+        new-text: string,
+    }
+
+    /// How a document participates in a provider registration
+    /// (`list<document-filter>` is the `vscode` DocumentSelector).
+    record document-filter {
+        language: option<string>,
+        scheme: option<string>,
+    }
+
+    /// One completion entry; `insert-text` defaults to `label` when absent.
+    record completion-item {
+        label: string,
+        detail: option<string>,
+        insert-text: option<string>,
+    }
+
+    /// A rendered hover: markdown body plus the range it applies to.
+    record hover-content {
+        markdown: string,
+        range: option<range>,
+    }
+
+    /// A named source position (definition results, …).
+    record location {
+        uri: uri,
+        range: range,
+    }
+}
+
+/// Command registration and execution (FR-008 "commands").
+interface commands {
+    use types.{error};
+
+    /// Claim `name` for this extension; invocations arrive through the
+    /// exported `events.on-command`.
+    register: func(name: string) -> result<_, error>;
+    /// Release a previously registered command.
+    unregister: func(name: string) -> result<_, error>;
+    /// Execute any command known to the workbench. `args` and the success
+    /// value are JSON-encoded (`""` encodes a void result).
+    execute: func(name: string, args: list<string>) -> result<string, error>;
+}
+
+/// User-facing window interactions (FR-008 "window").
+interface window {
+    use types.{error};
+
+    /// Shows an information message; returns the picked item, or `none` when
+    /// dismissed.
+    show-information-message: func(message: string, items: list<string>) -> result<option<string>, error>;
+    /// Shows a warning message; returns the picked item, or `none` when
+    /// dismissed.
+    show-warning-message: func(message: string, items: list<string>) -> result<option<string>, error>;
+    /// Shows an error message; returns the picked item, or `none` when
+    /// dismissed.
+    show-error-message: func(message: string, items: list<string>) -> result<option<string>, error>;
+    /// Shows an input box; returns the entered text, or `none` when cancelled
+    /// by the user (a deliberate dismissal is not `error.cancelled`).
+    show-input-box: func(prompt: string, value: option<string>) -> result<option<string>, error>;
+    /// Sets a transient status-bar message for this extension.
+    set-status-bar-message: func(text: string) -> result<_, error>;
+}
+
+/// Webview panels (FR-008 "window/webviews").
+///
+/// capability: `webview` — the whole interface is absent unless the manifest
+/// declares it.
+interface webviews {
+    use types.{error};
+
+    /// A hosted webview panel. The host owns the panel; dropping the last
+    /// guest handle does not close the panel (use `dispose`).
+    resource webview-panel {
+        /// Posts a JSON-encoded message to the panel's script; `false` when
+        /// the panel is already disposed.
+        post-message: func(message: string) -> result<bool, error>;
+        /// Brings the panel to the front.
+        reveal: func() -> result<_, error>;
+        /// Closes and releases the panel.
+        dispose: func() -> result<_, error>;
+    }
+
+    /// Creates a visible panel of `view-type` with `title`.
+    create-webview-panel: func(view-type: string, title: string) -> result<webview-panel, error>;
+    /// Claims `view-type` so the host resolves matching views through this
+    /// extension's `events.on-webview-message` round trips.
+    register-webview-view-provider: func(view-type: string) -> result<_, error>;
+}
+
+/// Workspace structure queries (FR-008 "workspace").
+interface workspace {
+    use types.{error, uri, workspace-folder};
+
+    /// The open workspace roots, in trust order.
+    get-workspace-folders: func() -> result<list<workspace-folder>, error>;
+    /// The workspace's display name (`none` for an empty window).
+    get-name: func() -> option<string>;
+    /// capability: `workspace.fs.read`
+    /// Globs the workspace for files, capped at `max-results` when set.
+    find-files: func(glob: string, max-results: option<u32>) -> result<list<uri>, error>;
+}
+
+/// Filesystem access scoped to the workspace folders (FR-008 "workspace";
+/// design §8.2's preopen-backed half of the sandbox).
+interface workspace-fs {
+    use types.{error, uri};
+
+    enum file-type {
+        file,
+        directory,
+        symlink,
+        unknown,
+    }
+
+    record file-stat {
+        size: u64,
+        mtime-ms: u64,
+        file-type: file-type,
+    }
+
+    /// capability: `workspace.fs.read`
+    read-file: func(path: uri) -> result<list<u8>, error>;
+    /// capability: `workspace.fs.read`
+    stat: func(path: uri) -> result<file-stat, error>;
+    /// capability: `workspace.fs.read`
+    read-directory: func(path: uri) -> result<list<tuple<string, file-type>>, error>;
+    /// capability: `workspace.fs.write`
+    write-file: func(path: uri, contents: list<u8>) -> result<_, error>;
+    /// capability: `workspace.fs.write`
+    create-directory: func(path: uri) -> result<_, error>;
+    /// capability: `workspace.fs.write`
+    delete: func(path: uri) -> result<_, error>;
+}
+
+/// Settings read/write (FR-008 "configuration").
+interface configuration {
+    use types.{error, configuration-target};
+
+    /// Resolves a dotted key (`editor.fontSize`) across the configuration
+    /// chain; the value is JSON-encoded, `none` when unset.
+    get: func(key: string) -> result<option<string>, error>;
+    /// Writes a dotted key; `value-json` is JSON, `none` removes the key.
+    update: func(key: string, value-json: option<string>, target: configuration-target) -> result<_, error>;
+}
+
+/// The UTF-16 text-document mirror (FR-008 "documents", FR-004).
+interface documents {
+    use types.{error, uri};
+
+    /// A mirrored open document. Handles are reference-counted host-side; the
+    /// content is the host's mirror, so `get-text` agrees with every editor
+    /// showing the document.
+    resource text-document {
+        get-uri: func() -> uri;
+        get-version: func() -> u64;
+        get-language-id: func() -> string;
+        /// The full text. Line endings match the mirror (positions stay in
+        /// UTF-16 wire units regardless).
+        get-text: func() -> string;
+        line-count: func() -> u32;
+        /// The text of one zero-based line, without its line ending.
+        line-at: func(line: u32) -> result<string, error>;
+    }
+
+    /// Opens (or returns the mirror of) a document by URI.
+    open-text-document: func(uri: uri) -> result<text-document, error>;
+    /// Persists the document; `false` when the save was refused or the
+    /// document is untitled-without-target.
+    save-text-document: func(doc: borrow<text-document>) -> result<bool, error>;
+}
+
+/// Visible text editors and edit application (FR-008 "editors").
+interface editors {
+    use types.{error, uri, range, text-edit};
+    use documents.{text-document};
+
+    /// A visible editor. Each `document()` call returns a fresh owned handle
+    /// to the same mirrored document.
+    resource text-editor {
+        document: func() -> text-document;
+        get-selections: func() -> list<range>;
+        set-selections: func(selections: list<range>) -> result<_, error>;
+    }
+
+    /// The focused editor, `none` when no editor group has focus.
+    get-active-text-editor: func() -> option<text-editor>;
+    /// Opens `uri` in an editor and returns it.
+    show-text-document: func(uri: uri) -> result<text-editor, error>;
+    /// Applies replacements to a document (dirtying it like an edit in the
+    /// UI); `false` when the version raced — re-read and retry.
+    apply-text-edits: func(uri: uri, edits: list<text-edit>) -> result<bool, error>;
+}
+
+/// Language smarts: provider registration plus the diagnostics sink
+/// (FR-008 "languages"). Provider callbacks are the exported `providers`
+/// interface.
+interface languages {
+    use types.{error, uri, diagnostic, document-filter};
+
+    register-completion-provider: func(selector: list<document-filter>, trigger-characters: list<string>) -> result<_, error>;
+    register-hover-provider: func(selector: list<document-filter>) -> result<_, error>;
+    register-definition-provider: func(selector: list<document-filter>) -> result<_, error>;
+    /// Replaces `collection`'s entries for `uri`; a `none` URI clears the
+    /// whole collection.
+    set-diagnostics: func(collection: string, uri: option<uri>, diagnostics: list<diagnostic>) -> result<_, error>;
+}
+
+/// Source-control participation (FR-008 "SCM").
+interface scm {
+    use types.{error};
+
+    /// Claims a source-control id (label shown in the SCM view).
+    register-source-control: func(id: string, label: string) -> result<_, error>;
+    /// Releases a previously registered source control.
+    unregister-source-control: func(id: string) -> result<_, error>;
+    /// Replaces the source control's commit input-box value.
+    set-input-box-value: func(id: string, value: string) -> result<_, error>;
+    /// Sets the commit input-box placeholder text.
+    set-input-box-placeholder: func(id: string, placeholder: string) -> result<_, error>;
+}
+
+/// Per-extension key/value state (FR-008 "storage"). Values are
+/// JSON-encoded; both scopes persist across sessions.
+interface storage {
+    use types.{error};
+
+    enum scope {
+        global,
+        workspace,
+    }
+
+    /// Reads a key; `none` when unset.
+    get: func(scope: scope, key: string) -> result<option<string>, error>;
+    /// Writes a key; `none` removes it.
+    set: func(scope: scope, key: string, value: option<string>) -> result<_, error>;
+}
+
+/// The secret keychain (FR-008 "secrets").
+interface secrets {
+    use types.{error};
+
+    get: func(key: string) -> result<option<string>, error>;
+    set: func(key: string, value: string) -> result<_, error>;
+    delete: func(key: string) -> result<_, error>;
+}
+
+/// Output channels (FR-008 "output").
+interface output {
+    use types.{error};
+
+    /// Creates (or reuses) the extension's named channel.
+    create-output-channel: func(name: string) -> result<_, error>;
+    /// Appends text; the channel is created on first use when missing.
+    append: func(channel: string, text: string) -> result<_, error>;
+    clear: func(channel: string) -> result<_, error>;
+}
+
+/// Environment information (FR-008 "env").
+interface env {
+    /// A process environment variable; `none` when unset.
+    get-variable: func(name: string) -> option<string>;
+    /// The application name (e.g. "RSCode").
+    app-name: func() -> string;
+    /// Where the UI runs.
+    get-ui-kind: func() -> ui-kind;
+
+    /// The display language (e.g. "en").
+    language: func() -> string;
+
+    /// Where the UI runs.
+    enum ui-kind {
+        desktop,
+        web,
+    }
+}
+
+/// Attributed child processes (design §10.2: every spawn is supervised and
+/// reaped with the host).
+///
+/// capability: `process.spawn` — the whole interface is absent unless the
+/// manifest declares it.
+interface process {
+    use types.{error};
+
+    /// Spawns `program` as an attributed child of the host; returns its pid.
+    /// The process dies with the host by design §10.2's per-OS mechanism.
+    spawn: func(program: string, args: list<string>, cwd: option<string>) -> result<u32, error>;
+    /// Kills an attributed child by pid.
+    kill: func(pid: u32) -> result<_, error>;
+}
+
+/// Host → guest notifications (host calls these guest exports). The host
+/// treats every event function as optional: a guest that does not export a
+/// handler is simply not subscribed, which is what keeps guests built against
+/// an older minor version working when events are added (GOVERNANCE.md).
+interface events {
+    use types.{error, uri, range};
+    use documents.{text-document};
+    use webviews.{webview-panel};
+
+    /// A command registered through `commands.register` was invoked; `args`
+    /// are the caller's JSON values and the result is JSON-encoded back.
+    on-command: func(name: string, args: list<string>) -> result<string, error>;
+    on-did-open-text-document: func(doc: borrow<text-document>);
+    /// `doc` is already at its new version; `ranges` are the changed regions
+    /// of the previous version (empty list = full replacement).
+    on-did-change-text-document: func(doc: borrow<text-document>, ranges: list<range>);
+    on-did-close-text-document: func(doc: borrow<text-document>);
+    on-did-save-text-document: func(doc: borrow<text-document>);
+    /// Focus moved; `none` URI means no editor has focus.
+    on-did-change-active-text-editor: func(uri: option<uri>);
+    /// Configuration affecting `section` (dotted prefix) changed.
+    on-did-change-configuration: func(section: string);
+    /// A webview panel's script posted a JSON message.
+    on-webview-message: func(panel: borrow<webview-panel>, message: string);
+    /// A webview panel was disposed by the user or the workbench.
+    on-webview-dispose: func(panel: borrow<webview-panel>);
+}
+
+/// Host → guest provider requests (registered through `languages`). Each
+/// request maps to one registered provider; the host picks the guest by
+/// document selector.
+interface providers {
+    use types.{error, position, completion-item, hover-content, location};
+    use documents.{text-document};
+
+    provide-completion-items: func(doc: borrow<text-document>, position: position) -> result<list<completion-item>, error>;
+    provide-hover: func(doc: borrow<text-document>, position: position) -> result<option<hover-content>, error>;
+    provide-definition: func(doc: borrow<text-document>, position: position) -> result<list<location>, error>;
+}
+
+/// The Tier-1 extension world: what a Rust-native extension is — imports the
+/// host can satisfy (subject to capability gating) and exports the host
+/// calls into.
+world extension {
+    use types.{error};
+
+    /// Called once when the extension activates; a failure is reported as the
+    /// extension's activation error (FR-005) and leaves host and peers running.
+    export activate: func() -> result<_, error>;
+    /// Called on host shutdown / extension disable, best-effort.
+    export deactivate: func();
+
+    export events;
+    export providers;
+
+    import commands;
+    import window;
+    import webviews;
+    import workspace;
+    import workspace-fs;
+    import configuration;
+    import documents;
+    import editors;
+    import languages;
+    import scm;
+    import storage;
+    import secrets;
+    import output;
+    import env;
+    import process;
+}

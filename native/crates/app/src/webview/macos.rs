@@ -119,6 +119,15 @@ impl Native {
         self.view.clone()
     }
 
+    /// A browser tab's page: WKWebView loads `url` as its top-level document, as `web_view`'s first load does.
+    pub(super) fn navigate(&self, url: &str) {
+        let Some(nsurl) = objc2_foundation::NSURL::URLWithString(&NSString::from_str(url)) else { return };
+        let request = objc2_foundation::NSURLRequest::requestWithURL(&nsurl);
+        // SAFETY: `request` is a live NSURLRequest made above, and the view is on the main thread
+        // (`web_view` holds a MainThreadMarker).
+        unsafe { self.view.loadRequest(&request) };
+    }
+
     pub(super) fn hide(&self) {
         // GPUI hides an element's view in a frame that does not paint it.
         if self.window.is_some() || self.view.isHidden() {

@@ -56,6 +56,33 @@ fn quick_pick_items_describe_locale_current_and_installs() {
 }
 
 #[test]
+fn display_language_picker_entries_follow_the_language_pack() {
+    let _pack = crate::nls::test_pack::set(json!({
+        "vs/platform/languagePacks/common/languagePacks": { "currentDisplayLanguage": " (目前)" },
+        "vs/workbench/contrib/localization/common/localizationsActions": { "moreInfo": "詳細資訊" },
+    }));
+    let item = LanguageItem { locale: "zh-tw".into(), label: "中文(繁體)".into(), extension_id: Some("p.zh-hant".into()), gallery: None };
+    let entries = language_entries(&[english(), item], 0, "Installed");
+    let [_, Entry::Item(current), Entry::Item(traditional_chinese)] = entries.as_slice() else { panic!("a separator and two language items") };
+    assert_eq!(current.description.as_deref(), Some("(en) (目前)"));
+    assert_eq!(traditional_chinese.description.as_deref(), Some("(zh-tw)"));
+    assert_eq!(traditional_chinese.buttons[0].tooltip.as_deref(), Some("詳細資訊"));
+}
+
+#[test]
+fn display_language_restart_dialog_uses_the_language_pack_templates() {
+    let _pack = crate::nls::test_pack::set(json!({
+        "vs/workbench/services/localization/electron-browser/localeService": {
+            "restartDisplayLanguageMessage1": "要重新啟動 {0} 以切換到 {1} 嗎?",
+            "restartDisplayLanguageDetail1": "若要將顯示語言變更為 {0}，{1} 必須重新啟動。",
+        },
+    }));
+    let (message, detail) = restart_dialog_text("English");
+    assert_eq!(message, "要重新啟動 CFly Factory 以切換到 English 嗎?");
+    assert_eq!(detail, "若要將顯示語言變更為 English，CFly Factory 必須重新啟動。");
+}
+
+#[test]
 fn display_language_restart_preserves_the_language_name_when_reordered() {
     let _pack = crate::nls::test_pack::set(json!({
         "vs/workbench/services/localization/electron-browser/localeService": {

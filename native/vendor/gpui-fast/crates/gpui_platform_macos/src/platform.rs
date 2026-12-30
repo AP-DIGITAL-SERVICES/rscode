@@ -58,6 +58,9 @@ use std::{
 use strum::IntoEnumIterator as _;
 
 const MAC_PLATFORM_IVAR: &CStr = c"platform";
+// Chromium's `BrowserCrApplication` accesses this ivar by name (`_handlingSendEvent`) directly,
+// not through the accessors, so the name must match exactly.
+const HANDLING_SEND_EVENT_IVAR: &CStr = c"_handlingSendEvent";
 static mut APP_CLASS: *const AnyClass = ptr::null();
 static mut APP_DELEGATE_CLASS: *const AnyClass = ptr::null();
 
@@ -68,6 +71,24 @@ unsafe fn build_classes() {
             let mut decl = ClassBuilder::new(c"GPUIApplication", class!(NSApplication))
                 .expect("failed to register GPUIApplication");
             decl.add_ivar::<*mut c_void>(MAC_PLATFORM_IVAR);
+            // Chromium's `CrAppProtocol` (CrApplication) requires NSApplication to report whether
+            // it is inside `sendEvent:`. CEF sends `isHandlingSendEvent` to the application while
+            // dispatching an event to a browser; without the selector the app throws
+            // "unrecognized selector" and dies (signal 5) the moment any key/mouse event reaches
+            // a CEF browser view.
+            decl.add_ivar::<Bool>(HANDLING_SEND_EVENT_IVAR);
+            decl.add_method(
+                sel!(isHandlingSendEvent),
+                is_handling_send_event as extern "C-unwind" fn(_, Sel) -> Bool,
+            );
+            decl.add_method(
+                sel!(setHandlingSendEvent:),
+                set_handling_send_event as extern "C-unwind" fn(_, Sel, Bool),
+            );
+            decl.add_method(
+                sel!(sendEvent:),
+                send_event as extern "C-unwind" fn(_, Sel, *mut AnyObject),
+            );
             decl.register()
         }
     };
@@ -1294,6 +1315,35 @@ fn mac_platform_ivar(object: &AnyObject) -> &Ivar {
         "platform ivar has an unexpected type encoding"
     );
     ivar
+}
+
+// Chromium's `CrAppProtocol` accessors. CEF reads `isHandlingSendEvent` (and the matching setter
+// is part of the protocol) on the application whenever it dispatches an event to a browser; the
+// flag mirrors Chromium's own CrApplication bookkeeping.
+extern "C-unwind" fn is_handling_send_event(this: &AnyObject, _: Sel) -> Bool {
+    unsafe { *send_event_ivar(this).load::<Bool>(this) }
+}
+
+extern "C-unwind" fn set_handling_send_event(this: &AnyObject, _: Sel, handling: Bool) {
+    let ivar = send_event_ivar(this);
+    // SAFETY: the ivar was added with the `Bool` encoding; `this` is a live GPUIApplication.
+    unsafe { ivar.load_ptr::<Bool>(this).write(handling) };
+}
+
+// Sets the protocol flag around `super`'s dispatch, matching Chromium's CrApplication `sendEvent:`.
+extern "C-unwind" fn send_event(this: &AnyObject, _: Sel, event: *mut AnyObject) {
+    set_handling_send_event(this, Sel::register(c"setHandlingSendEvent:"), Bool::YES);
+    unsafe {
+        let _: () = msg_send![super(this, class!(NSApplication)), sendEvent: event];
+    }
+    set_handling_send_event(this, Sel::register(c"setHandlingSendEvent:"), Bool::NO);
+}
+
+fn send_event_ivar(object: &AnyObject) -> &Ivar {
+    object
+        .class()
+        .instance_variable(HANDLING_SEND_EVENT_IVAR)
+        .expect("_handlingSendEvent ivar is missing")
 }
 
 extern "C-unwind" fn will_finish_launching(_this: &AnyObject, _: Sel, _: *mut AnyObject) {

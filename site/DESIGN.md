@@ -39,7 +39,7 @@ The site is dark only. `/sponsors/`, `/branding/` and the 404 page share the tok
 - **Meter**, **Line**, **Light**, **Pill** and **Window** (same file): the parts of a card, the label on a stream, and the editor window that stands on the floor.
 - **Race** (`src/landing/speed.tsx`): starts when the camera arrives and runs in real time. VS Code's bar takes 10.11 seconds.
 - **Towers** (`src/landing/memory.tsx`): one cube is 1 MiB, one layer 64 MiB, and the top layer shows the remainder. A tower is only the faces that can be seen (`boxesOf`), and `.cubes` draws the cubes on them, because 1,678 separate cubes would be about 5,000 elements.
-- **Coverage** (`src/landing/coverage.tsx`): VS Code taken apart into seven plates, with one square per part, 442 in all. An outline is a part with open gaps. The picked area slides its plate out and lights its squares: hover, focus or tap the list, or hover the stack. One area is always picked.
+- **Coverage** (`src/landing/coverage.tsx`): VS Code taken apart into seven plates, with one square per part, 447 in all. An outline is a part with open gaps. The picked area slides its plate out and lights its squares: hover, focus or tap the list, or hover the stack. One area is always picked.
 
 ## Colors
 

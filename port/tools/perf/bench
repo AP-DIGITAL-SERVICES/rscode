@@ -121,10 +121,14 @@ tree_cpu() {
     }'
 }
 
-# The extension host by its arguments: bootstrap-exthost.js (port), or --dns-result-order, which localProcessExtensionHost.ts
-# gives only the extension host (VS Code). Electron overwrites the environment of its processes on Linux.
+# The extension host: bootstrap-exthost.js (Bun/Node), rscode-exthost (Rust), or VS Code's utility process.
+# Electron overwrites its environment on Linux, so arguments identify VS Code there; macOS also checks its entrypoint.
 is_extension_host() {
-  ps -o command= -p "$1" | rg -q -- 'bootstrap-exthost|--dns-result-order'
+  if [[ $os == Linux ]]; then
+    ps -o command= -p "$1" | rg -q -- 'bootstrap-exthost|rscode-exthost|--dns-result-order'
+  else
+    ps -E -o command= -p "$1" | rg -q -- 'bootstrap-exthost|rscode-exthost|--dns-result-order|VSCODE_ESM_ENTRYPOINT=vs/workbench/api/node/extensionHostProcess'
+  fi
 }
 
 wait_for_quiet() {

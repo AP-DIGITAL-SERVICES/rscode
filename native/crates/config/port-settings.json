@@ -42,6 +42,20 @@
     "section": { "id": "extensions", "title": "Extensions", "order": 30 },
     "restricted": false
   },
+  "rscode.extensionHost.runtime": {
+    "type": "string",
+    "enum": ["bun", "node", "rust"],
+    "enumDescriptions": [
+      "The bundled JavaScript runtime (default); runs every bundled built-in.",
+      "The control JavaScript runtime, for comparing extension behavior against Bun.",
+      "RSCode's own Rust extension host (rscode-exthost), version-locked to the app build. Opt-in: its bundled module resolution and builtin coverage are narrower than Node's."
+    ],
+    "default": "bun",
+    "scope": 1,
+    "description": "RSCode: the runtime the extension host runs on. `--ext-host-runtime` and the `RSCODE_EXTHOST_RUNTIME` environment variable override it for a launch.",
+    "section": { "id": "extensions", "title": "Extensions", "order": 30 },
+    "restricted": false
+  },
   "window.appIcon": {
     "type": "string",
     "enum": ["default", "bars", "barsCream"],

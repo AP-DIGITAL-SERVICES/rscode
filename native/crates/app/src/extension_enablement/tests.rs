@@ -29,8 +29,25 @@ fn id(id: &str) -> Identifier {
 }
 
 #[test]
-fn disable_an_extension_globally_then_again() {
+fn a_mandatory_builtin_never_reaches_a_disabled_state() {
+    crate::product::load(std::path::Path::new(env!("VSCODE_SRC")), false);
     let mut fixture = Fixture::new();
+    let mut enablement = fixture.enablement();
+    // Whatever the profile and workspace lists say, cfly.cfactory stays enabled (product.json `extensionMandatoryBuiltins`).
+    enablement.set_user_state(&id("cfly.cfactory"), EnablementState::DisabledWorkspace);
+    assert_eq!(enablement.user_state(&id("cfly.cfactory")), EnablementState::EnabledGlobally);
+    enablement.set_user_state(&id("cfly.cfactory"), EnablementState::DisabledGlobally);
+    assert_eq!(enablement.user_state(&id("cfly.cfactory")), EnablementState::EnabledGlobally);
+    // Case-insensitive, as `areSameExtensions` compares ids.
+    enablement.set_user_state(&id("CFLY.CFACTORY"), EnablementState::DisabledGlobally);
+    assert_eq!(enablement.user_state(&id("cfly.cfactory")), EnablementState::EnabledGlobally);
+    // An unlisted extension still disables.
+    enablement.set_user_state(&id("pub.a"), EnablementState::DisabledGlobally);
+    assert_eq!(enablement.user_state(&id("pub.a")), EnablementState::DisabledGlobally);
+}
+
+#[test]
+fn disable_an_extension_globally_then_again() {    let mut fixture = Fixture::new();
     let manifest = json!({});
     let extensions = [input("pub.a", &manifest)];
     assert_eq!(fixture.enablement().set_enablement(&extensions, 0, EnablementState::DisabledGlobally), Ok(vec![0]));

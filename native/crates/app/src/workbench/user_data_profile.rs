@@ -108,57 +108,6 @@ impl Workbench {
         self.profiles_changed(cx);
     }
 
-    /// globalCompositeBar.ts `GlobalActivityActionViewItem`: the current profile's icon, the settings gear by default.
-    pub(super) fn manage_activity_icon(&self) -> &str {
-        let icon = self.user_data_profiles.state.as_ref().and_then(|state| state.current.icon.as_deref());
-        super::icon_select_box::profile_icon_file(icon)
-    }
-
-    /// `computeTitle`: "Manage" with the update badge's description, or "Manage {0} (Profile)" in a profile that is
-    /// not the default one.
-    pub(super) fn manage_activity_title(&self) -> String {
-        match (self.user_data_profiles.state.as_ref().map(|state| &state.current).filter(|current| !current.is_default), self.update_badge()) {
-            (Some(current), _) => crate::nls::localize_args("vs/workbench/browser/parts/globalCompositeBar#manage profile", "Manage {0} (Profile)", &[&current.name]),
-            (None, Some((_, description))) => format!("{} - {description}", crate::nls::localize_key(Some("vs/workbench/browser/parts/globalCompositeBar#manage"), "Manage")),
-            (None, None) => crate::nls::localize_key(Some("vs/workbench/browser/parts/globalCompositeBar#manage"), "Manage").into_owned(),
-        }
-    }
-
-    /// The global activity's badge (the update's), else the profile badge.
-    pub(super) fn manage_activity_badge(&self) -> Option<gpui::Div> {
-        match self.update_badge() {
-            Some((badge, _)) => super::activity::visible_badge(&[badge]).map(|content| self.activity_badge(content, false)),
-            None => self.profile_badge(),
-        }
-    }
-
-    /// `updateProfileBadge`: the first two letters of a profile that is not the default one and has no icon of its
-    /// own, as activityaction.css `.profile-text-overlay` draws them with the modern UI's 16px top.
-    pub(super) fn profile_badge(&self) -> Option<gpui::Div> {
-        use gpui::{ParentElement, Styled, div, px};
-        let current = &self.user_data_profiles.state.as_ref()?.current;
-        if current.is_default || current.icon.as_deref().is_some_and(|icon| icon != super::icon_select_box::DEFAULT_ICON) {
-            return None;
-        }
-        let letters: String = current.name.chars().take(2).collect::<String>().to_uppercase();
-        let badge = div()
-            .absolute()
-            .top(px(16.))
-            .right(px(6.))
-            .px(px(3.))
-            .py(px(2.))
-            .rounded(px(7.))
-            .border_2()
-            .border_color(self.color("activityBar.background"))
-            .bg(self.color("profileBadge.background"))
-            .text_color(self.color("profileBadge.foreground"))
-            .text_size(px(9.))
-            .line_height(px(10.))
-            .font_weight(gpui::FontWeight::SEMIBOLD)
-            .child(letters);
-        Some(badge)
-    }
-
     /// `onDidChangeProfiles`: the context keys, the Profiles menus and the commands of each profile.
     pub(super) fn profiles_changed(&mut self, cx: &mut Context<Self>) {
         let Some(state) = &self.user_data_profiles.state else { return };

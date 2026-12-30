@@ -245,6 +245,7 @@ pub const OPTIONS: &[Opt] = &[
     // The port's own flags (main.rs): declared so minimist neither takes `--node`'s next argument as its value nor
     // reports them as unknown.
     boolean("node"),
+    string("ext-host-runtime"),
     string("theme"),
     string("screenshot"),
     string("screenshot-keys"),

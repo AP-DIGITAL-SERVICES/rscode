@@ -1,17 +1,25 @@
 {
-	"nameShort": "RSCode",
-	"nameLong": "RSCode",
-	"applicationName": "rscode",
-	"dataFolderName": ".rscode",
-	"darwinBundleIdentifier": "com.rokartur.rscode",
-	"linuxDesktopName": "com.rokartur.rscode",
-	"linuxIconName": "rscode",
-	"urlProtocol": "rscode",
-	"updateUrl": "https://github.com/rokartur/rscode/releases",
-	"downloadUrl": "https://github.com/rokartur/rscode/releases/latest",
-	"releaseNotesUrl": "https://github.com/rokartur/rscode/releases",
+	"nameShort": "CFly Factory",
+	"nameLong": "CFly Factory",
+	"applicationName": "cfly-factory",
+	"dataFolderName": ".cfly-factory",
+	"darwinBundleIdentifier": "ai.cfly.factory",
+	"linuxDesktopName": "ai.cfly.factory",
+	"linuxIconName": "cfly-factory",
+	"urlProtocol": "cfly-factory",
+	"extensionMandatoryBuiltins": [
+		"cfly.cfactory",
+		"cfly.cfactory-ide-defaults"
+	],
+	"updateUrl": "https://ide-downloads.cfly.ai/ide/rscode",
+	"downloadUrl": "https://factory.cfly.ai/docs/getting-started/installing",
+	"releaseNotesUrl": "https://docs.factory.cfly.ai/release-notes",
 	"release": 6,
 	"extensionEnabledApiProposals": {
+		"cfly.cfactory": [
+			"contribSourceControlInputBoxMenu",
+			"browser"
+		],
 		"mrleemurray.theme-2026": [
 			"css"
 		],
@@ -436,13 +444,6 @@
 			"name": "Open VSX",
 			"type": "vscode",
 			"url": "https://open-vsx.org/vscode/gallery"
-		},
-		{
-			"id": "zed-community",
-			"name": "Zed Community",
-			"type": "zed",
-			"url": "https://github.com/zed-industries/extensions",
-			"verify": "none"
 		}
 	],
 	"portBuiltInExtensions": [

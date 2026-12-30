@@ -68,7 +68,7 @@ const MISSING: &[&str] = &[
     // The integrated browser editor (`workbench.contrib.browserView`), not ported.
     "workbench.action.browser.findNext", "workbench.action.browser.findPrevious",
     "workbench.action.browser.focusUrlInput", "workbench.action.browser.goBack", "workbench.action.browser.goForward",
-    "workbench.action.browser.hardReload", "workbench.action.browser.hideFind", "workbench.action.browser.newTab",
+    "workbench.action.browser.hardReload", "workbench.action.browser.hideFind",
     "workbench.action.browser.openOrList", "workbench.action.browser.quickOpen", "workbench.action.browser.reload",
     "workbench.action.browser.resetZoom", "workbench.action.browser.showFind", "workbench.action.browser.showHistory",
     "workbench.action.browser.stopElementSelection", "workbench.action.browser.toggleDevTools",

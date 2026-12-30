@@ -1,0 +1,37 @@
+[package]
+name = "exthost_wasm"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# Task 32 (design §8.1, R1): wasmtime's component-model embedder. The tree-wide pin (P9) is
+# wasmtime 48.0.11 — verified against this design's imports before this crate landed: the
+# `component-model` feature, `Config::epoch_interruption`, and `MemoryCreator`-style store
+# memory limits (`Store::limiter`) all exist inside the 48 envelope, so the tier ships on the
+# pin and no cargo feature carve-out is needed. `default-features = false` mirrors the
+# workspace pin; only what the embedder uses is turned on. WASI host support is the sibling
+# `wasmtime-wasi` crate at the same version (the 48-era rebrand of `wasi-common`).
+anyhow = { workspace = true }
+vscode_wit = { path = "../vscode_wit" }
+# The workspace pin is `default-features = false` (treesitter needs only `cache`); the embedder
+# adds what it uses — `component-model` for the guest ABI, `cranelift` for `Component::new`
+# (compilation), `anyhow` so wasmtime's errors compose with the host's, `wat` so tests can build
+# fixtures from text. Cargo unifies this into the same single wasmtime copy; the 48.0.11 pin is
+# unchanged (R1).
+wasmtime = { workspace = true, features = ["component-model", "cranelift", "anyhow", "wat"] }
+wasmtime-wasi = { version = "48.0.11", default-features = false }
+# Direct dep for the `wasi:io/*` bindings: the capability gate wires WASI granularly (network is
+# only linked under its capability), and the io interfaces are the plumbing clocks/stdio need.
+wasmtime-wasi-io = { version = "48.0.11", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+# Task 34's fixture writes its guest component into a temporary directory.
+tempfile = "3"
+# The capability fixtures (task 33) are built with the encoder: the `extension` world's
+# `activate` lowers its `result` through the canonical ABI, which is unambiguous in the binary
+# encoding (and the encoder crate ships no `wat` feature).
+wasm-encoder = "0.247"

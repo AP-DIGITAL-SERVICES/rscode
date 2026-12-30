@@ -4,9 +4,9 @@
 // app files in resources/app (port/tools/package/app-files.ts; product.rs BUNDLED_APP). The packages' native modules, built
 // for macOS by the reference's pnpm install, are rebuilt for Linux with node-gyp. Then it writes
 // RSCode-<display version>-linux-<arch>.tar.gz, the folder as RSCode-<display version>-linux-<arch>.AppImage
-// and its .zsync file (port/tools/linux/appimage), as RSCode-<display version>-linux-<arch>.deb (port/tools/linux/deb), as
-// RSCode-<display version>-linux-<arch>.rpm (port/tools/linux/rpm) and as RSCode-<display version>-linux-<arch>.pacman (port/tools/linux/pacman) next to the folder, and the feed entries of port/notes.md "Update feed":
-// linux-<arch>-prerelease.json and, unless PRERELEASE=1, linux-<arch>.json.
+// and its .zsync file (port/tools/linux/appimage), as RSCode-<display version>-linux-<arch>.deb (port/tools/linux/deb) and as
+// RSCode-<display version>-linux-<arch>.rpm (port/tools/linux/rpm) next to the folder, and the Factory update manifest
+// of port/notes.md "Update feed": <stable|dev>/update-manifest.json with the linux-<arch> entry.
 // Run on Linux after `cargo gc build --release -p app` and port/tools/build/build-exthost, for the host's arch:
 //   port/tools/build/linux-build 'port/tools/linux/package-linux'    env VSCODE_GPUI_EXTENSIONS (default the VS Code tree's
 //   extensions), OUT (default <target dir>/RSCode-linux-<arch>), VERSION, PRERELEASE=1, TAG, PRODUCT as package-app.
@@ -14,7 +14,6 @@ import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writ
 import { basename, dirname, join, relative } from 'node:path';
 import { buildProduct, copyAppFiles, displayVersion, rebuildNativeModule, writeFeedEntries } from '../package/app-files.ts';
 import { vscodeSrc } from '../lib/vscode-src.ts';
-import { openFolders } from './system-files.ts';
 
 if (process.platform !== 'linux') {
 	throw new Error('package-linux runs on Linux (port/tools/build/linux-build); macOS builds are port/tools/macos/package-app');
@@ -50,7 +49,7 @@ const desktop = readFileSync(join(vscodeSrc, 'resources/linux/code.desktop'), 'u
 	.replaceAll('@@NAME@@', name)
 	.replaceAll('@@EXEC@@', name)
 	.replaceAll('@@ICON@@', product.linuxIconName);
-writeFileSync(join(out, `${product.linuxDesktopName}.desktop`), openFolders(desktop));
+writeFileSync(join(out, `${product.linuxDesktopName}.desktop`), desktop);
 cpSync('port/AppIcon.png', join(out, `${product.linuxIconName}.png`));
 writeFileSync(join(app, 'product.json'), JSON.stringify(product, null, '\t'));
 const copiedEntries = await copyAppFiles(app, extensionsDir, platform, arch);
@@ -93,10 +92,7 @@ const deb = join(dirname(out), `RSCode-${displayVersion(product)}-${platform}-${
 await Bun.$`port/tools/linux/deb ${out} ${deb}`;
 const rpm = join(dirname(out), `RSCode-${displayVersion(product)}-${platform}-${arch}.rpm`);
 await Bun.$`port/tools/linux/rpm ${out} ${rpm}`;
-const pacman = join(dirname(out), `RSCode-${displayVersion(product)}-${platform}-${arch}.pacman`);
-await Bun.$`port/tools/linux/pacman ${out} ${pacman}`;
 const archiveSize = (await Bun.$`du -sh ${archive}`.text()).split('\t')[0];
 const debSize = (await Bun.$`du -sh ${deb}`.text()).split('\t')[0];
 const rpmSize = (await Bun.$`du -sh ${rpm}`.text()).split('\t')[0];
-const pacmanSize = (await Bun.$`du -sh ${pacman}`.text()).split('\t')[0];
-console.log(`${out}: ${size}, ${basename(archive)}: ${archiveSize}, ${basename(deb)}: ${debSize}, ${basename(rpm)}: ${rpmSize}, ${basename(pacman)}: ${pacmanSize}`);
+console.log(`${out}: ${size}, ${basename(archive)}: ${archiveSize}, ${basename(deb)}: ${debSize}, ${basename(rpm)}: ${rpmSize}`);

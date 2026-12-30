@@ -106,6 +106,9 @@ impl Workbench {
     /// Settings or Keyboard Shortcuts editor when the active editor is one.
     pub(super) fn text_editor_part(&mut self, secondary: Option<gpui::AnyElement>, preferences: Option<gpui::AnyElement>, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let editor = self.editors.pane_editor().expect("text editor part is drawn only with an editor open");
+        // The shown editor's key, taken up front: the body's closures borrow `self` mutably, so the editor's borrow
+        // can't reach them.
+        let shown_editor = (editor.document().scheme.clone(), editor.document().path.clone(), editor.model_id);
         if !self.editor_groups.drawing_inactive {
             self.schedule_unusual_line_terminators_check(editor, window, cx);
             self.forget_action_bar_items(TAB_ACTIONS);
@@ -154,16 +157,18 @@ impl Workbench {
         if self.playground_active() {
             return part;
         }
-        if editor.document().scheme == super::modal_editor_group::PREFERENCES_EDITOR_SCHEME {
+        if shown_editor.0 == super::modal_editor_group::PREFERENCES_EDITOR_SCHEME {
             return part.children(preferences);
         }
-        if matches!(editor.document().scheme.as_str(), super::extension_editor::EXTENSION_EDITOR_SCHEME | super::welcome_page::WALKTHROUGH_SCHEME | super::disassembly_view::DISASSEMBLY_SCHEME) {
+        if matches!(shown_editor.0.as_str(), super::extension_editor::EXTENSION_EDITOR_SCHEME | super::welcome_page::WALKTHROUGH_SCHEME | super::disassembly_view::DISASSEMBLY_SCHEME) {
             return part;
         }
         // A restored webview whose extension is unavailable shows its error (webview_panels.rs).
         if self.shows_webview(editor) && editor.document().open_error.is_none() {
-            let shown_editor = (editor.document().scheme.clone(), editor.document().path.clone(), editor.model_id);
             return part.child(self.webview_editor_body(&shown_editor, window, cx));
+        }
+        if self.shows_browser(editor) {
+            return part.child(self.browser_editor_body(&shown_editor, window, cx));
         }
         if self.editors.active_tab().is_some_and(|tab| tab.document().scheme == crate::notebook::NOTEBOOK_EDITOR_SCHEME) {
             return part.child(self.notebook_editor_body(window, cx));
@@ -171,7 +176,7 @@ impl Workbench {
         if self.editors.active_multi_diff().is_some() {
             return part;
         }
-        if editor.document().scheme == TERMINAL_EDITOR_SCHEME {
+        if shown_editor.0 == TERMINAL_EDITOR_SCHEME {
             return part.child(self.terminal_editor_body(editor, window, cx));
         }
         if editor.document().open_error.is_some() {
@@ -194,7 +199,7 @@ impl Workbench {
         !self.playground_active()
             && !(scheme == WEBVIEW_PANEL_SCHEME && self.custom_editor_resource(&document.path).is_none())
             && !self.active_notebook_resource().is_some_and(|(scheme, _)| scheme == "untitled")
-            && !matches!(scheme, super::extension_editor::EXTENSION_EDITOR_SCHEME | super::welcome_page::WALKTHROUGH_SCHEME | super::disassembly_view::DISASSEMBLY_SCHEME | SEARCH_EDITOR_SCHEME | crate::output::OUTPUT_SCHEME | "untitled" | TERMINAL_EDITOR_SCHEME)
+            && !matches!(scheme, super::extension_editor::EXTENSION_EDITOR_SCHEME | super::welcome_page::WALKTHROUGH_SCHEME | super::disassembly_view::DISASSEMBLY_SCHEME | super::browser_uri::SCHEME | SEARCH_EDITOR_SCHEME | crate::output::OUTPUT_SCHEME | "untitled" | TERMINAL_EDITOR_SCHEME)
             && self.editors.active_multi_diff().is_none()
     }
 
@@ -330,14 +335,20 @@ impl Workbench {
             return actions;
         }
         let mut ordered = self.editor_title_actions(bar, context, window, cx);
-        let split = self.icon("split-horizontal", 22., 16., color).id("split-editor").debug_selector(|| "split-editor".into()).cursor_pointer().on_click(cx.listener(|workbench, _, window, cx| {
-            workbench.execute_command("workbench.action.splitEditor", Vec::new(), window, cx);
-        }));
-        // editor.contribution.ts `SPLIT_ORDER`: Split Editor sits before the items ordered after 100000 (Toggle Files).
-        ordered.push((100000., self.title_action(bar, "split", split, cx)));
+        // CFactory IDE patch 12: no split/lock on an auxiliary editor title.
+        let auxiliary = self.drawing_auxiliary_part();
+        if !auxiliary {
+            let split = self.icon("split-horizontal", 22., 16., color).id("split-editor").debug_selector(|| "split-editor".into()).cursor_pointer().on_click(cx.listener(|workbench, _, window, cx| {
+                workbench.execute_command("workbench.action.splitEditor", Vec::new(), window, cx);
+            }));
+            // editor.contribution.ts `SPLIT_ORDER`: Split Editor sits before the items ordered after 100000 (Toggle Files).
+            ordered.push((100000., self.title_action(bar, "split", split, cx)));
+        }
         ordered.sort_by(|a, b| a.0.total_cmp(&b.0));
         actions.extend(ordered.into_iter().map(|(_, element)| element));
-        actions.extend(self.lock_group_action(self.editors.id, cx).map(|lock| self.title_action(bar, "lock", lock, cx)));
+        if !auxiliary {
+            actions.extend(self.lock_group_action(self.editors.id, cx).map(|lock| self.title_action(bar, "lock", lock, cx)));
+        }
         actions.extend(self.editor_title_close_action(color, cx).map(|close| self.title_action(bar, "close", close, cx)));
         actions
     }
@@ -519,7 +530,10 @@ impl Workbench {
                     let toggled_icon = toggled.and_then(|toggled| toggled.icon.clone()).map(crate::menus::CommandIcon::Codicon);
                     let icon = toggled_icon.as_ref().or(self.command_icons.get(id));
                     let toggled_background = self.theme.color("actionBar.toggledBackground").unwrap_or(self.color("inputOption.activeBackground"));
-                    let button = self.command_button_with_icon(id, icon, title, resource.clone(), foreground, cx).when(toggled.is_some(), |button| button.bg(toggled_background));
+                    let button = self
+                        .command_button_with_icon(id, icon, title, resource.clone(), foreground, cx)
+                        .when(id == "workbench.action.browser.newTab", |button| button.debug_selector(|| "browser-new-tab".into()))
+                        .when(toggled.is_some(), |button| button.bg(toggled_background));
                     actions.push((item.order, self.title_action(bar, &actions.len().to_string(), button, cx)));
                 }
                 // layoutActions.ts: the only workbench submenu here, with its `Codicon.gear` icon.

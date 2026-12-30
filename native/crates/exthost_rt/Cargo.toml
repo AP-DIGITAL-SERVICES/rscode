@@ -1,0 +1,56 @@
+[package]
+name = "exthost_rt"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+# build.rs reads exthost_napi's `links` metadata (DEP_NAPI_SYMBOLS_SYMBOLS) and force-references
+# the N-API surface in this package's binaries, tests included — Cargo requires no opt-in because
+# a build.rs sits at the crate root, but the explicit key documents the dependency on it.
+build = "build.rs"
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "rscode-exthost"
+path = "src/main.rs"
+
+[features]
+# D7's spike decision (port/notes.md "engine-binding spike decision"): llrt is the default engine, so a
+# plain build of the host carries it with no flag. The losing S1 build stays buildable and tested via
+# `--no-default-features --features engine-rquickjs`. Both only forward to exthost_qjs — the engines live
+# in the §3.2 embedder crate — and are mutually exclusive there. A featureless exthost_qjs is the
+# handshake-only host with task 5's honest activation failure.
+default = ["engine-llrt"]
+engine-rquickjs = ["exthost_qjs/engine-rquickjs"]
+engine-llrt = ["exthost_qjs/engine-llrt"]
+
+[dependencies]
+anyhow.workspace = true
+# Same base64 as the parent exthost crate: the duplicated protocol files must decode identically.
+base64 = "0.23"
+exthost_napi = { path = "../exthost_napi" }
+exthost_native = { path = "../exthost_native" }
+exthost_qjs = { path = "../exthost_qjs", default-features = false }
+# The task-21 tier of spawn_registry's kill hook signals with kill(2) directly (design §10.2; W7's
+# task 28 replaces it with the process-group reaper).
+libc = "0.2"
+# The task-26 native-loader seam types its closure against the same rquickjs instance llrt_core
+# re-exports (exthost_napi pins it too), so the engine's `Ctx`/`Value` unify across the crates.
+rquickjs = { version = "0.11", features = ["parallel"] }
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+# The wire tests' loopback peer is the parent's own reader/writer machinery and codecs (FR-001 proof).
+exthost = { path = "../exthost", features = ["test-support"] }
+# Only the tests touch the WASM embedder today (the SC-005 hybrid test activates its fixture
+# component); the session-side consumer of the §9.2 route that instantiates `WasmGuest` in src
+# moves this back to [dependencies].
+exthost_wasm = { path = "../exthost_wasm" }
+# The task-28 orphan test drives the process-group/reaper mechanism with the same libc calls the crate
+# uses (setpgid, kill, kill(-pgid)); a dev-dep because integration tests link their own deps.
+libc = "0.2"
+# The SC-005 hybrid fixture encodes its WASM component inline (the same component shape
+# exthost_wasm's own fixtures use), so the test packs a real `.vsix` with no checked-in binary.
+wasm-encoder = "0.247"

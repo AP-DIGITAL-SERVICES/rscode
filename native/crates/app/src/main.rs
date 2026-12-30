@@ -1,6 +1,6 @@
 //! The native app: the workbench, themed from the built-in theme files, over the running extension host.
 //! Usage: rscode [folder or .code-workspace file [file]] [--theme <settings id>] [--user-data-dir <dir>] [--screenshot <png>]
-//! [--screenshot-keys "<keystroke> ..."] [--screenshot-input <steps>] [--node] [--export-default-keybindings [<folder>]]
+//! [--screenshot-keys "<keystroke> ..."] [--screenshot-input <steps>] [--node] [--ext-host-runtime <bun|node|rust>] [--export-default-keybindings [<folder>]]
 //!   [--extensionDevelopmentPath=<dir> [--extensionTestsPath=<path>]]: the app exits with the test runner's code.
 // A GUI binary as Electron's, so a start from Explorer opens no console; cli::route_stdio_to_console finds the terminal's.
 #![cfg_attr(windows, windows_subsystem = "windows")]
@@ -192,8 +192,24 @@ use languages::Languages;
 use theme::load_theme;
 use workbench::Workbench;
 
+/// Chromium sets `NSWindow.allowsAutomaticWindowTabbing` to NO for the whole app (a browser window is never
+/// folded into another window as a native tab); Electron shells inherit it, and upstream VS Code only opts a
+/// window back into native tabs through `window.nativeTabs` (`windows.ts` sets `tabbingIdentifier`). GPUI leaves
+/// the AppKit default (YES), so with the macOS "Prefer tabs" preference an auxiliary window — cfly.cfactory's
+/// Agent Manager, or "Move Editor into New Window" — is shown as a tab of the main window instead of its own
+/// window. Opting out makes every window stand alone, as in VS Code (port/notes.md "Native macOS window tabs").
+#[cfg(target_os = "macos")]
+fn disable_automatic_window_tabbing() {
+    let mtm = objc2::MainThreadMarker::new().expect("main runs on the main thread");
+    objc2_app_kit::NSWindow::setAllowsAutomaticWindowTabbing(false, mtm);
+}
+
 fn main() -> anyhow::Result<()> {
     perf::mark("code/didStartMain");
+    #[cfg(target_os = "macos")]
+    app_cef::initialize();
+    #[cfg(target_os = "macos")]
+    disable_automatic_window_tabbing();
     let args: Vec<String> = std::env::args().collect();
     #[cfg(target_os = "macos")]
     if let Some(cwd) = std::env::var_os(update::install::RELAUNCH_CWD) {
@@ -217,7 +233,6 @@ fn main() -> anyhow::Result<()> {
     if args.get(1).is_some_and(|arg| arg == update::install::APPLY_UPDATE) {
         return update::install::apply_update(&args[2..]);
     }
-    let runtime = if args.iter().any(|arg| arg == "--node") { Runtime::Node } else { Runtime::Bun };
     let flag_value = |flag: &str| args.iter().position(|arg| arg == flag).and_then(|i| args.get(i + 1)).cloned();
     // Packaged (product::BUNDLED_APP) the app files sit beside the binary's folder; run from the
     // checkout they are the VS Code tree (VSCODE_SRC, native/vscode_src.rs).
@@ -250,6 +265,17 @@ fn main() -> anyhow::Result<()> {
     zed_extensions::set_cache_directory(user_data.join("CachedData/zed-extensions"));
     treesitter::set_module_cache_directory(user_data.join("CachedData/tree-sitter"));
     log_panics_to(exthost::session::window_logs_path(&user_data).parent().expect("a session folder").join("main.log"));
+    // The extension host runtime of every window (design §9.3): `--ext-host-runtime` beats
+    // `RSCODE_EXTHOST_RUNTIME` beats the `rscode.extensionHost.runtime` setting; the default is Bun, which runs
+    // every bundled built-in (the Rust host stays opt-in, port/notes.md "SC-009 default flip reverted").
+    // `--node` stays as the first flag of the triple's kind. Each window's Window log names the choice (NFR-008).
+    let runtime = {
+        let flag = flag_value("--ext-host-runtime").or_else(|| args.iter().any(|arg| arg == "--node").then(|| "node".to_owned()));
+        let env = std::env::var("RSCODE_EXTHOST_RUNTIME").ok().filter(|value| !value.is_empty());
+        let user_settings = Settings::load(Registry::with_extensions(&[]), user_data.join("User"), None);
+        let setting = user_settings.get_value(Some("rscode.extensionHost.runtime"), &Overrides::default()).and_then(|value| value.as_str().map(str::to_owned));
+        Runtime::select(flag.as_deref(), env.as_deref(), setting.as_deref())?
+    };
     if args.iter().any(|arg| arg == "--version" || arg == "-v") {
         println!("{}", cli::version_message());
         return Ok(());
@@ -344,6 +370,8 @@ fn main() -> anyhow::Result<()> {
     let no_cli_paths = positional.is_empty() && parsed.strings("folder-uri").is_empty();
     application.run(move |cx: &mut App| {
         perf::mark("code/mainAppReady");
+        #[cfg(target_os = "macos")]
+        cx.spawn(async move |cx| app_cef::pump(cx).await).detach();
         workbench::accessibility::watch_assistive_apps(cx);
         full_screen::watch_closed_windows(cx);
         #[cfg(target_os = "linux")]
@@ -1044,6 +1072,8 @@ fn build_workbench(prepared: PreparedWindow, window: &mut Window, cx: &mut gpui:
     }
     let launch = HostLaunch { process: HostProcess::Runtime(runtime), user_data: user_data.clone() };
     workbench.host_launch = Some(launch.clone());
+    // The selection of design §9.3, named in the Window log of every window that runs a host (NFR-008).
+    workbench.output.log_window(3, &format!("extension host runtime: {}", runtime.name()));
     let activated = workbench.spawn_extension_host(host_start, launch, development, window, cx);
     if let Some(path) = screenshot {
         cx.spawn_in(window, async move |workbench, cx| {
@@ -1472,7 +1502,8 @@ pub(crate) fn scan_system_extensions(app_root: &Path) -> anyhow::Result<Vec<Scan
 #[test]
 fn a_checkout_run_scans_the_port_extensions() {
     let ids: Vec<String> = scan_system_extensions(Path::new(env!("VSCODE_SRC"))).unwrap().into_iter().map(|extension| extension.id).collect();
-    for port_extension in ["rscode.apache", "rscode.blood", "rscode.dotenv-intellisense", "rokartur.intl-peek"] {
+    // CFactory IDE (FR-017): the cfactory-ide-defaults overlay ships its themes and configuration defaults.
+    for port_extension in ["rscode.apache", "rscode.blood", "rscode.dotenv-intellisense", "rokartur.intl-peek", "cfly.cfactory-ide-defaults"] {
         assert!(ids.iter().any(|id| id == port_extension), "{port_extension} in {ids:?}");
     }
 }

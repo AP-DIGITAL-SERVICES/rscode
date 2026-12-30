@@ -55,6 +55,8 @@ pub enum InputId {
     ProfileName,
     AppearanceName,
     IconSelectSearch,
+    /// The integrated browser editor's address bar (browserUrlBarWidget.ts' URL input).
+    BrowserAddress,
     CommentsFilter,
     DebugConsoleFilter,
     TestingFilter,
@@ -63,7 +65,7 @@ pub enum InputId {
     Dialog(usize),
 }
 
-const INPUTS: [InputId; 32] = [
+const INPUTS: [InputId; 33] = [
     InputId::QuickInput,
     InputId::Explorer,
     InputId::ExplorerFind,
@@ -92,6 +94,7 @@ const INPUTS: [InputId; 32] = [
     InputId::ProfileName,
     InputId::AppearanceName,
     InputId::IconSelectSearch,
+    InputId::BrowserAddress,
     InputId::CommentsFilter,
     InputId::DebugConsoleFilter,
     InputId::TestingFilter,
@@ -380,6 +383,7 @@ impl Workbench {
             InputId::ProfileName => &self.user_data_profiles.editor.name_view,
             InputId::AppearanceName => &self.appearance_editor.name_view,
             InputId::IconSelectSearch => self.icon_select.picker.as_ref().map_or(&self.user_data_profiles.editor.name_view, |picker| &picker.search_view),
+            InputId::BrowserAddress => &self.browser_tabs.address_view,
             InputId::SettingsListKey => &self.settings_editor.list.key_view,
             InputId::SettingsListValue => &self.settings_editor.list.value_view,
             InputId::DebugView => &self.debug_view.input_view,
@@ -427,6 +431,7 @@ impl Workbench {
             InputId::SettingsListValue => &mut self.settings_editor.list.value_view,
             InputId::DebugView => &mut self.debug_view.input_view,
             InputId::BreakpointWidget => &mut self.debug_view.widget_view,
+            InputId::BrowserAddress => &mut self.browser_tabs.address_view,
             InputId::CommentsFilter => &mut self.comments.view.filter_view,
             InputId::TestingFilter => &mut self.testing_view.filter.view,
             InputId::DebugConsoleFilter => &mut self.debug_console.filter_view,
@@ -466,6 +471,7 @@ impl Workbench {
             InputId::ProfileName => self.user_data_profiles.editor.name_focus.as_ref().unwrap_or(&self.settings_editor.value_focus),
             InputId::AppearanceName => self.appearance_editor.name_focus.as_ref().unwrap_or(&self.settings_editor.value_focus),
             InputId::IconSelectSearch => self.icon_select.search_focus.as_ref().unwrap_or(&self.settings_editor.value_focus),
+            InputId::BrowserAddress => &self.browser_tabs.address_focus,
             InputId::SettingsListKey => &self.settings_editor.list.key_focus,
             InputId::SettingsListValue => &self.settings_editor.list.value_focus,
             InputId::DebugView => &self.debug_view.input_focus,
@@ -506,6 +512,7 @@ impl Workbench {
             InputId::ProfileName => Some(&self.user_data_profiles.editor.name),
             InputId::AppearanceName => Some(&self.appearance_editor.name),
             InputId::IconSelectSearch => self.icon_select.picker.as_ref().map(|picker| &picker.search),
+            InputId::BrowserAddress => Some(&self.browser_tabs.address_input),
             InputId::SettingsListKey => Some(&self.settings_editor.list.key),
             InputId::SettingsListValue => Some(&self.settings_editor.list.value),
             InputId::DebugView => self.debug_view.editing.as_ref().map(|_| &self.debug_view.input),
@@ -574,6 +581,13 @@ impl Workbench {
             }
             InputId::Find | InputId::Replace => {
                 self.edit_find_input(id, edit, window, cx);
+                Outcome::done()
+            }
+            InputId::BrowserAddress => {
+                // browserUrlBarWidget.ts: the address bar owns its text while it has the focus; the navigation
+                // re-seeds it (`browser_editor_address`), and Enter navigates (`input_key_down`).
+                edit(&mut self.browser_tabs.address_input);
+                cx.notify();
                 Outcome::done()
             }
             InputId::Search(field) => {
@@ -773,6 +787,12 @@ impl Workbench {
     fn input_key_down(&mut self, id: InputId, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
         let modifiers = keystroke.modifiers;
+        // browserUrlBarWidget.ts: Enter in the address bar navigates the browser editor to the typed URL or search.
+        if id == InputId::BrowserAddress && keystroke.key == "enter" && self.input_view(id).marked.is_none() {
+            cx.stop_propagation();
+            self.browser_address_submit(window, cx);
+            return;
+        }
         // findWidget.ts `_onFindInputKeyDown`: Ctrl+Enter no keybinding took inserts a line break.
         if matches!(id, InputId::Find | InputId::Replace) && keystroke.key == "enter" && modifiers == (Modifiers { control: true, ..Modifiers::default() }) {
             cx.stop_propagation();
@@ -1100,6 +1120,7 @@ impl Workbench {
                 InputId::ProfileName => "profile-name-text".into(),
                 InputId::AppearanceName => "appearance-name-text".into(),
                 InputId::IconSelectSearch => "icon-select-search-text".into(),
+                InputId::BrowserAddress => "browser-address-text".into(),
                 InputId::SettingsListKey => "settings-list-key-text".into(),
                 InputId::SettingsListValue => "settings-list-value-text".into(),
                 InputId::DebugView => "debug-view-input-text".into(),
@@ -1115,6 +1136,7 @@ impl Workbench {
                 InputId::TrustedPath => "trusted-path-input-text".into(),
                 InputId::Dialog(index) => ("dialog-input-text", index).into(),
             })
+            .when(id == InputId::BrowserAddress, |input| input.debug_selector(|| "browser-address-text".into()))
             .flex_1()
             .h_full()
             .overflow_hidden()
@@ -1129,7 +1151,7 @@ impl Workbench {
             .on_mouse_up_out(MouseButton::Left, cx.listener(move |workbench, _, _, _| workbench.input_view_mut(id).selecting = false))
             .child(
                 canvas(
-                    move |bounds, window, _| (id == InputId::ScmInput).then(|| window.insert_hitbox(bounds, HitboxBehavior::Normal)),
+                    move |bounds, window, _| matches!(id, InputId::ScmInput | InputId::BrowserAddress).then(|| window.insert_hitbox(bounds, HitboxBehavior::Normal)),
                     move |bounds, wheel_hitbox, window, cx| {
                         let font: Font = window.text_style().font();
                         let font_size = window.text_style().font_size.to_pixels(window.rem_size());

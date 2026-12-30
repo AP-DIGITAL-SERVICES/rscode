@@ -96,7 +96,7 @@ pub fn init_data<'a>(paths: &SessionPaths, extensions: &'a [ScannedExtension], v
             "appRoot": file_uri(paths.app_root),
             "appLanguage": crate::language_packs::nls().language,
             "isExtensionTelemetryLoggingOnly": false,
-            "appUriScheme": URL_PROTOCOL,
+            "appUriScheme": url_protocol(),
             "globalStorageHome": file_uri(&paths.user_data.join("User/globalStorage")),
             "workspaceStorageHome": file_uri(&paths.user_data.join("User/workspaceStorage")),
             "extensionLogLevel": [],
@@ -884,8 +884,16 @@ impl Session {
     }
 }
 
-/// product.json `urlProtocol`.
-pub const URL_PROTOCOL: &str = "rscode";
+/// product.json `urlProtocol`: the app's URI scheme (`env.uriScheme`), a deep link's (`app_uri`) and the
+/// workbench's own URIs. Read from the port's overlay, so a branded build reports its own scheme (`cfly-factory`)
+/// — the extension API's `env.uriScheme`, `product.rs` and the deep links agree. A host that reports `rscode`
+/// where it is not RSCode makes extensions that key on the scheme (cfly's browser API) misbehave.
+pub fn url_protocol() -> &'static str {
+    static PROTOCOL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        crate::product_overlay()["urlProtocol"].as_str().expect("port/product.json has urlProtocol").to_owned()
+    });
+    &PROTOCOL
+}
 
 /// urlService.ts `NativeURLService.create`: the uri with the product's scheme.
 pub fn app_uri(uri: &Value) -> Value {
@@ -895,7 +903,7 @@ pub fn app_uri(uri: &Value) -> Value {
     if !authority.is_empty() && !path.is_empty() && !path.starts_with('/') {
         path.insert(0, '/');
     }
-    json!({ "$mid": 1, "scheme": URL_PROTOCOL, "authority": authority, "path": path, "query": text("query"), "fragment": text("fragment") })
+    json!({ "$mid": 1, "scheme": url_protocol(), "authority": authority, "path": path, "query": text("query"), "fragment": text("fragment") })
 }
 
 /// A forwarded argument as JSON: a `VSBuffer` becomes the array of its bytes, also where a `{"$$ref$$": i}` stands for one.
@@ -985,7 +993,8 @@ mod tests {
     #[test]
     fn app_uris_take_the_product_scheme() {
         let uri = json!({ "scheme": "vscode", "authority": "pub.ext", "path": "callback", "query": "a=1" });
-        assert_eq!(app_uri(&uri), json!({ "$mid": 1, "scheme": "rscode", "authority": "pub.ext", "path": "/callback", "query": "a=1", "fragment": "" }));
+        assert_eq!(app_uri(&uri), json!({ "$mid": 1, "scheme": url_protocol(), "authority": "pub.ext", "path": "/callback", "query": "a=1", "fragment": "" }));
+        assert_eq!(url_protocol(), "cfly-factory");
     }
 
     /// 1.150.0 mainThreadWorkspace.ts: `$initializeWorkspace(data, mode, trusted)`, the mode always `WorkbenchMode.Editor`.
@@ -1029,7 +1038,8 @@ mod tests {
         let workspace = Workspace::from_file(file.clone());
         let paths = SessionPaths { app_root: Path::new("/app"), user_data: Path::new("/user"), workspace: Some(&workspace) };
         let init = init_data(&paths, &[], "1.147.0");
-        assert_eq!(init.fields["environment"]["appName"], "RSCode");
+        assert_eq!(init.fields["environment"]["appName"], "CFly Factory");
+        assert_eq!(init.fields["environment"]["appUriScheme"], "cfly-factory");
         let name = format!("session-test-{} (Workspace)", std::process::id());
         assert_eq!(init.fields["workspace"]["name"], name);
         assert_eq!(init.fields["workspace"]["configuration"], file_uri(&file));

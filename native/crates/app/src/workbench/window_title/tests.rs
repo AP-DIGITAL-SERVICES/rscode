@@ -94,7 +94,7 @@ fn the_window_title_follows_window_title_and_its_separator(cx: &mut TestAppConte
 
     set(&workbench, cx, "window.title", json!("${dirty}${activeEditorShort}${separator}${appName}"));
     set(&workbench, cx, "window.titleSeparator", json!(" | "));
-    assert_eq!(title(cx), format!("{name} | RSCode"));
+    assert_eq!(title(cx), format!("{name} | {}", crate::product::name_long()));
     std::fs::remove_file(&file).unwrap();
 }
 

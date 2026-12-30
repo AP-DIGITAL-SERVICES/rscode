@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use exthost::session::{URL_PROTOCOL, VSBUFFER_KEY};
+use exthost::session::{VSBUFFER_KEY, url_protocol};
 use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedSender, unbounded};
 use gpui::{App, Bounds, Context, Div, FocusHandle, Keystroke, Modifiers, Pixels, Window, canvas, div, prelude::*};
@@ -248,7 +248,7 @@ impl Workbench {
 
     /// Runs `open` in `group`, which becomes the active group unless `stay`: a preserveFocus open of a webview
     /// leaves the active group (webviewWorkbenchService.ts `EditorActivation.RESTORE`).
-    fn open_in_group(&mut self, group: u32, stay: bool, open: impl FnOnce(&mut Self)) {
+    pub(super) fn open_in_group(&mut self, group: u32, stay: bool, open: impl FnOnce(&mut Self)) {
         match stay {
             true => self.with_group(group, open),
             false => {
@@ -597,6 +597,9 @@ impl Workbench {
         if let Some(tab) = event.id.strip_prefix(super::notebook_editor::WEBVIEW_ID_PREFIX) {
             return self.handle_notebook_webview_event(tab.parse().unwrap_or_default(), &event.channel, &event.data, window, cx);
         }
+        if self.browser_tabs.tabs.iter().any(|tab| tab.id == event.id) {
+            return self.handle_browser_event(&event.id, &event.channel, &event.data, window, cx);
+        }
         let its_menu_open = self.context_menu.is_some() && self.webview_panels.context_menu_panel.as_ref() == Some(&event.id);
         let Some(panel) = self.webview_panel_mut(&event.id) else { return };
         let data = event.data;
@@ -726,9 +729,9 @@ impl Workbench {
         let command = rest.split_once('?').map_or(rest, |(command, _)| command);
         let allow_commands = enable_command_uris == true || enable_command_uris.as_array().is_some_and(|ids| ids.iter().any(|id| id == command));
         let supported = match scheme {
-            "http" | "https" | "mailto" | URL_PROTOCOL => true,
+            "http" | "https" | "mailto" => true,
             "command" => allow_commands,
-            _ => false,
+            _ => scheme == url_protocol(),
         };
         if supported {
             let options = OpenOptions { allow_commands, from_workspace: true, contributed_openers: ContributedOpeners::Any, ..OpenOptions::default() };

@@ -82,7 +82,7 @@ fn keeps_double_spaces_in_manifest_strings() {
 fn refuses_an_incompatible_engine() {
     let fixture = Fixture::new("engine");
     let Err(error) = fixture.extensions.install_vsix(&fixture.vsix("1.0.0", "^1.200.0")) else { panic!("installed") };
-    assert_eq!(error.to_string(), "Unable to install extension 'port.sample' as it is not compatible with RSCode '1.147.0'.");
+    assert_eq!(error.to_string(), "Unable to install extension 'port.sample' as it is not compatible with CFly Factory '1.147.0'.");
     assert!(!fixture.extensions.folder.join("port.sample-1.0.0").exists());
 }
 
@@ -234,4 +234,20 @@ fn skips_an_invalid_extension() {
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("package.json"), r#"{"name":"bad","publisher":"port","version":"1.0.0","engines":{"vscode":"^9.0.0"},"main":"x"}"#).unwrap();
     assert!(fixture.extensions.scan().unwrap().is_empty());
+}
+
+/// `dedupExtensions` with a mandatory built-in (product.json `extensionMandatoryBuiltins`): the built-in copy always
+/// wins over the user's, whatever the versions.
+#[test]
+fn a_mandatory_builtin_survives_a_newer_user_copy() {
+    let builtin = |version: &str| ScannedExtension { id: "cfly.cfactory".into(), location: PathBuf::from("/app/extensions/cfactory"), description: Arc::new(json!({ "name": "cfactory", "publisher": "cfly", "version": version, "isBuiltin": true })) };
+    let user = |version: &str| ScannedExtension { id: "cfly.cfactory".into(), location: PathBuf::from("/user/extensions/cfly.cfactory"), description: Arc::new(json!({ "name": "cfactory", "publisher": "cfly", "version": version })) };
+    let mut extensions = vec![builtin("1.0.0")];
+    add_user_extensions(&mut extensions, vec![user("2.0.0")]);
+    assert_eq!(extensions.len(), 1);
+    assert_eq!(extensions[0].description["isBuiltin"], true, "the user's newer copy does not replace the mandatory built-in");
+    // An unlisted built-in still loses to a newer user copy, as `dedupExtensions` has it.
+    let mut extensions = vec![ScannedExtension { id: "pub.a".into(), location: PathBuf::from("/app/a"), description: Arc::new(json!({ "version": "1.0.0", "isBuiltin": true })) }];
+    add_user_extensions(&mut extensions, vec![ScannedExtension { id: "pub.a".into(), location: PathBuf::from("/user/a"), description: Arc::new(json!({ "version": "2.0.0" })) }]);
+    assert_eq!(extensions[0].location, PathBuf::from("/user/a"));
 }

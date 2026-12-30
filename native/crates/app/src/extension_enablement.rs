@@ -91,8 +91,17 @@ pub struct Enablement<'a> {
 }
 
 impl Enablement<'_> {
+    /// Built-ins the product pins on (product.json `extensionMandatoryBuiltins`): `_getUserEnablementState` never
+    /// reaches a disabled state for them, whatever the storage lists say (cfly.cfactory in CFly Factory).
+    fn mandatory(identifier: &Identifier) -> bool {
+        crate::product::get("extensionMandatoryBuiltins").as_array().into_iter().flatten().filter_map(Value::as_str).any(|id| identifier.id.eq_ignore_ascii_case(id))
+    }
+
     /// `_getUserEnablementState`.
     pub fn user_state(&self, identifier: &Identifier) -> EnablementState {
+        if Self::mandatory(identifier) {
+            return EnablementState::EnabledGlobally;
+        }
         if let Some(workspace) = &self.workspace {
             if identifiers(workspace, ENABLED_EXTENSIONS_STORAGE_PATH).iter().any(|e| e.same(identifier)) {
                 return EnablementState::EnabledWorkspace;

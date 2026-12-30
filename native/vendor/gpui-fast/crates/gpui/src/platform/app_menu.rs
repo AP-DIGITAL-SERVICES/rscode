@@ -328,32 +328,39 @@ pub enum OsAction {
     Redo,
 }
 
+#[doc(hidden)]
+pub fn menu_app_callback<R>(cx: &crate::AsyncApp, run: impl FnOnce(&mut App) -> R) -> Option<R> {
+    let app = cx.app.upgrade()?;
+    let mut app = app.try_borrow_mut().ok()?;
+    Some(app.update(run))
+}
+
 pub(crate) fn init_app_menus(platform: &dyn Platform, cx: &App) {
     platform.on_will_open_app_menu(Box::new({
         let cx = cx.to_async();
         move || {
-            if let Some(app) = cx.app.upgrade() {
-                app.borrow_mut().update(|cx| cx.clear_pending_keystrokes());
-            }
+            // AppKit can ask about a menu re-entrantly from a native event dispatched inside an App update. Clearing
+            // keystrokes is a convenience, never a reason to abort the process on the second mutable borrow.
+            menu_app_callback(&cx, |cx| cx.clear_pending_keystrokes());
         }
     }));
 
     platform.on_validate_app_menu_command(Box::new({
         let cx = cx.to_async();
         move |action| {
-            cx.app
-                .upgrade()
-                .map(|app| app.borrow_mut().update(|cx| cx.is_action_available(action)))
-                .unwrap_or(false)
+            // CEF forwards keyboard events through AppKit from its pump, which runs inside `AsyncApp::update`.
+            // There is no consistent focus tree to inspect during that re-entrant call: disable the item for this
+            // validation, just as for an unavailable App. A later normal validation can enable it again.
+            menu_app_callback(&cx, |cx| cx.is_action_available(action)).unwrap_or(false)
         }
     }));
 
     platform.on_app_menu_action(Box::new({
         let cx = cx.to_async();
         move |action| {
-            if let Some(app) = cx.app.upgrade() {
-                app.borrow_mut().update(|cx| cx.dispatch_action(action));
-            }
+            // Dispatching a command mutates the workbench and cannot be nested into the App update that AppKit
+            // interrupted. Do not run it now: applying it against half-updated state would be worse than ignoring it.
+            menu_app_callback(&cx, |cx| cx.dispatch_action(action));
         }
     }));
 }
@@ -421,6 +428,7 @@ mod tests {
             "Submenu"
         );
         assert!(!submenu.is_checked());
-        assert!(submenu.is_disabled());
+        assert!(!submenu.is_disabled());
     }
+
 }

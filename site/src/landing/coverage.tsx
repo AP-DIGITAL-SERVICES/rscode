@@ -21,7 +21,7 @@ const plates = [
   ...plate,
   done: plate.areas.reduce((sum, [, done]) => sum + done, 0),
   all: plate.areas.reduce((sum, [, done, open]) => sum + done + open, 0),
-  // Made once, so React skips the 442 squares when the area changes.
+  // Made once, so React skips the 447 squares when the area changes.
   squares: plate.areas.map(([area, done, open]) =>
     Array.from({ length: done + open }, (_, index) => (
       <i key={`${area} ${index}`} data-open={index >= done || undefined} />

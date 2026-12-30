@@ -123,30 +123,37 @@ pub type SilentPeer = Stream;
 
 /// port/product.json's `nameLong`, the name every message shows (the app's product.rs reads the same overlay).
 pub fn product_name() -> &'static str {
-    static NAME: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-        let overlay: serde_json::Value = serde_json::from_str(include_str!("../../../../port/product.json")).expect("port/product.json is JSON");
-        overlay["nameLong"].as_str().expect("port/product.json has nameLong").to_owned()
-    });
+    static NAME: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| product_overlay()["nameLong"].as_str().expect("port/product.json has nameLong").to_owned());
     &NAME
 }
 
-/// The JavaScript runtime the extension host runs on. Node is the control for Bun.
+/// The port's product overlay (port/product.json), read once: the same overlay the app's product.rs layers.
+pub fn product_overlay() -> &'static serde_json::Value {
+    static OVERLAY: std::sync::LazyLock<serde_json::Value> = std::sync::LazyLock::new(|| serde_json::from_str(include_str!("../../../../port/product.json")).expect("port/product.json is JSON"));
+    &OVERLAY
+}
+
+/// The runtime the extension host runs on. Node is the control for Bun; Rust is the port's own host
+/// (`rscode-exthost`, design §3.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Runtime {
     Bun,
     Node,
+    Rust,
 }
 
 /// Where a bundled runtime may live, in priority order. On macOS `Contents/Resources` comes before the
 /// executable's own folder: `Contents/MacOS/bun` makes LaunchServices give the extension host its own app
-/// registration and a second Dock icon. The second candidate reads bundles made before this change.
+/// registration and a second Dock icon. The bundle's folder names (`Contents/MacOS`) identify the layout, so
+/// any product's executable name works — RSCode's `rscode` and CFly Factory's `cfly-factory` alike. The second
+/// candidate reads bundles made before this change.
 fn bundled_runtime_paths(exe: &Path, file: &str) -> Vec<PathBuf> {
     let dir = exe.parent();
     let mut paths = Vec::new();
-    if cfg!(target_os = "macos")
-        && exe.ends_with("Contents/MacOS/rscode")
-        && let Some(contents) = dir.and_then(Path::parent)
-    {
+    let contents = dir.and_then(Path::parent);
+    let in_macos_dir = dir.and_then(Path::file_name).and_then(|name| name.to_str()) == Some("MacOS");
+    let in_contents = contents.and_then(Path::file_name).and_then(|name| name.to_str()) == Some("Contents");
+    if cfg!(target_os = "macos") && in_macos_dir && in_contents && let Some(contents) = contents {
         paths.push(contents.join("Resources").join(file));
     }
     if let Some(dir) = dir {
@@ -156,17 +163,61 @@ fn bundled_runtime_paths(exe: &Path, file: &str) -> Vec<PathBuf> {
 }
 
 impl Runtime {
+    /// The name flags, the environment variable, the setting and logs use for the runtime.
+    pub fn name(self) -> &'static str {
+        match self {
+            Runtime::Bun => "bun",
+            Runtime::Node => "node",
+            Runtime::Rust => "rust",
+        }
+    }
+
+    /// The runtime a `--ext-host-runtime`/`RSCODE_EXTHOST_RUNTIME`/`rscode.extensionHost.runtime` value names.
+    pub fn from_name(name: &str) -> Option<Runtime> {
+        match name {
+            "bun" => Some(Runtime::Bun),
+            "node" => Some(Runtime::Node),
+            "rust" => Some(Runtime::Rust),
+            _ => None,
+        }
+    }
+
+    /// The selection of design §9.3: flag > environment > setting, the default is Bun (FR-023, SC-009: the Rust
+    /// host stays opt-in until its module resolution and builtin coverage reach the bundled extensions — see
+    /// port/notes.md "SC-009 default flip reverted"). The first source that is set wins; an unknown value is a
+    /// named error, so a typo never silently runs a runtime the user did not ask for.
+    pub fn select(flag: Option<&str>, env: Option<&str>, setting: Option<&str>) -> anyhow::Result<Runtime> {
+        for (source, value) in [("--ext-host-runtime", flag), ("RSCODE_EXTHOST_RUNTIME", env), ("rscode.extensionHost.runtime", setting)] {
+            if let Some(value) = value {
+                return Runtime::from_name(value).ok_or_else(|| anyhow::anyhow!("{source} names an unknown extension host runtime {value:?} (expected \"bun\", \"node\" or \"rust\")"));
+            }
+        }
+        Ok(Runtime::Bun)
+    }
+
     /// The bundled runtime, else the one on PATH. A macOS bundle ships bun in Contents/Resources: a Mach-O in
     /// Contents/MacOS is registered by LaunchServices as a second GUI app of the bundle, which paints a second,
     /// bouncing Dock icon for the extension host. Older bundles keep it beside rscode and are still accepted.
+    /// The Rust host ships beside the app binary the same way; a development run finds the workspace-built host
+    /// (`cargo build -p exthost_rt`): target/debug first, then target/release.
     pub fn executable(self) -> PathBuf {
-        let name = match self {
+        let binary = match self {
             Runtime::Bun => "bun",
             Runtime::Node => "node",
+            Runtime::Rust => "rscode-exthost",
         };
-        let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+        let file = format!("{binary}{}", std::env::consts::EXE_SUFFIX);
         let bundled = std::env::current_exe().ok().and_then(|exe| bundled_runtime_paths(&exe, &file).into_iter().find(|path| path.is_file()));
-        bundled.unwrap_or_else(|| PathBuf::from(name))
+        if let Some(bundled) = bundled {
+            return bundled;
+        }
+        if self == Runtime::Rust {
+            let target = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../target"));
+            if let Some(built) = ["debug", "release"].into_iter().map(|profile| target.join(profile).join(&file)).find(|path| path.is_file()) {
+                return built;
+            }
+        }
+        PathBuf::from(binary)
     }
 
     fn runtime_args(self) -> &'static [&'static str] {
@@ -176,6 +227,7 @@ impl Runtime {
             // ANTHROPIC_*/OPENAI_*/AWS_* keys would reach every extension's process.env. Node and VS Code load none.
             Runtime::Bun => &["--conditions=module-sync", "--no-env-file"],
             Runtime::Node => &[],
+            Runtime::Rust => &[],
         }
     }
 }
@@ -283,6 +335,56 @@ fn check_bun_version(runtime: Runtime) -> anyhow::Result<Runtime> {
         SUPPORTED.store(true, Ordering::Relaxed);
     }
     Ok(picked)
+}
+
+/// The build the shipped `rscode-exthost` binary must be (FR-025): the same string as the child's
+/// `exthost_rt/src/session.rs::HOST_VERSION` (the byte-parity test keeps the two together), whose session gate
+/// refuses a mismatch over the socket with exit 81. The spawn-time gate below is the other half: it names a
+/// missing or stale binary before the handshake would wait on it.
+pub const RUST_HOST_BUILD_ID: &str = "1.151.0";
+
+/// The build id a `rscode-exthost --build-id` output reports, with any trailing newline ignored.
+fn rust_build_id_matches(build_id_output: &str) -> bool {
+    build_id_output.trim() == RUST_HOST_BUILD_ID
+}
+
+/// Why `exe` cannot be the Rust extension host, or None when it can. Mirrors the Bun gate: the binary is asked
+/// for its build id and only an exact match spawns, so a host from another app build never half-runs (FR-025).
+fn rust_build_id_error(exe: &Path) -> Option<String> {
+    let needs = format!("the extension host needs the rscode-exthost binary of build {RUST_HOST_BUILD_ID}");
+    let remedy = "the packaged app ships it beside the app binary; reinstall the app, or select bun or node with --ext-host-runtime";
+    let mut probe = Command::new(exe);
+    probe.arg("--build-id");
+    hide_console(&mut probe);
+    match probe.output() {
+        Ok(output) if output.status.success() => {
+            let found = String::from_utf8_lossy(&output.stdout);
+            let found = found.trim();
+            if rust_build_id_matches(found) {
+                None
+            } else {
+                Some(format!("{needs} (found build {found} at {}); {remedy}", exe.display()))
+            }
+        }
+        Ok(_) => Some(format!("{needs}: `{} --build-id` failed; {remedy}", exe.display())),
+        Err(error) => Some(format!("{needs} (no rscode-exthost runs at {}: {error}); {remedy}", exe.display())),
+    }
+}
+
+/// Refuses a missing or stale `rscode-exthost` before spawning the host, with the same caching as the Bun gate.
+fn check_rust_build_id(runtime: Runtime) -> anyhow::Result<()> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static CHECKED: AtomicBool = AtomicBool::new(false);
+    if runtime != Runtime::Rust || CHECKED.load(Ordering::Relaxed) {
+        return Ok(());
+    }
+    match rust_build_id_error(&runtime.executable()) {
+        None => {
+            CHECKED.store(true, Ordering::Relaxed);
+            Ok(())
+        }
+        Some(message) => Err(anyhow::anyhow!(message)),
+    }
 }
 
 /// One-byte messages of extensionHostProtocol.ts.
@@ -713,7 +815,8 @@ impl RunningHost {
 
 pub struct HostOptions<'a> {
     pub runtime: Runtime,
-    /// out-exthost/bootstrap-exthost.js
+    /// out-exthost/bootstrap-exthost.js — the JavaScript host bundle; the Rust host is the binary itself and
+    /// gets no entry argument.
     pub entry: &'a Path,
     pub extra_env: Vec<(String, String)>,
     pub extra_args: Vec<String>,
@@ -725,6 +828,7 @@ impl ExtensionHost {
     pub fn start(options: HostOptions, init_data: &impl serde::Serialize) -> anyhow::Result<Self> {
         anyhow::ensure!(!options.inbox.shutdown.is_closed(), "extension host session closed");
         let runtime = check_bun_version(options.runtime)?;
+        check_rust_build_id(options.runtime)?;
         let mut lifetime = Some(HostLifetime::register()?);
         #[cfg(unix)]
         let socket_path = std::env::temp_dir().join(format!("vscode-gpui-exthost-{}-{}.sock", std::process::id(), unique()));
@@ -740,11 +844,12 @@ impl ExtensionHost {
             Ok(path) => command.env("VSCODE_EXEC_PATH", path),
             Err(_) => command.env_remove("VSCODE_EXEC_PATH"),
         };
+        command.args(runtime.runtime_args()).args(options.extra_args);
+        // The JavaScript runtimes run the host bundle; the Rust host binary takes no entry of its own.
+        if runtime != Runtime::Rust {
+            command.arg(options.entry).arg("--skipWorkspaceStorageLock");
+        }
         command
-            .args(runtime.runtime_args())
-            .args(options.extra_args)
-            .arg(options.entry)
-            .arg("--skipWorkspaceStorageLock")
             .env("VSCODE_PID", std::process::id().to_string())
             .env("VSCODE_EXTHOST_IPC_HOOK", &socket_path)
             .env("VSCODE_HANDLES_UNCAUGHT_ERRORS", "true")
@@ -1069,19 +1174,75 @@ mod tests {
 
     /// A Mach-O in Contents/MacOS makes LaunchServices register bun as a second GUI app of the bundle and paint
     /// a second, bouncing Dock icon. The runtime must be found in Contents/Resources first; an older bundle that
-    /// still keeps bun beside rscode must keep working.
+    /// still keeps bun beside the executable must keep working. The bundle's folder names, not the product's
+    /// executable name, identify the layout, so the CFly Factory bundle (`cfly-factory`) resolves the same way.
     #[test]
     fn a_bundled_runtime_is_found_in_resources_before_macos() {
-        let exe = Path::new("/Applications/RSCode.app/Contents/MacOS/rscode");
-        let paths = bundled_runtime_paths(exe, "bun");
-        if cfg!(target_os = "macos") {
-            assert_eq!(paths, vec![
-                PathBuf::from("/Applications/RSCode.app/Contents/Resources/bun"),
-                PathBuf::from("/Applications/RSCode.app/Contents/MacOS/bun"),
-            ]);
-        } else {
-            assert_eq!(paths, vec![PathBuf::from("/Applications/RSCode.app/Contents/MacOS/bun")]);
+        for exe in ["/Applications/RSCode.app/Contents/MacOS/rscode", "/Applications/CFly Factory.app/Contents/MacOS/cfly-factory"] {
+            let exe = Path::new(exe);
+            let contents = exe.parent().unwrap().parent().unwrap();
+            let paths = bundled_runtime_paths(exe, "bun");
+            if cfg!(target_os = "macos") {
+                assert_eq!(paths, vec![contents.join("Resources/bun"), contents.join("MacOS/bun")]);
+            } else {
+                assert_eq!(paths, vec![contents.join("MacOS/bun")]);
+            }
         }
+    }
+
+    /// Every runtime's name parses back to it, and no other string names one (design §9.3's triple).
+    #[test]
+    fn runtime_names_round_trip() {
+        for runtime in [Runtime::Bun, Runtime::Node, Runtime::Rust] {
+            assert_eq!(Runtime::from_name(runtime.name()), Some(runtime));
+        }
+        for unknown in ["", "Bun", "rs", "quickjs"] {
+            assert_eq!(Runtime::from_name(unknown), None, "{unknown:?}");
+        }
+    }
+
+    /// The selection of design §9.3: flag > environment > setting > Bun, per source only when set (FR-023).
+    #[test]
+    fn runtime_selection_prefers_flag_then_env_then_setting_then_bun() {
+        assert_eq!(Runtime::select(Some("rust"), Some("node"), Some("bun")).unwrap(), Runtime::Rust, "the flag wins");
+        assert_eq!(Runtime::select(None, Some("rust"), Some("node")).unwrap(), Runtime::Rust, "the environment beats the setting");
+        assert_eq!(Runtime::select(None, None, Some("rust")).unwrap(), Runtime::Rust, "the setting applies when nothing else is set");
+        assert_eq!(Runtime::select(None, None, None).unwrap(), Runtime::Bun, "the default stays Bun (SC-009)");
+        // Selecting Bun again is a value like any other: no reinstall, no migration (FR-024).
+        assert_eq!(Runtime::select(Some("bun"), Some("rust"), None).unwrap(), Runtime::Bun);
+    }
+
+    /// An unknown value fails by name with its source, never silently runs another runtime.
+    #[test]
+    fn runtime_selection_names_an_unknown_value_and_its_source() {
+        let error = Runtime::select(None, Some("quickjs"), None).unwrap_err().to_string();
+        assert!(error.contains("RSCODE_EXTHOST_RUNTIME"), "{error}");
+        assert!(error.contains("quickjs"), "{error}");
+        let error = Runtime::select(Some(""), None, None).unwrap_err().to_string();
+        assert!(error.contains("--ext-host-runtime"), "{error}");
+        // A later source is never read when an earlier one decided — a bad setting does not block a good flag.
+        assert_eq!(Runtime::select(Some("node"), Some("bogus"), Some("bogus")).unwrap(), Runtime::Node);
+    }
+
+    /// The Rust host's spawn-time gate (FR-025): the binary's own `--build-id` report decides; a stale, foreign
+    /// or absent build is refused by name. No real rscode-exthost runs here — the comparison is the unit tested.
+    #[test]
+    fn rust_runtime_build_id_must_match_the_parent_build() {
+        assert!(rust_build_id_matches(RUST_HOST_BUILD_ID));
+        assert!(rust_build_id_matches(&format!("{RUST_HOST_BUILD_ID}\n")));
+        for mismatched in ["1.150.9", "2.0.0", "", "no build id here", &format!("{RUST_HOST_BUILD_ID}-dirty")] {
+            assert!(!rust_build_id_matches(mismatched), "{mismatched:?}");
+        }
+    }
+
+    /// A missing binary is a named error with the remedy, as the Bun gate's missing-binary error is (FR-025).
+    #[test]
+    fn a_missing_rust_runtime_binary_names_the_remedy() {
+        let exe = Path::new("rscode-exthost-that-does-not-exist-42");
+        let error = rust_build_id_error(exe).expect("no such executable");
+        assert!(error.contains(RUST_HOST_BUILD_ID), "{error}");
+        assert!(error.contains("rscode-exthost-that-does-not-exist-42"), "{error}");
+        assert!(error.contains("reinstall"), "{error}");
     }
 
     /// The host inherits the app's working directory; a `.env` there must not reach process.env (Bun loads it by

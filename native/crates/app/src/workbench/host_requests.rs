@@ -5,11 +5,14 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Instant;
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use config::configuration::Overrides;
 use config::indentation::creation_options;
 use config::workspace::Workspace;
 use exthost::main_thread::serialized_error;
 use exthost::main_thread_files::resource;
+use exthost::rpc::VSBUFFER_KEY;
 use exthost::settings_file_system;
 use files::encoding;
 use gpui::{AppContext, Context, Window};
@@ -471,6 +474,41 @@ impl Workbench {
                 json!({ "encoding": encoding, "addBOM": add_bom })
             }
         }
+    }
+
+    /// `workspace.decode` and `workspace.encode` (extHostWorkspace.ts): the host runs the decode and the encode
+    /// itself, the way `textFileService` does, because the guest's QuickJS engine knows only a handful of the
+    /// supported encodings. `content` is the buffer argument as `{"$vsbuffer": base64}`; a decode answers the text,
+    /// an encode answers the bytes in that same shape so the wire reply lands as a `Uint8Array`.
+    pub(crate) fn convert_text_encoding(&self, method: &str, uri: &Value, options: &Value, content: &Value) -> HostResult {
+        let parts = uri_parts(uri).ok();
+        let settings = self.settings.lock().unwrap();
+        let language = parts.as_ref().and_then(|(scheme, path)| match self.editors.model(scheme, path) {
+            Some(model) => Some(model.document().language_id.clone()),
+            None => crate::editor::language_of_path(scheme, path, &self.languages, &settings),
+        });
+        let resource = parts.as_ref().filter(|(scheme, _)| *scheme == "file").map(|(_, path)| path.as_path());
+        let overrides = Overrides { resource, override_identifier: language.as_deref() };
+        if method == "$decodeText" {
+            let bytes = buffer_bytes(content);
+            // `detectEncodingFromBuffer`: the BOM, else the UTF-16 zero byte pattern, else jschardet with
+            // `files.autoGuessEncoding`; a binary buffer is refused because `workspace.decode` is `acceptTextOnly`.
+            let detected = crate::encoding_guess::detect(&bytes, &settings, resource, false);
+            if encoding::detect(&bytes).seems_binary {
+                return Err(serialized_error("Stream is binary but only text is accepted for decoding"));
+            }
+            let preferred = encoding::read_encoding(&settings, &overrides, options["encoding"].as_str(), None);
+            // `overwriteEncoding`: the preferred encoding stands when nothing was detected or the detected one
+            // equals it; otherwise `$validateDetectedEncoding` reconciles the detected encoding with `files.encoding`.
+            let encoding = match &detected {
+                Some(detected) if detected != &preferred => encoding::read_encoding(&settings, &overrides, options["encoding"].as_str(), Some(detected.as_str())),
+                _ => preferred,
+            };
+            return Ok(Value::String(encoding::decode(&bytes, &encoding)));
+        }
+        let (encoding, add_bom) = encoding::write_encoding(&settings, &overrides, options["encoding"].as_str());
+        let bytes = encoding::encode(content.as_str().unwrap_or_default(), &encoding, add_bom);
+        Ok(json!({ VSBUFFER_KEY: STANDARD.encode(bytes) }))
     }
 
     /// mainThreadLanguages.ts `$changeLanguage`: a registered language for the model, opened when needed.
@@ -988,6 +1026,14 @@ pub(super) fn saved_already(saved: bool) -> futures::channel::oneshot::Receiver<
     let (sender, receiver) = futures::channel::oneshot::channel();
     _ = sender.send(saved);
     receiver
+}
+
+/// The bytes of a buffer argument: a byte array, or `{"$vsbuffer": base64}` (notebooks.rs `buffer_bytes`).
+fn buffer_bytes(value: &Value) -> Vec<u8> {
+    match &value[VSBUFFER_KEY] {
+        Value::String(encoded) => STANDARD.decode(encoded).unwrap_or_default(),
+        _ => serde_json::from_value(value.clone()).unwrap_or_default(),
+    }
 }
 
 /// The scheme and path a model is keyed by; the authority of a non-file URI leads its path as `//authority`,

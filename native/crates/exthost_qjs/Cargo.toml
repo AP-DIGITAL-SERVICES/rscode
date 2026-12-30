@@ -1,0 +1,39 @@
+[package]
+name = "exthost_qjs"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# The D7 spike winner is the default engine (port/notes.md "engine-binding spike decision"): a plain build
+# carries llrt and needs no flag. The losing S1 build stays in the tree, buildable and tested, selected
+# with `--no-default-features --features engine-rquickjs`. The two are mutually exclusive (compile_error in
+# lib.rs) so a measurement binary never links both; a featureless build embeds no engine at all, which
+# exthost_rt maps to the handshake-only host.
+default = ["engine-llrt"]
+engine-llrt = ["dep:llrt_core", "dep:llrt_utils", "dep:tokio", "dep:anyhow", "dep:serde_json"]
+engine-rquickjs = ["dep:rquickjs", "dep:anyhow", "dep:serde_json"]
+
+[dependencies]
+anyhow = { workspace = true, optional = true }
+# S2 (design §6.1), the D7 winner: AWS llrt's crates for the Node builtin layer (llrt_modules base +
+# console via llrt_core's Vm). llrt_core re-exports its rquickjs 0.11, so the llrt engine never names
+# rquickjs directly. The default `crypto-rust` provider fails to type-check on this workspace's rustc (rsa
+# pkcs1 inference, E0282), and providerless builds are not supported upstream (fetch/https need a TLS
+# provider), so the embedder pins the ring-backed pair llrt ships.
+llrt_core = { version = "0.8.1-beta", default-features = false, features = ["crypto-ring", "tls-ring"], optional = true }
+# llrt's own utils (crates.io name `llrt_utils_watts`): the `vscode` stub module registers through its
+# ModuleInfo, the type llrt_modules' ModuleBuilder takes.
+llrt_utils = { package = "llrt_utils_watts", version = "0.8.1-beta", optional = true }
+# S1 (design §6.1), the buildable fallback: rquickjs over quickjs-ng, hand-built builtins. Pinned apart
+# from llrt's own rquickjs 0.11 so the two engine builds differ only behind the Engine alias. `parallel`
+# (which llrt's build also enables) makes the runtime Send, which the Session's socket-thread tests
+# require.
+rquickjs = { version = "0.15", features = ["parallel"], optional = true }
+serde_json = { workspace = true, optional = true }
+# llrt's Vm is async; the engine drives it on a current-thread runtime it owns.
+tokio = { version = "1", features = ["rt"], optional = true }
+vscode_wit = { path = "../vscode_wit" }
