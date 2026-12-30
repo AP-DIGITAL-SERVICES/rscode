@@ -171,44 +171,46 @@ impl Stats {
     }
 
     #[qjs(get, enumerable)]
-    pub fn atime_ms(&self, ctx: Ctx<'_>) -> Result<u64> {
+    pub fn atime_ms(&self, ctx: Ctx<'_>) -> Result<i64> {
         #[cfg(unix)]
         {
             _ = ctx;
             // `atime_nsec()` is only the sub-second part; the whole seconds come from `atime()`.
             // Dividing the nanoseconds alone drops every full second (a stamp 1.5s past the epoch
-            // reported 500, not 1500).
-            Ok(self.metadata.atime() as u64 * 1000 + self.metadata.atime_nsec() as u64 / 1_000_000)
+            // reported 500, not 1500). The arithmetic stays signed: a file a second and a quarter
+            // before the epoch has `atime() == -2`, and casting the seconds to `u64` first would wrap
+            // to ~1.8e19 ms (or panic under overflow checks) instead of the expected -1250.
+            Ok(self.metadata.atime() * 1000 + self.metadata.atime_nsec() / 1_000_000)
         }
         #[cfg(not(unix))]
         {
-            self.metadata.accessed().map(to_msec).or_throw(&ctx)
+            self.metadata.accessed().map(|t| to_msec(t) as i64).or_throw(&ctx)
         }
     }
 
     #[qjs(get, enumerable)]
-    pub fn mtime_ms(&self, ctx: Ctx<'_>) -> Result<u64> {
+    pub fn mtime_ms(&self, ctx: Ctx<'_>) -> Result<i64> {
         #[cfg(unix)]
         {
             _ = ctx;
-            Ok(self.metadata.mtime() as u64 * 1000 + self.metadata.mtime_nsec() as u64 / 1_000_000)
+            Ok(self.metadata.mtime() * 1000 + self.metadata.mtime_nsec() / 1_000_000)
         }
         #[cfg(not(unix))]
         {
-            self.metadata.modified().map(to_msec).or_throw(&ctx)
+            self.metadata.modified().map(|t| to_msec(t) as i64).or_throw(&ctx)
         }
     }
 
     #[qjs(get, enumerable)]
-    pub fn ctime_ms(&self, ctx: Ctx<'_>) -> Result<u64> {
+    pub fn ctime_ms(&self, ctx: Ctx<'_>) -> Result<i64> {
         #[cfg(unix)]
         {
             _ = ctx;
-            Ok(self.metadata.ctime() as u64 * 1000 + self.metadata.ctime_nsec() as u64 / 1_000_000)
+            Ok(self.metadata.ctime() * 1000 + self.metadata.ctime_nsec() / 1_000_000)
         }
         #[cfg(not(unix))]
         {
-            self.metadata.modified().map(to_msec).or_throw(&ctx)
+            self.metadata.modified().map(|t| to_msec(t) as i64).or_throw(&ctx)
         }
     }
 
