@@ -224,7 +224,18 @@ impl Activator {
             Some(Operation::Failed(message)) => {
                 return (Some(Activation::Failed(message.clone())), Vec::new());
             }
-            Some(Operation::Pending(_)) | None => {}
+            // A revisit of a `Pending` operation is a dependency cycle: activation is synchronous on
+            // this one thread, so the only `Pending` entry reachable here is an ancestor still on the
+            // call stack (A declares B, B declares A). Fail terminally and let the caller's dependency
+            // loop report it and stop — recursing would run the stack out and abort the whole host,
+            // taking every unrelated extension with it. Unrelated extensions still activate.
+            Some(Operation::Pending(_)) => {
+                let message = format!("dependency cycle detected while activating '{lower}'");
+                self.operations
+                    .insert(lower.to_owned(), Operation::Failed(message.clone()));
+                return (Some(Activation::Failed(message)), Vec::new());
+            }
+            None => {}
         }
         let Some(entry) = registry.get(lower) else {
             return (None, Vec::new());
@@ -493,6 +504,82 @@ mod tests {
         );
         assert_eq!(guest.activated(), ["acme.beta"], "alpha's activation function never ran");
         assert!(!activator.is_activated("acme.alpha"));
+    }
+
+    /// A registry where `acme.a` and `acme.b` declare each other (a dependency cycle the scanner can
+    /// preserve — `Registry::from_init` does not evict one) and `acme.c` is unrelated.
+    fn cycle_registry() -> Registry {
+        let make = |name: &str, deps: Option<Vec<&str>>| {
+            let mut description = json!({
+                "identifier": { "value": format!("acme.{name}"), "_lower": format!("acme.{name}") },
+                "extensionLocation": { "$mid": 1, "scheme": "file", "path": format!("/ext/{name}") },
+                "main": "./out/main.js",
+                "isBuiltin": false, "isUserBuiltin": false, "isUnderDevelopment": false,
+            });
+            if let Some(deps) = deps {
+                description["extensionDependencies"] = json!(deps);
+            }
+            description
+        };
+        let descriptions = vec![
+            make("a", Some(vec!["acme.b"])),
+            make("b", Some(vec!["acme.a"])),
+            make("c", None),
+        ];
+        Registry::from_init(&json!({
+            "extensions": {
+                "allExtensions": descriptions,
+                "activationEvents": {
+                    "acme.a": ["onCommand:workbench.action.cycle"],
+                    "acme.c": ["onCommand:workbench.action.cycle"],
+                },
+                "myExtensions": [],
+            },
+        }))
+    }
+
+    /// SC-003 / FR-005: a dependency cycle (`acme.a` ⇄ `acme.b`) must fail both terminals instead of
+    /// recursing until the stack overflows and aborts the whole host; every unrelated extension still
+    /// activates, and a later `$activate` of a cyclic id reports the failure without re-running.
+    #[test]
+    fn a_dependency_cycle_fails_terminal_instead_of_aborting() {
+        let mut activator = Activator::default();
+        let mut guest = FakeGuest::default();
+        let mine: HashSet<String> = ["acme.a", "acme.b", "acme.c"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let reports = activator.activate_by_event(
+            &cycle_registry(),
+            &mine,
+            "onCommand:workbench.action.cycle",
+            &mut guest,
+        );
+        // Neither cyclic extension ran its activation function; the unrelated one did.
+        assert_eq!(guest.activated(), ["acme.c"]);
+        assert!(!activator.is_activated("acme.a"));
+        assert!(!activator.is_activated("acme.b"));
+        assert!(activator.is_activated("acme.c"));
+        // The cycle is reported, not silent: both terminals carry an activation error.
+        assert!(
+            reports.iter().any(|report| matches!(
+                report,
+                Report::ActivationError { id, .. } if id == "acme.a"
+            )),
+            "the cycle origin is reported: {reports:?}"
+        );
+        assert!(
+            reports.iter().any(|report| matches!(
+                report,
+                Report::ActivationError { id, .. } if id == "acme.b"
+            )),
+            "the dependent is reported: {reports:?}"
+        );
+
+        // The failed operation is terminal: a later `$activate` reports the failure without re-running.
+        let (activation, later) = activator.activate_by_id(&cycle_registry(), &mine, "acme.a", &mut guest);
+        assert!(matches!(activation, Some(Activation::Failed(_))));
+        assert!(later.is_empty());
     }
 
     /// FR-005 / SC-003: one extension's throw is recorded `Failed` and reported, the next extension on the

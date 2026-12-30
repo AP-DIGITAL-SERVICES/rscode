@@ -84,10 +84,31 @@ fn accept_within(listener: &UnixListener, child: &mut Child, bound: Duration) ->
     }
 }
 
-/// Spawns the real binary connected to a fresh listener; returns the child and its accepted socket.
-/// `forced_poll` arms the fallback tier in the child (the env var is set on the spawned process, so
-/// parallel tests never race on a shared environment).
-fn spawn_host(socket_path: &PathBuf, forced_poll: bool) -> (Child, UnixStream) {
+/// Owns the spawned host and kills+reaps it on drop: a failed connection setup (a stall, an early
+/// exit, or a panicking assertion inside `accept_within`) must not leave the host running with nothing
+/// supervising it — before `$initializeExtensionHost` the §10.1 parent watch is not yet armed, so no
+/// later signal would reach it.
+struct HostChild(Option<Child>);
+
+impl HostChild {
+    fn child_mut(&mut self) -> &mut Child {
+        self.0.as_mut().expect("the host is present until drop")
+    }
+}
+
+impl Drop for HostChild {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+/// Spawns the real binary connected to a fresh listener; returns the host (reaped on drop) and its
+/// accepted socket. `forced_poll` arms the fallback tier in the child (the env var is set on the
+/// spawned process, so parallel tests never race on a shared environment).
+fn spawn_host(socket_path: &PathBuf, forced_poll: bool) -> (HostChild, UnixStream) {
     let _ = std::fs::remove_file(socket_path);
     let listener = UnixListener::bind(socket_path).unwrap();
     let mut command = Command::new(env!("CARGO_BIN_EXE_rscode-exthost"));
@@ -98,9 +119,9 @@ fn spawn_host(socket_path: &PathBuf, forced_poll: bool) -> (Child, UnixStream) {
     if forced_poll {
         command.env("RSCODE_EXTHOST_PARENT_WATCH", "poll");
     }
-    let mut child = command.spawn().expect("the host binary spawns");
-    let stream = accept_within(&listener, &mut child, Duration::from_secs(5));
-    (child, stream)
+    let mut host = HostChild(Some(command.spawn().expect("the host binary spawns")));
+    let stream = accept_within(&listener, host.child_mut(), Duration::from_secs(5));
+    (host, stream)
 }
 
 /// Waits for the host to exit within `bound`, returning its status; panics with the elapsed time when
@@ -154,7 +175,7 @@ fn the_host_dies_with_a_sigkilled_parent(forced_poll: bool) {
     surrogate.wait().unwrap();
     // Kernel kqueue delivery is sub-second; the poll fallback needs one 1 s tick. 5 s bounds both with
     // wide margin, and is the worst-case orphan lifetime the design names.
-    let status = assert_exits_within(&mut host, Duration::from_secs(5), if forced_poll { "poll" } else { "kqueue" });
+    let status = assert_exits_within(host.child_mut(), Duration::from_secs(5), if forced_poll { "poll" } else { "kqueue" });
     assert!(
         status.success(),
         "the host exits cleanly (deactivation's Shutdown) on its parent's death: {status}"

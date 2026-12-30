@@ -142,6 +142,27 @@ fn wait_for_file(path: &Path, bound: Duration) -> String {
     }
 }
 
+/// Kills and reaps a spawned host when a setup assertion unwinds before the parent watch is armed
+/// (§10.1 arms it only on `$initializeExtensionHost`); without this an early panic in the driver
+/// would leave the host running with no signal able to reach it.
+struct HostGuard(Option<Child>);
+
+impl HostGuard {
+    fn child_mut(&mut self) -> &mut Child {
+        self.0.as_mut().expect("the host is present until drop")
+    }
+}
+
+impl Drop for HostGuard {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            // SAFETY: SIGKILL to the host this driver spawned.
+            unsafe { libc::kill(child.id() as i32, libc::SIGKILL) };
+            let _ = child.wait();
+        }
+    }
+}
+
 /// The driver: fixture → host → handshake → `$startExtensionHost` → the extension spawns `sleep 300`
 /// and writes `child.pid`; the driver records `host.pid` and then sleeps until the test SIGKILLs it
 /// (the app's death). `init_data` stamps `parentPid` with this process's own pid — the driver IS the
@@ -153,14 +174,16 @@ fn driver_main() -> ! {
     let _ = std::fs::remove_file(&socket_path);
     let listener = UnixListener::bind(&socket_path).unwrap();
 
-    let mut host = Command::new(env!("CARGO_BIN_EXE_rscode-exthost"))
-        .env("VSCODE_EXTHOST_IPC_HOOK", &socket_path)
-        .env(PIDFILE_ENV, dir.join("child.pid"))
-        .stdout(Stdio::null())
-        .stderr(Stdio::inherit())
-        .spawn()
-        .expect("the host binary spawns");
-    let stream = accept_within(&listener, &mut host, Duration::from_secs(10));
+    let mut host = HostGuard(Some(
+        Command::new(env!("CARGO_BIN_EXE_rscode-exthost"))
+            .env("VSCODE_EXTHOST_IPC_HOOK", &socket_path)
+            .env(PIDFILE_ENV, dir.join("child.pid"))
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .expect("the host binary spawns"),
+    ));
+    let stream = accept_within(&listener, host.child_mut(), Duration::from_secs(10));
     stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
     let mut reader = FrameReader::default();
 
@@ -197,7 +220,7 @@ fn driver_main() -> ! {
 
     // The extension's spawn writes child.pid; once it exists the tree is up and the test may kill.
     wait_for_file(&dir.join("child.pid"), Duration::from_secs(10));
-    std::fs::write(dir.join("host.pid"), host.id().to_string()).unwrap();
+    std::fs::write(dir.join("host.pid"), host.child_mut().id().to_string()).unwrap();
 
     loop {
         std::thread::sleep(Duration::from_millis(50));

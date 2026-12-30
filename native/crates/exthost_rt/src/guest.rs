@@ -186,8 +186,18 @@ fn load_native_addon<'js>(
         as exthost_napi::napi_env;
     // SAFETY: `path` names a guest-supplied `.node` bundle (full-trust native code, FR-005's
     // exception) and `env` is the live host env created above; register runs on this JS thread.
-    let addon = unsafe { exthost_napi::load_addon(std::path::Path::new(path), env) }
-        .map_err(|error| throw(ctx, &format!("failed to load native addon {path}: {error}")))?;
+    let addon = match unsafe { exthost_napi::load_addon(std::path::Path::new(path), env) } {
+        Ok(addon) => addon,
+        // The addon's `napi_register_module_v1` threw: its exception is still pending on the context.
+        // Rethrow that original exception so the extension sees the addon's own error, not a wrapper.
+        Err(exthost_napi::LoadError::Registration) => return Err(ctx.throw(ctx.catch())),
+        Err(error) => {
+            return Err(throw(
+                ctx,
+                &format!("failed to load native addon {path}: {error}"),
+            ))
+        }
+    };
     // SAFETY: `env` came from `Box::into_raw` above and has not been freed.
     let env_ptr = unsafe { exthost_napi::state::env_from_raw(env) }
         .map_err(|status| throw(ctx, &format!("native addon {path} lost its env (N-API status {status})")))?;

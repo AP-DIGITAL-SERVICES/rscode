@@ -409,6 +409,21 @@ mod tests {
             None,
         );
         assert_eq!(large["arguments"], OUTPUT_OMITTED_LARGE);
+
+        // The cap counts UTF-16 units, not UTF-8 bytes (upstream compares the JS string's `length`):
+        // 40,000 `中` characters are 120,004 UTF-8 bytes but only 40,004 UTF-16 units, so a
+        // byte-length check omits them while upstream keeps them. This payload must survive — the
+        // assertion fails if the cap reverts to a byte count.
+        let cjk = entry(Severity::Log, &[Value::String("中".repeat(40_000))], None);
+        assert_ne!(
+            cjk["arguments"], OUTPUT_OMITTED_LARGE,
+            "a 40k-CJK payload is under the UTF-16 cap"
+        );
+        let parsed: Value = serde_json::from_str(cjk["arguments"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            parsed.as_array().unwrap()[0].as_str().unwrap().chars().count(),
+            40_000
+        );
     }
 
     /// The native mirror's formatter is the parent's `format_console_entry` on the same entry
