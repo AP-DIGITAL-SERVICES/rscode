@@ -502,10 +502,13 @@
     assert.match = match;
     assert.doesNotMatch = notMatch;
     assert.fail = fail;
-    // Node's `assert.strict` (and the `node:assert/strict` registration): every loose-named method
-    // points at its strict implementation, so `assert.strict.equal(1, '1')` and
+    // Node's `assert.strict` (and the `node:assert/strict` registration): a CALLABLE that behaves as
+    // `assert.strict.ok`, with every loose-named method pointing at its strict implementation, so
+    // `assert.strict(true)` passes and `assert.strict.equal(1, '1')` /
     // `assert.strict.deepEqual({x:1},{x:'1'})` both reject. Ordinary `assert.equal` stays loose.
-    const strict = {};
+    const strict = function strict(value, message) {
+        ok(value, message);
+    };
     for (const key of Object.keys(assert)) {
         strict[key] = assert[key];
     }
