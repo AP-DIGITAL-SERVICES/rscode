@@ -443,6 +443,8 @@ fn main() -> anyhow::Result<()> {
         let _ = std::fs::remove_file(&socket);
     }
     exthost::wait_for_exits();
+    // What the extensions stored in `deactivate`.
+    storage::flush_all();
     Ok(())
 }
 

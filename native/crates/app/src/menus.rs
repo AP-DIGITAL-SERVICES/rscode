@@ -1491,7 +1491,8 @@ pub enum CommandIcon {
 pub fn extension_menus(extensions: &[ScannedExtension]) -> Vec<MenuItem> {
     let commands: Vec<_> = extensions.iter().flat_map(crate::command_palette::contributed_commands).collect();
     // MenuRegistry.addCommand: the last registration of an id wins.
-    let find_command = |id: &str| commands.iter().rev().find(|command| command.id == id);
+    let commands_by_id: std::collections::HashMap<&str, _> = commands.iter().map(|command| (command.id.as_str(), command)).collect();
+    let find_command = |id: &str| commands_by_id.get(id).copied();
     let submenus = contributed_submenus(extensions);
     let mut items = Vec::new();
     let mut submenu_items: Vec<(MenuId, MenuId)> = Vec::new();

@@ -283,6 +283,9 @@ fn the_first_registered_type_wins_ranges_are_clamped_and_built_in_decorations_ke
     request("$trySetDecorationsFast", vec![json!(id), json!("A"), json!([1, 1, 1, 4])], cx).unwrap();
     workbench.update(cx, |workbench, _| {
         let editor = workbench.editors.active_mut().unwrap();
+        editor.replace_decorations_from("built-in", 3, vec![crate::editor::decoration_types::TextDecoration::new("built-in", Position::new(3, 0), Position::new(3, 1))]);
+        assert_eq!(editor.text_decorations.iter().map(|decoration| (decoration.key.as_str(), decoration.start.line)).collect::<Vec<_>>(), [("B", 1), ("A", 0), ("built-in", 2), ("built-in", 3)]);
+        assert_eq!(editor.injected_text.iter().map(|injection| (injection.id, injection.position)).collect::<Vec<_>>(), [(3, Position::new(0, 3))]);
         editor.replace_decorations("built-in", Vec::new());
         editor.move_to(Position::new(0, 0), false);
         editor.type_text("x");

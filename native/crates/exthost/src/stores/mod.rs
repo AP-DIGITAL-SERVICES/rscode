@@ -5,6 +5,8 @@
 //! `Client`. The shared model is upstream's `IGalleryExtension` with the store it came from.
 
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::bail;
 use serde_json::{Map, Value};
@@ -694,6 +696,12 @@ impl Stores {
         self.client_of(extension)?.download(extension, operation, folder, verify_signature)
     }
 
+    /// `download` of each extension, `OVERLAP` at once: their files in the same order, or the first error once the
+    /// others ended (`joinAllSettled`). What they downloaded stays in `folder` for the next try.
+    pub fn download_all(&self, extensions: &[GalleryExtension], operation: Operation, folder: &Path, verify_signature: bool) -> anyhow::Result<Vec<PathBuf>> {
+        overlapping(extensions, |extension| self.download(extension, operation, folder, verify_signature)).into_iter().collect()
+    }
+
     /// The workbench narrows the list to a single VSIX source before opening the pickers.
     pub fn vsix_versions(&self, id: &str) -> anyhow::Result<Vec<GalleryVersion>> {
         if let Some(gallery) = self.galleries().next() {
@@ -725,6 +733,32 @@ impl Stores {
     pub fn get_changelog(&self, extension: &GalleryExtension) -> anyhow::Result<String> {
         self.client_of(extension)?.changelog(extension)
     }
+}
+
+/// NSURLSession opens 6 connections to an HTTP/1.1 host. A request past them waits with its timeout running.
+const OVERLAP: usize = 6;
+
+/// `ask` for each item, `OVERLAP` at once, the answers in the items' order. A thread ends with its first failure, so a
+/// store that never answers costs one timeout and not one per item.
+fn overlapping<T: Sync, R: Send + Sync>(items: &[T], ask: impl Fn(&T) -> anyhow::Result<R> + Sync) -> Vec<anyhow::Result<R>> {
+    let answers: Vec<OnceLock<anyhow::Result<R>>> = items.iter().map(|_| OnceLock::new()).collect();
+    let next = AtomicUsize::new(0);
+    let take = || {
+        let index = next.fetch_add(1, Ordering::Relaxed);
+        Some((index, items.get(index)?))
+    };
+    std::thread::scope(|scope| {
+        for _ in 0..OVERLAP.min(items.len()) {
+            scope.spawn(|| {
+                while let Some((index, item)) = take() {
+                    if answers[index].get_or_init(|| ask(item)).is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    answers.into_iter().map(|answer| answer.into_inner().unwrap_or_else(|| Err(anyhow::anyhow!("Not asked: the requests before it failed.")))).collect()
 }
 
 /// A problem of a list that is not the user's, which no settings.json marker can show.

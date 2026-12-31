@@ -536,7 +536,7 @@ impl Workbench {
                 return outcome;
             }
             // The browser's copy of the selected text; a cut of it, which cannot be edited, does nothing.
-            let selected = self.text_selection.to_text();
+            let selected = self.selected_text();
             if !cut && !selected.is_empty() {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(selected));
             }

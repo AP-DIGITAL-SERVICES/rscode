@@ -172,6 +172,20 @@ fn extension_menu_items() {
     assert_eq!(ids(&menu_actions(&items, MenuId::ExplorerContext, &no_context())), ["a.alt"]);
 }
 
+/// `MenuRegistry.addCommand` overwrites: an item and its alt take the last registration of their ids, also one that a
+/// later extension makes.
+#[test]
+fn the_last_registration_of_a_command_fills_the_menus() {
+    let commands = |name: &str| json!([{ "command": "shared.open", "title": format!("Open {name}"), "enablement": name }, { "command": "shared.alt", "title": format!("Alt {name}") }]);
+    let extensions = [
+        extension("a", json!({ "commands": commands("a"), "menus": { "explorer/context": [{ "command": "shared.open", "alt": "shared.alt" }] } })),
+        extension("b", json!({ "commands": commands("b") })),
+    ];
+    let context = HashMap::from([("b".to_string(), json!(true))]);
+    let open = MenuAction::Command { id: "shared.open".into(), title: "Open b".into(), enabled: true, checked: false, alt: Some(("shared.alt".into(), "Alt b".into())) };
+    assert_eq!(menu_actions(&extension_menus(&extensions), MenuId::ExplorerContext, &context), [open]);
+}
+
 /// menusExtensionPoint.ts `apiMenus`: the keys of the menus a view of the port shows.
 #[test]
 fn api_menu_keys_reach_their_menus() {

@@ -59,16 +59,9 @@ pub fn coalesce(events: impl IntoIterator<Item = Change>) -> Vec<Change> {
         }
     }
     let events: Vec<Change> = coalesced.into_iter().flatten().collect();
-    let mut deleted: Vec<&Change> = events.iter().filter(|event| event.kind == ChangeType::Deleted).collect();
-    deleted.sort_by_key(|event| event.path.as_os_str().len());
-    let mut deleted_roots: Vec<&Path> = Vec::new();
-    for event in deleted {
-        if !deleted_roots.iter().any(|root| event.path.starts_with(root)) {
-            deleted_roots.push(&event.path);
-        }
-    }
-    let kept_deletes: HashSet<&Path> = deleted_roots.into_iter().collect();
-    let mut result: Vec<Change> = events.iter().filter(|event| event.kind == ChangeType::Deleted && kept_deletes.contains(event.path.as_path())).cloned().collect();
+    let deleted: HashSet<&Path> = events.iter().filter(|event| event.kind == ChangeType::Deleted).map(|event| event.path.as_path()).collect();
+    let below_deleted = |path: &Path| path.ancestors().skip(1).any(|folder| deleted.contains(folder));
+    let mut result: Vec<Change> = events.iter().filter(|event| event.kind == ChangeType::Deleted && !below_deleted(&event.path)).cloned().collect();
     result.extend(events.iter().filter(|event| event.kind != ChangeType::Deleted).cloned());
     result
 }
@@ -1501,6 +1494,7 @@ mod tests {
     /// lower without touching the machine's; skipped where unprivileged user namespaces are off.
     #[cfg(target_os = "linux")]
     fn in_a_user_namespace(name: &str) {
+        let _lock = crate::tests::lock_child_processes();
         if !std::process::Command::new("unshare").args(["-r", "true"]).status().is_ok_and(|status| status.success()) {
             return eprintln!("skipped: no unprivileged user namespace");
         }
@@ -2184,6 +2178,53 @@ mod tests {
         assert_eq!(coalesce([change("/a/B.txt", Deleted), change("/a/b.txt", Added)]), [change("/a/B.txt", Deleted), change("/a/b.txt", Added)]);
         let two_files_on_linux = coalesce([change("/a/B.txt", Updated), change("/a/b.txt", Updated)]);
         assert_eq!(two_files_on_linux.len(), if cfg!(target_os = "linux") { 2 } else { 1 });
+    }
+
+    /// `EventCoalescer.coalesce`'s loop, for events of different paths: each delete, shortest path first, against every
+    /// kept one.
+    fn coalesce_by_kept_deletes(events: &[Change]) -> Vec<Change> {
+        let mut deleted: Vec<&Path> = events.iter().filter(|event| event.kind == Deleted).map(|event| event.path.as_path()).collect();
+        deleted.sort_by_key(|path| path.as_os_str().len());
+        let mut kept: Vec<&Path> = Vec::new();
+        for path in deleted {
+            if !kept.iter().any(|folder| path.starts_with(folder)) {
+                kept.push(path);
+            }
+        }
+        let deletes = events.iter().filter(|event| event.kind == Deleted && kept.contains(&event.path.as_path()));
+        deletes.chain(events.iter().filter(|event| event.kind != Deleted)).cloned().collect()
+    }
+
+    #[test]
+    fn coalesces_random_deletes_like_the_loop_over_kept_ones() {
+        let mut state = 2_463_534_242_u64;
+        let mut below = |count: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % count as u64) as usize
+        };
+        let (mut kept, mut dropped) = (0, 0);
+        for _ in 0..5_000 {
+            let mut keys = HashSet::new();
+            let mut events = Vec::new();
+            for _ in 0..below(24) {
+                // Two watches can spell one folder differently, as extensions ask for it.
+                let mut path = PathBuf::from(["/w", "/w/", "/w//a"][below(3)]);
+                for _ in 0..below(6) {
+                    path.push(["a", "A", "b", "ab", "a.b"][below(5)]);
+                }
+                if keys.insert(path.to_string_lossy().to_lowercase()) {
+                    events.push(Change { path, kind: [Deleted, Deleted, Added, Updated][below(4)] });
+                }
+            }
+            let expected = coalesce_by_kept_deletes(&events);
+            let deletes = |changes: &[Change]| changes.iter().filter(|change| change.kind == Deleted).count();
+            kept += deletes(&expected);
+            dropped += deletes(&events) - deletes(&expected);
+            assert_eq!(coalesce(events.clone()), expected, "{events:?}");
+        }
+        assert!(kept > 5_000 && dropped > 5_000, "{kept} kept, {dropped} dropped");
     }
 
     #[test]
