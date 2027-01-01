@@ -1502,8 +1502,22 @@ impl Workbench {
             // A model without an editor, as a search replace leaves it, keeps its text.
             None => match self.editors.models.iter().position(|model| model.document().is_on_disk(scheme, &path)) {
                 Some(index) => self.editors.show_model(index, !pinned),
+                // A Save As can open a file another group shows while its replacement is still being read.
+                // Share that model directly, including any unsaved edits and its save conflict check.
+                None if pinned && self.editors.model(scheme, &path).is_some_and(|model| model.document().open_error.is_none()) => {
+                    self.editors.open_inactive(scheme, &path);
+                    let index = self.editors.find(scheme, &path).expect("just opened");
+                    self.editors.activate(index);
+                }
                 None => {
+                    // The text another group shows is not read again, so its next save still compares the file with the one
+                    // that text came from.
+                    let key = (scheme.to_owned(), path.clone());
+                    let seen = self.editors.model(scheme, &path).filter(|model| model.document().open_error.is_none()).and_then(|_| self.text_files.stats.get(&key).copied());
                     let document = self.read_file_editor_document(scheme, &path, false, false);
+                    if let Some(seen) = seen {
+                        self.text_files.stats.insert(key, seen);
+                    }
                     self.editors.open(document, !pinned);
                 }
             },

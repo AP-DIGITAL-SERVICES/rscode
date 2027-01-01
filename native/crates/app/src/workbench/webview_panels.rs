@@ -2090,6 +2090,14 @@ impl Workbench {
         let panel = self.webview_panels.panels.iter().find(|panel| panel.handle == handle)?;
         self.groups_including_modal().find_map(|group| self.editors.group_tabs(group).0.iter().position(|editor| panel.shows(editor)).map(|index| (group, index)))
     }
+
+    /// The tab the command names in this group, possibly inactive. A move keeps its id, while another tab
+    /// sharing the panel (an expanded video, for example) has its own.
+    pub(super) fn webview_editor_tab(&self, path: &Path) -> Option<u32> {
+        let mut tabs = self.editors.editors.iter().filter(|editor| editor.document().is(WEBVIEW_PANEL_SCHEME, path));
+        let tab = tabs.next()?.model_id;
+        tabs.next().is_none().then_some(tab)
+    }
 }
 
 /// Register with the window that created the child. README and Welcome media, notebooks and insets

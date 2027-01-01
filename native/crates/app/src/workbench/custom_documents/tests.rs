@@ -13,6 +13,7 @@ use super::*;
 use crate::host_sync::{HostMessage, HostSync};
 use crate::languages::Languages;
 use crate::theme::load_theme;
+use crate::workbench::media_preview::tests::{GitFiles, copy_webview_to_right_group};
 
 const VIEW_TYPE: &str = "test.edit";
 
@@ -114,6 +115,27 @@ fn the_editor_limit_keeps_a_dirty_custom_document_with_short_auto_save(cx: &mut 
         assert_eq!(workbench.editors.active().unwrap().document().name(), "b.txt");
     });
     assert!(!receiver.try_iter().any(|message| message.method == "$disposeCustomDocument"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn a_custom_save_protects_the_real_disk_resource_until_the_host_replies(cx: &mut TestAppContext) {
+    let dir = scratch();
+    let (workbench, receiver, cx) = open(cx, &dir);
+    register_provider(&workbench, cx);
+    open_document(&workbench, &receiver, &dir, cx);
+    let path = dir.join("folder/a.bin");
+    host_event(&workbench, "$onDidEdit", vec![resource(&dir), json!(VIEW_TYPE), json!(1), json!("Edit")], cx);
+    let (ticket, claim) = workbench.update(cx, |w, _| w.track_media_copy(&path).unwrap());
+    run(&workbench, "workbench.action.files.save", cx);
+    let save = next(&receiver, "$onSave");
+    assert!(claim.load(std::sync::atomic::Ordering::Relaxed));
+    drop(ticket);
+    workbench.update(cx, |w, _| assert!(w.track_media_copy(&path).is_none()));
+    assert!(active_dirty(&workbench, cx));
+    answer(save, Value::Null, cx);
+    assert!(!active_dirty(&workbench, cx));
+    workbench.update(cx, |w, _| assert!(w.track_media_copy(&path).is_some()));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -732,6 +754,91 @@ fn reopening_after_failed_activation_keeps_the_original_editor(cx: &mut TestAppC
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A Save As whose target opens in a custom editor that fails to start keeps the source's tab and says why.
+#[gpui::test]
+fn a_saved_copy_whose_custom_editor_fails_to_start_shows_the_error(cx: &mut TestAppContext) {
+    let dir = scratch();
+    let (workbench, receiver, cx) = open(cx, &dir);
+    contribute_editor(&workbench, cx);
+    std::fs::write(dir.join("folder/a.txt"), "a").unwrap();
+    let tab = workbench.update_in(cx, |workbench, window, cx| {
+        workbench.update_setting("workbench.editorAssociations", json!({ "*.bin": VIEW_TYPE }));
+        workbench.open_file(dir.join("folder/a.txt"), true, window, cx);
+        let tab = workbench.editors.active_tab().unwrap().model_id;
+        workbench.replace_tab_with_file(tab, &dir.join("folder/a.bin"), window, cx);
+        tab
+    });
+    custom_editor_activation(&receiver).reply.unwrap().send(Err(json!({ "message": "activation failed" }))).unwrap();
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| {
+        assert_eq!(workbench.editors.active_tab().map(|tab| tab.model_id), Some(tab));
+        assert!(workbench.notifications.model.items.iter().any(|item| item.message.text() == "activation failed"));
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// `replaceEditors`: the copy's custom editor takes the tab's place in the tab's own group, also when that one is locked
+/// and when the editor was open in front of the tab.
+#[gpui::test]
+fn a_saved_copy_s_custom_editor_takes_the_place_of_the_tab(cx: &mut TestAppContext) {
+    let dir = scratch();
+    let (workbench, _receiver, cx) = open(cx, &dir);
+    contribute_editor(&workbench, cx);
+    register_provider(&workbench, cx);
+    let group = workbench.update_in(cx, |workbench, window, cx| {
+        workbench.update_setting("workbench.editorAssociations", json!({ "*.bin": VIEW_TYPE }));
+        let group = workbench.editors.id;
+        let other = workbench.add_group_beside(crate::editor_grid::Direction::Right);
+        workbench.focus_group(group, window, cx);
+        for name in ["b.txt", "c.txt", "d.txt", "e.txt"] {
+            std::fs::write(dir.join("folder").join(name), name).unwrap();
+            workbench.open_file(dir.join("folder").join(name), true, window, cx);
+        }
+        assert_ne!(group, other);
+        workbench.editors.locked.insert(group);
+        group
+    });
+    for (replaced, tabs) in [(1, vec!["b.txt", VIEW_TYPE, "d.txt", "e.txt"]), (2, vec!["b.txt", VIEW_TYPE, "e.txt"])] {
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.editors.activate(replaced);
+            let tab = workbench.editors.active_tab().unwrap().model_id;
+            workbench.replace_tab_with_file(tab, &dir.join("folder/a.bin"), window, cx);
+        });
+        cx.run_until_parked();
+        workbench.read_with(cx, |workbench, _| {
+            let name = |editor: &crate::editor::OpenEditor| match editor.document().scheme.as_str() {
+                WEBVIEW_PANEL_SCHEME => VIEW_TYPE.to_owned(),
+                _ => editor.document().name(),
+            };
+            assert_eq!((workbench.editors.id, workbench.editors.editors.iter().map(name).collect::<Vec<_>>()), (group, tabs.into_iter().map(str::to_owned).collect()));
+            assert!(workbench.editors.locked.contains(&group));
+        });
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The tab moves to another group while its custom editor's extension starts: the editor takes its place there.
+#[gpui::test]
+fn a_saved_copy_s_custom_editor_follows_the_tab_that_moved(cx: &mut TestAppContext) {
+    let dir = scratch();
+    let (workbench, _receiver, cx) = open(cx, &dir);
+    contribute_editor(&workbench, cx);
+    std::fs::write(dir.join("folder/a.txt"), "a").unwrap();
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.update_setting("workbench.editorAssociations", json!({ "*.bin": VIEW_TYPE }));
+        workbench.open_file(dir.join("folder/a.txt"), true, window, cx);
+        let tab = workbench.editors.active_tab().unwrap().model_id;
+        workbench.replace_tab_with_file(tab, &dir.join("folder/a.bin"), window, cx);
+    });
+    crate::workbench::editor_groups::tests::move_active_editor_to_another_group(&workbench, cx);
+    register_provider(&workbench, cx);
+    workbench.read_with(cx, |workbench, _| {
+        let schemes = |group| workbench.editors.group_tabs(group).0.iter().map(|tab| tab.document().scheme.clone()).collect::<Vec<_>>();
+        assert_eq!(workbench.groups_in_grid_order().into_iter().map(schemes).collect::<Vec<_>>(), [["untitled"], [WEBVIEW_PANEL_SCHEME]]);
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[gpui::test]
 fn reopening_with_a_late_text_provider_attaches_to_the_original_tab(cx: &mut TestAppContext) {
     let dir = scratch();
@@ -1138,23 +1245,77 @@ fn open_uri_waits_for_a_custom_text_editor_in_the_modal_group(cx: &mut TestAppCo
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// `saveCustomEditorAs` of a read-only document copies its file: `fileService.copy` does nothing when the target is the
-/// file itself, which the save dialog suggests.
+fn open_read_only_document(workbench: &gpui::Entity<Workbench>, receiver: &Receiver<HostMessage>, source: &Value, cx: &mut VisualTestContext) {
+    register_provider(workbench, cx);
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.open_with_resolver(source, Some(VIEW_TYPE), json!({ "pinned": true }), window, cx)));
+    cx.run_until_parked();
+    answer(next(receiver, "$createCustomDocument"), json!({ "editable": false }), cx);
+    answer(next(receiver, "$resolveCustomEditor"), Value::Null, cx);
+}
+
+/// `saveCustomEditorAs` of a read-only document copies its file. The same file under either name keeps its webview.
 #[gpui::test]
 fn save_as_of_a_read_only_document_onto_its_file_keeps_it(cx: &mut TestAppContext) {
     let dir = scratch();
     let (workbench, receiver, cx) = open(cx, &dir);
-    register_provider(&workbench, cx);
-    let (file, copy) = (dir.join("folder/a.bin"), dir.join("folder/b.bin"));
-    workbench.update_in(cx, |workbench, window, cx| drop(workbench.open_with_resolver(&resource(&dir), Some(VIEW_TYPE), json!({ "pinned": true }), window, cx)));
-    cx.run_until_parked();
-    answer(next(&receiver, "$createCustomDocument"), json!({ "editable": false }), cx);
-    answer(next(&receiver, "$resolveCustomEditor"), Value::Null, cx);
-    for target in [&file, &copy] {
+    open_read_only_document(&workbench, &receiver, &resource(&dir), cx);
+    let (first, handle) = workbench.update(cx, |workbench, cx| {
+        let (first, _) = copy_webview_to_right_group(workbench, cx);
+        (first, workbench.webview_panels.panels[0].handle.clone())
+    });
+    let (file, alias, copy) = (dir.join("folder/a.bin"), dir.join("folder/alias.bin"), dir.join("folder/b.bin"));
+    std::fs::hard_link(&file, &alias).unwrap();
+    for target in [&file, &alias, &copy] {
         run(&workbench, "workbench.action.files.saveAs", cx);
         cx.simulate_new_path_selection(|_| Some(target.clone()));
         cx.run_until_parked();
         assert_eq!((std::fs::read(&file).unwrap(), std::fs::read(target).unwrap()), (b"a".to_vec(), b"a".to_vec()), "{}", target.display());
+        workbench.read_with(cx, |workbench, _| {
+            let panel = &workbench.webview_panels.panels[0];
+            assert_eq!(panel.handle, handle);
+            assert_eq!(panel.custom.as_ref().unwrap().resource, resource(&dir));
+            assert!(panel.shows(&workbench.editors.group_tabs(first).0[0]));
+            let saved = workbench.editors.active_tab().unwrap();
+            if target == &copy {
+                assert!(saved.document().is("file", &copy));
+            } else {
+                assert!(panel.shows(saved));
+            }
+        });
+        assert!(!receiver.try_iter().any(|message| matches!(message.method, "$onDidDisposeWebviewPanel" | "$disposeCustomDocument" | "$createCustomDocument")));
     }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// mainThreadCustomEditors.ts `saveCustomEditorAs` asks the file service for the source, even when a local file
+/// has the same path. Closing the tab while the provider reads leaves the other editor of the document alone.
+#[gpui::test]
+fn save_as_of_a_read_only_provider_document_keeps_the_other_tab(cx: &mut TestAppContext) {
+    let dir = scratch();
+    let (workbench, receiver, cx) = open(cx, &dir);
+    let mut source = resource(&dir);
+    source["scheme"] = json!("git");
+    let target = dir.join("folder/a.bin");
+    open_read_only_document(&workbench, &receiver, &source, cx);
+    let (first, tab, handle) = workbench.update_in(cx, |workbench, window, cx| {
+        let (first, _) = copy_webview_to_right_group(workbench, cx);
+        drop(workbench.execute_command("workbench.action.files.saveAs", Vec::new(), window, cx));
+        (first, workbench.editors.active_tab_id().unwrap(), workbench.webview_panels.panels[0].handle.clone())
+    });
+    cx.simulate_new_path_selection(|_| Some(target.clone()));
+    cx.run_until_parked();
+    let read = receiver.try_iter().find_map(|message| message.files).expect("a provider read");
+    assert_eq!(std::fs::read(&target).unwrap(), b"a");
+    run(&workbench, "workbench.action.closeActiveEditor", cx);
+    workbench.read_with(cx, |workbench, _| assert_eq!(workbench.editors.group_of_tab(tab), None));
+    read.run(&mut GitFiles);
+    cx.run_until_parked();
+    assert_eq!(std::fs::read(&target).unwrap(), vec![0x89; 2048]);
+    workbench.read_with(cx, |workbench, _| {
+        let panel = &workbench.webview_panels.panels[0];
+        assert_eq!(panel.handle, handle);
+        assert_eq!(panel.custom.as_ref().unwrap().resource, source);
+        assert!(panel.shows(&workbench.editors.group_tabs(first).0[0]));
+    });
     std::fs::remove_dir_all(dir).unwrap();
 }

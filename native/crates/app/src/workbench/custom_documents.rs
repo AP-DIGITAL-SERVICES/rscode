@@ -216,11 +216,25 @@ impl Workbench {
         if uri_parts(&document.resource).is_ok_and(|(scheme, _)| scheme == "untitled") {
             return self.save_custom_document_as(path, cx);
         }
+        // The tab itself has a webview path. A media copy targets the extension's real resource.
+        let saving = if let Ok((scheme, target)) = uri_parts(&document.resource) && crate::editor::on_disk(scheme) {
+            if !self.supersede_media_copy(&target) {
+                self.notify_copy_failed(&target, &std::io::Error::from(std::io::ErrorKind::WouldBlock).to_string(), cx);
+                let _ = sender.send(false);
+                return receiver;
+            }
+            Some(self.track_file_save(&target))
+        } else {
+            None
+        };
+        let document = &mut self.webview_panels.custom_editors.documents[index];
         document.save_generation += 1;
         let (generation, version, resource, view_type) = (document.save_generation, document.version, document.resource.clone(), document.view_type.clone());
         let saved = self.host.call_cancellable("ExtHostCustomEditors", "$onSave", vec![resource.clone(), json!(view_type)]);
         cx.spawn(async move |workbench, cx| {
-            let saved = matches!(saved.await, Ok(Ok(_))) && workbench.update(cx, |workbench, cx| {
+            let saved = matches!(saved.await, Ok(Ok(_)));
+            drop(saving);
+            let saved = saved && workbench.update(cx, |workbench, cx| {
                 let Some(index) = workbench.custom_document_index(&resource, &view_type) else { return false };
                 let document = &workbench.webview_panels.custom_editors.documents[index];
                 if document.save_generation != generation || document.version != version {
@@ -235,18 +249,18 @@ impl Workbench {
         receiver
     }
 
-    /// `CustomEditorInput.saveAs`: the save dialog, `$onSaveAs` to the target, and the editor reopened on it
-    /// (`rename`).
+    /// `CustomEditorInput.saveAs`: an editable document saves through `$onSaveAs`. A read-only one copies its
+    /// resource through the file service (mainThreadCustomEditors.ts `saveCustomEditorAs`).
     pub(super) fn save_custom_document_as(&mut self, path: &Path, cx: &mut Context<Self>) -> oneshot::Receiver<bool> {
-        let (sender, receiver) = oneshot::channel();
-        let Some(index) = self.custom_document_of(path) else {
-            let _ = sender.send(false);
-            return receiver;
-        };
+        let Some(index) = self.custom_document_of(path) else { return self.save_media_preview_as(path, cx) };
         let document = &self.webview_panels.custom_editors.documents[index];
-        let (resource, view_type, editable, version) = (document.resource.clone(), document.view_type.clone(), document.editable, document.version);
+        if !document.editable {
+            return self.save_read_only_editor_as(path, exthost::main_thread_files::resource(&document.resource), cx);
+        }
+        let (sender, receiver) = oneshot::channel();
+        let (resource, view_type, version) = (document.resource.clone(), document.view_type.clone(), document.version);
         let source = uri_parts(&resource).map(|(_, path)| path).unwrap_or_default();
-        let picked = self.pick_file_to_save(source.clone(), cx);
+        let picked = self.pick_file_to_save(source, cx);
         let placeholder = path.to_path_buf();
         cx.spawn(async move |workbench, cx| {
             let Ok(Some(target)) = picked.await else {
@@ -256,22 +270,25 @@ impl Workbench {
             // The picker may outlive the original document, even at the same path.
             let current = |w: &Workbench| w.custom_document_of(&placeholder)
                 .filter(|&index| w.webview_panels.custom_editors.documents[index].version == version);
-            if !workbench.read_with(cx, |w, _| current(w).is_some()).unwrap_or(false) {
+            let saving = workbench.update(cx, |workbench, cx| {
+                current(workbench)?;
+                if !workbench.supersede_media_copy(&target) {
+                    workbench.notify_copy_failed(&target, &std::io::Error::from(std::io::ErrorKind::WouldBlock).to_string(), cx);
+                    return None;
+                }
+                Some(workbench.track_file_save(&target))
+            });
+            let Ok(Some(saving)) = saving else {
                 let _ = sender.send(false);
                 return;
-            }
-            let target_uri = Uri::file(&target.to_string_lossy()).to_json();
-            let saved = match editable {
-                true => {
-                    let call = workbench.update(cx, |workbench, _| workbench.host.call_cancellable("ExtHostCustomEditors", "$onSaveAs", vec![resource.clone(), json!(view_type), target_uri.clone()]));
-                    match call {
-                        Ok(call) => matches!(call.await, Ok(Ok(_))),
-                        Err(_) => false,
-                    }
-                }
-                // A read-only document's file is copied over.
-                false => cx.background_executor().spawn(async move { files::disk::copy_over(&source, &target) }).await.is_ok(),
             };
+            let target_uri = Uri::file(&target.to_string_lossy()).to_json();
+            let call = workbench.update(cx, |workbench, _| workbench.host.call_cancellable("ExtHostCustomEditors", "$onSaveAs", vec![resource.clone(), json!(view_type), target_uri.clone()]));
+            let saved = match call {
+                Ok(call) => matches!(call.await, Ok(Ok(_))),
+                Err(_) => false,
+            };
+            drop(saving);
             let saved = saved && workbench.update(cx, |workbench, cx| {
                 let Some(index) = current(workbench) else { return false };
                 workbench.change_custom_document(index, CustomDocument::mark_saved, cx);
