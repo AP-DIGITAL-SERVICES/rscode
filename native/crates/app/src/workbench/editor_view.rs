@@ -1378,7 +1378,7 @@ impl Workbench {
         }
         // releaseNotesEditor.ts opens its webview with `Codicon.vscode`; the port draws its own logo (port/notes.md, Branding).
         if self.is_release_notes(&document.path) {
-            return Some(div().flex().items_center().h(px(line_height)).child(gpui::svg().external_path(super::letterpress_path()).size(px(16.)).text_color(foreground)));
+            return Some(div().flex().items_center().h(px(line_height)).child(gpui::svg().data(super::letterpress_svg()).size(px(16.)).text_color(foreground)));
         }
         if document.scheme == TERMINAL_EDITOR_SCHEME {
             return self.terminal_editor_icon(editor, line_height, foreground);
@@ -2038,7 +2038,7 @@ impl Workbench {
                         }),
                     )),
             )
-            .when(editor.scroll.top > 0. && !in_multi_diff, |area| area.child(div().absolute().top_0().left_0().right(px(vertical_scrollbar_width)).h(px(SCROLL_SHADOW_HEIGHT)).cursor_default().child(self.scroll_shadow().size_full())))
+            .when(editor.scroll.top > 0. && !in_multi_diff && editor.document().scheme != crate::notebook::CELL_SCHEME, |area| area.child(div().absolute().top_0().left_0().right(px(vertical_scrollbar_width)).h(px(SCROLL_SHADOW_HEIGHT)).cursor_default().child(self.scroll_shadow().size_full())))
             // minimap.css: the sticky scroll and the minimap share z-index 4, so the minimap, later in the DOM, paints over it.
             // testing.css: the coverage toolbar's z-index 1 is under the sticky scroll and the minimap.
             .children(self.coverage_toolbar(editor, window, cx))
@@ -2420,9 +2420,9 @@ impl Workbench {
         let viewport = self.editors.viewport;
         let mut vertical = editor.vertical_scrollbar(viewport);
         let mut horizontal = editor.horizontal_scrollbar(viewport);
-        // testResultsOutput.ts `commonEditorOptions`: `scrollbar.vertical` hidden in a result message's editor;
-        // callStackWidget.ts `editorOptions`: both hidden in a call stack frame's.
-        vertical.needed &= editor.document().scheme != crate::testing::TEST_DATA_SCHEME;
+        // testResultsOutput.ts `commonEditorOptions` and cellRenderer.ts / notebookCellEditorPool.ts: `scrollbar.vertical`
+        // is hidden in test result and notebook cell editors; callStackWidget.ts `editorOptions`: both hidden in a call stack frame's.
+        vertical.needed &= editor.document().scheme != crate::testing::TEST_DATA_SCHEME && editor.document().scheme != crate::notebook::CELL_SCHEME;
         let call_stack_frame = self.call_stack_frame(editor).is_some();
         vertical.needed &= !call_stack_frame;
         horizontal.needed &= !call_stack_frame;

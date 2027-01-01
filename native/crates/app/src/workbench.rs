@@ -1350,6 +1350,9 @@ impl Workbench {
             }
             let _ = entity.update(cx, |workbench, cx| {
                 workbench.user_activity(cx);
+                if OS == Os::Windows && workbench.leave_altgr_to_input(&event.keystroke, event.input_preference, cx) {
+                    return;
+                }
                 let can_repeat = !crate::webview::PAGE_KEY.get() && !event.context_stack.iter().any(|context| context.contains("Webview"));
                 workbench.dispatch_key(&event.keystroke, can_repeat, window, cx)
             });
@@ -1676,7 +1679,8 @@ impl Workbench {
         // under the custom title bar) or in full screen (titlebarpart.css `.fullscreen`). Electron's window controls
         // overlay (`native`) and the custom controls (`custom`) both draw minimize, maximize and close; the port draws
         // its own for both.
-        let windows_controls = OS == Os::Windows && !crate::full_screen::is_full_screen(window);
+        let windows_frame = OS == Os::Windows && !crate::full_screen::is_full_screen(window);
+        let windows_controls = windows_frame && (self.native_title_bar || !self.window_controls_hidden);
         let linux_controls = draws_frame
             && !crate::full_screen::is_full_screen(window)
             && (self.native_title_bar || !self.window_controls_hidden);
@@ -1944,14 +1948,14 @@ impl Workbench {
             .child(right)
             // titlebarPart.ts on Windows: the window controls at the right, and the rest of the bar Windows' caption,
             // which moves, snaps and maximizes the window.
-            .when(windows_controls, |bar| {
+            .when(windows_frame, |bar| {
                 bar.window_control_area(gpui::WindowControlArea::Drag)
-                    .child(div().absolute().right_0().top_0().h_full().child(self.window_controls(foreground, background, window, cx)))
+                    .when(windows_controls, |bar| bar.child(div().absolute().right_0().top_0().h_full().child(self.window_controls(foreground, background, window, cx))))
             })
             .when(linux_controls, |bar| bar.child(div().absolute().right_0().top_0().h_full().opacity(opacity).child(self.window_controls(foreground, background, window, cx))))
             // titlebarpart.css `.titlebar-drag-region`: the bar drags the window and a double click runs the system's
             // title bar action; the no-drag parts stop the press before it gets here.
-            .when(OS == Os::Macintosh || windows_controls, |bar| {
+            .when(OS == Os::Macintosh || windows_frame, |bar| {
                 bar.on_mouse_down(MouseButton::Left, |event, window, _| match event.click_count {
                     2 => window.titlebar_double_click(),
                     _ => window.start_window_move(),
@@ -2689,7 +2693,7 @@ impl Workbench {
             ThemeKind::HighContrastDark => rgb(0x3c3c3c).into(),
             ThemeKind::HighContrastLight => rgb(0xd9d9d9).into(),
         };
-        div().child(svg().external_path(letterpress_path()).size(px(size)).text_color(color))
+        div().child(svg().data(letterpress_svg()).size(px(size)).text_color(color))
     }
 
     fn status_bar(&self, window: &Window, cx: &mut Context<Self>) -> Div {
@@ -2902,15 +2906,9 @@ fn is_tahoe_or_newer() -> bool {
     false
 }
 
-/// gpui draws svgs from paths: the letterpress (port/AppIcon.icon's cursor in one fill, its eyes cut out, cropped to the logo) is
-/// written once to the temporary folder.
-fn letterpress_path() -> String {
-    static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-        let path = std::env::temp_dir().join(format!("rscode-letterpress-{}.svg", std::process::id()));
-        std::fs::write(&path, include_str!("workbench/letterpress.svg")).expect("the temporary folder is writable");
-        path.to_string_lossy().into_owned()
-    });
-    PATH.clone()
+/// The letterpress logo SVG kept in memory so drawing it touches neither disk nor `%TEMP%`.
+fn letterpress_svg() -> &'static [u8] {
+    include_bytes!("workbench/letterpress.svg")
 }
 
 /// CSS `text-transform: capitalize`, which modernUI fontRamp.css puts in place of the part titles' and the call stack

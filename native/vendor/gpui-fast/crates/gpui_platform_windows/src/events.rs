@@ -98,6 +98,10 @@ impl WindowsWindowInner {
             // So, let's eagerly activate the window.
             WM_MOUSEACTIVATE => Some(MA_ACTIVATE as isize),
             WM_ACTIVATE => self.handle_activate_msg(wparam),
+            WM_CANCELMODE | WM_CAPTURECHANGED => {
+                self.state.nc_button_pressed.set(None);
+                None
+            }
             WM_CREATE => self.handle_create_msg(handle),
             WM_MOVE => self.handle_move_msg(handle, lparam),
             WM_SIZE => self.handle_size_msg(wparam, lparam),
@@ -561,6 +565,9 @@ impl WindowsWindowInner {
         lparam: LPARAM,
     ) -> Option<isize> {
         crate::fast::pointer_exit::release_capture();
+        if button == MouseButton::Left {
+            self.state.nc_button_pressed.set(None);
+        }
 
         let Some(mut func) = self.state.callbacks.input.take() else {
             return Some(1);
@@ -840,6 +847,9 @@ impl WindowsWindowInner {
 
     fn handle_activate_msg(self: &Rc<Self>, wparam: WPARAM) -> Option<isize> {
         let activated = wparam.loword() > 0;
+        if !activated {
+            self.state.nc_button_pressed.set(None);
+        }
         crate::fast::popup_host::activated(self, activated);
 
         let events = self
@@ -1173,6 +1183,9 @@ impl WindowsWindowInner {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> Option<isize> {
+        if button == MouseButton::Left {
+            self.state.nc_button_pressed.set(None);
+        }
         if let Some(mut func) = self.state.callbacks.input.take() {
             let scale_factor = self.state.scale_factor.get();
             let mut cursor_point = POINT {
@@ -1193,11 +1206,10 @@ impl WindowsWindowInner {
             let handled = !func(input).propagate;
             self.state.callbacks.input.set(Some(func));
 
-            if handled {
+            if handled || self.state.fast_teardown.destroyed() {
                 return Some(0);
             }
-        } else {
-        };
+        }
 
         // Since these are handled in handle_nc_mouse_up_msg we must prevent the default window proc
         if button == MouseButton::Left {
@@ -1237,15 +1249,16 @@ impl WindowsWindowInner {
             let handled = !func(input).propagate;
             self.state.callbacks.input.set(Some(func));
 
-            if handled {
+            if handled || self.state.fast_teardown.destroyed() {
+                if button == MouseButton::Left {
+                    self.state.nc_button_pressed.set(None);
+                }
                 return Some(0);
             }
-        } else {
         }
 
-        let last_pressed = self.state.nc_button_pressed.take();
         if button == MouseButton::Left
-            && let Some(last_pressed) = last_pressed
+            && let Some(last_pressed) = self.state.nc_button_pressed.take()
         {
             let handled = match (wparam.0 as u32, last_pressed) {
                 (HTMINBUTTON, HTMINBUTTON) if self.is_minimizable => {
@@ -1818,6 +1831,12 @@ fn parse_immutable(vkey: VIRTUAL_KEY) -> Option<String> {
             VK_F22 => "f22",
             VK_F23 => "f23",
             VK_F24 => "f24",
+            VK_MULTIPLY => "multiply",
+            VK_ADD => "add",
+            VK_SEPARATOR => "separator",
+            VK_SUBTRACT => "subtract",
+            VK_DECIMAL => "decimal",
+            VK_DIVIDE => "divide",
             _ => return None,
         }
         .to_string(),
@@ -2091,6 +2110,35 @@ mod tests {
             let ctrl = Modifiers { control: true, ..Default::default() };
             let (regular, _) = super::parse_normal_key(top_row, LPARAM(0), ctrl).unwrap();
             assert_eq!(regular.key, digit.to_string());
+        }
+    }
+
+    #[test]
+    fn numpad_operators_map_to_immutable_names() {
+        use gpui::Modifiers;
+        use windows::Win32::UI::Input::KeyboardAndMouse::{
+            VK_ADD, VK_DECIMAL, VK_DIVIDE, VK_MULTIPLY, VK_SEPARATOR, VK_SUBTRACT,
+        };
+
+        for (vkey, expected) in [
+            (VK_MULTIPLY, "multiply"),
+            (VK_ADD, "add"),
+            (VK_SEPARATOR, "separator"),
+            (VK_SUBTRACT, "subtract"),
+            (VK_DECIMAL, "decimal"),
+            (VK_DIVIDE, "divide"),
+        ] {
+            for modifiers in [
+                Modifiers::default(),
+                Modifiers {
+                    control: true,
+                    ..Default::default()
+                },
+            ] {
+                let (stroke, _) = super::parse_normal_key(vkey, LPARAM(0), modifiers).unwrap();
+                assert_eq!(stroke.key, expected);
+                assert_eq!(stroke.modifiers, modifiers);
+            }
         }
     }
 

@@ -222,7 +222,7 @@ impl Workbench {
             grid.set_visible(part, !hidden);
         }
         self.workspace_storage.lock().unwrap().set(&format!("{STORAGE_PREFIX}{}", hidden_key(part)), hidden.to_string());
-        #[cfg(any(target_os = "macos", test))]
+        #[cfg(any(target_os = "macos", windows, test))]
         if hidden != was_hidden {
             match part {
                 Part::Editor => self.cancel_editor_webview_focus(super::editor_groups::MAIN_PART, None),
@@ -352,7 +352,7 @@ impl Workbench {
             grid.resize(Part::Panel, size);
         }
         // This path changes the editor's visibility directly, bypassing set_part_hidden.
-        #[cfg(any(target_os = "macos", test))]
+        #[cfg(any(target_os = "macos", windows, test))]
         self.cancel_editor_webview_focus(super::editor_groups::MAIN_PART, None);
         let mut workspace = self.workspace_storage.lock().unwrap();
         workspace.set(PANEL_WAS_LAST_MAXIMIZED_KEY, maximize.to_string());

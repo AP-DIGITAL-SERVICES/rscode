@@ -18,6 +18,37 @@ fn notebook_workbench(cx: &mut TestAppContext) -> (gpui::Entity<Workbench>, &mut
 }
 
 #[gpui::test]
+fn notebook_initialization_redraws_only_the_root_and_owning_editor(cx: &mut TestAppContext) {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use crate::workbench::{layout::Part, part_view::CachedPart};
+
+    fn notifications<T: 'static>(view: &gpui::Entity<T>, cx: &mut VisualTestContext) -> (Rc<Cell<usize>>, gpui::Subscription) {
+        let count = Rc::new(Cell::new(0));
+        let seen = count.clone();
+        let subscription = cx.update(|_, cx| cx.observe(view, move |_, _| seen.set(seen.get() + 1)));
+        (count, subscription)
+    }
+
+    let (workbench, cx) = notebook_workbench(cx);
+    cx.update(|window, cx| drop(window.draw(cx)));
+    cx.run_until_parked();
+    let (tab, root, editor) = workbench.read_with(cx, |workbench, _| {
+        let editor = workbench.part_view_entity(CachedPart::Grid(Part::Editor)).expect("the editor has drawn");
+        (workbench.active_notebook_tab().unwrap().0, workbench.root_ping.clone(), editor.clone())
+    });
+    let (all, _all) = notifications(&workbench, cx);
+    let (root, _root) = notifications(&root, cx);
+    let (editor, _editor) = notifications(&editor, cx);
+    workbench.update(cx, |workbench, cx| workbench.redraw_initialized_back_layer(tab.wrapping_add(1), cx));
+    cx.run_until_parked();
+    assert_eq!((root.get(), editor.get(), all.get()), (0, 0, 0));
+    workbench.update(cx, |workbench, cx| workbench.redraw_initialized_back_layer(tab, cx));
+    cx.run_until_parked();
+    assert_eq!((root.get(), editor.get(), all.get()), (1, 1, 0));
+}
+
+#[gpui::test]
 fn notifications_clip_the_scrolled_notebook_webview_in_list_coordinates(cx: &mut TestAppContext) {
     use gpui::{Bounds, px, size};
     let cells = vec![json!({ "cellKind": 1, "language": "markdown", "source": "Preview", "outputs": [] }); 50];

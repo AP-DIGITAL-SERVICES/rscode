@@ -144,8 +144,7 @@ impl Workbench {
                 if let Some(index) = workbench.context_editor(&args).filter(|_| matches!(transfer, Transfer::MoveEditor | Transfer::CopyEditor)) {
                     workbench.editors.activate(index);
                 }
-                let bounds = new_window_bounds(window.bounds(), None);
-                workbench.transfer_to_new_window(transfer, bounds, cx);
+                workbench.transfer_to_new_window(transfer, window, None, cx);
                 Outcome::done()
             });
         }
@@ -178,7 +177,7 @@ impl Workbench {
     /// `AUX_WINDOW_GROUP`: a new editor window with one empty group, the active one.
     pub(super) fn open_empty_editor_window(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.leave_panel_group();
-        self.transfer_to_new_window(Transfer::Nothing, new_window_bounds(window.bounds(), None), cx);
+        self.transfer_to_new_window(Transfer::Nothing, window, None, cx);
     }
 
     /// `AUX_WINDOW_GROUP` with `auxiliary: { compact: true }` (`newInNewWindow`): the new window opens compact, its
@@ -225,11 +224,17 @@ impl Workbench {
 
     /// `transferToNewWindow`: a new part with one group in a new window, the editor or the group moved or copied
     /// into it; the window takes the focus.
-    fn transfer_to_new_window(&mut self, transfer: Transfer, bounds: Bounds<Pixels>, cx: &mut Context<Self>) {
+    fn transfer_to_new_window(&mut self, transfer: Transfer, window: &Window, drop_at: Option<(Point<Pixels>, Point<Pixels>)>, cx: &mut Context<Self>) {
         let source = self.editors.id;
         if matches!(transfer, Transfer::MoveEditor | Transfer::CopyEditor) && self.editors.active().is_none() {
             return;
         }
+        #[cfg(windows)]
+        let moving = if matches!(transfer, Transfer::MoveEditor | Transfer::MoveGroup) {
+            self.moving_webview(window, cx)
+        } else {
+            None
+        };
         // Copying or opening an empty window leaves the source editors where they are; only a move ends their drags.
         if matches!(transfer, Transfer::MoveEditor | Transfer::MoveGroup) {
             self.cancel_pointer_drags_for_group(source, cx);
@@ -245,7 +250,14 @@ impl Workbench {
             _ => Vec::new(),
         };
         let active = self.editors.active_index();
-        let group = self.create_auxiliary_part(bounds, cx);
+        // Windows reports desktop coordinates. Give GPUI the same monitor for its logical-to-device conversion.
+        let display = if cfg!(windows) {
+            drop_at.and_then(|(screen, _)| cx.displays().into_iter().find(|display| display.bounds().contains(&screen))).or_else(|| window.display(cx))
+        } else {
+            None
+        };
+        let bounds = new_window_bounds(window.bounds(), drop_at.map(|(screen, offset)| screen - offset), display.as_ref().map(|display| display.visible_bounds()));
+        let group = self.create_auxiliary_part(bounds, display.map(|display| display.id()), cx);
         self.activate_group(group);
         let copied: Vec<_> = copies.iter().map(|(source, copy)| (*source, copy.model_id)).collect();
         for editor in copies.into_iter().map(|(_, copy)| copy).chain(moved) {
@@ -266,6 +278,10 @@ impl Workbench {
         self.auxiliary_windows.windows.last_mut().expect("created above").focus_scrolled = empty;
         self.close_group_if_empty(source, cx);
         self.editors_changed(cx);
+        #[cfg(windows)]
+        if let Some(page) = moving {
+            self.focus_moved_webview(group, page, cx);
+        }
         self.resolve_custom_editors(cx);
     }
 
@@ -302,7 +318,7 @@ impl Workbench {
 
     /// editorParts.ts `createAuxiliaryEditorPart`: the part and its one group now, its window after this update
     /// (the window's first frame reads the workbench).
-    fn create_auxiliary_part(&mut self, bounds: Bounds<Pixels>, cx: &mut Context<Self>) -> u32 {
+    fn create_auxiliary_part(&mut self, bounds: Bounds<Pixels>, display_id: Option<gpui::DisplayId>, cx: &mut Context<Self>) -> u32 {
         self.auxiliary_windows.last_part += 1;
         let part = self.auxiliary_windows.last_part;
         let group = self.editors.add_group(false);
@@ -310,11 +326,11 @@ impl Workbench {
         self.editor_groups.parked.push((part, layout));
         self.auxiliary_windows.windows.push(AuxiliaryWindowState { part, handle: None, drawn_in: None, bounds: Rc::new(Cell::new(bounds)), compact: None, focus_scrolled: false });
         self.auxiliary_windows.active = Some(part);
-        self.open_auxiliary_window(part, bounds, cx);
+        self.open_auxiliary_window(part, bounds, display_id, cx);
         group
     }
 
-    fn open_auxiliary_window(&mut self, part: u32, bounds: Bounds<Pixels>, cx: &mut Context<Self>) {
+    fn open_auxiliary_window(&mut self, part: u32, bounds: Bounds<Pixels>, display_id: Option<gpui::DisplayId>, cx: &mut Context<Self>) {
         let workbench = cx.entity().downgrade();
         let focus = self.editor_focus.clone();
         // Linux: the editor window takes the main window's title bar style (title_bar_style.rs).
@@ -326,7 +342,7 @@ impl Workbench {
         cx.defer(move |cx| {
             let titlebar = TitlebarOptions { title: None, appears_transparent: true, traffic_light_position: Some(point(px(10.), px(10.))) };
             // window.ts `WindowMinimumSize`.
-            let options = WindowOptions { window_background, window_bounds: Some(WindowBounds::Windowed(bounds)), titlebar: Some(titlebar), app_owns_titlebar_drag: true, window_min_size: Some(size(px(400.), px(270.))), app_id: crate::app_icon::window_app_id(), icon: crate::app_icon::window_icon(), window_decorations, ..Default::default() };
+            let options = WindowOptions { display_id, window_background, window_bounds: Some(WindowBounds::Windowed(bounds)), titlebar: Some(titlebar), app_owns_titlebar_drag: true, window_min_size: Some(size(px(400.), px(270.))), app_id: crate::app_icon::window_app_id(), icon: crate::app_icon::window_icon(), window_decorations, ..Default::default() };
             let opened = cx.open_window_sync(options, |window, cx| {
                 let closing = workbench.clone();
                 window.on_window_should_close(cx, move |_, cx| {
@@ -416,7 +432,13 @@ impl Workbench {
     /// Closes the windows of the parts that went.
     pub(super) fn close_auxiliary_windows_of_closed_parts(&mut self, cx: &mut Context<Self>) {
         for handle in std::mem::take(&mut self.auxiliary_windows.closing) {
-            cx.defer(move |cx| drop(handle.update(cx, |_, window, _| window.remove_window())));
+            #[cfg(windows)]
+            let workbench = cx.weak_entity();
+            cx.defer(move |cx| {
+                #[cfg(windows)]
+                let _ = workbench.update(cx, |workbench, cx| workbench.transfer_closing_webviews(handle.into(), cx));
+                let _ = handle.update(cx, |_, window, _| window.remove_window());
+            });
         }
     }
 
@@ -457,14 +479,18 @@ impl Workbench {
         }
     }
 
-    /// Scrollbar and minimap events can outlive a change of focus. Invalidate the part that owns the gesture.
-    pub(super) fn notify_scrollbar_view(&self, group: u32, cx: &mut Context<Self>) {
-        let view = match self.part_of_group(group) {
+    /// The view that last drew the group's editor, if its window has drawn yet.
+    pub(super) fn editor_view_for_group(&self, group: u32) -> Option<gpui::EntityId> {
+        match self.part_of_group(group) {
             Some(MAIN_PART) => self.main_editor_view(),
             Some(part) => self.auxiliary_windows.windows.iter().find(|state| state.part == part).and_then(|state| state.drawn_in),
             None => None,
-        };
-        match view {
+        }
+    }
+
+    /// Scrollbar and minimap events can outlive a change of focus. Invalidate the part that owns the gesture.
+    pub(super) fn notify_scrollbar_view(&self, group: u32, cx: &mut Context<Self>) {
+        match self.editor_view_for_group(group) {
             Some(view) => App::notify(cx, view),
             None => cx.notify(),
         }
@@ -608,7 +634,7 @@ impl Workbench {
             .text_size(px(12.))
             // statusbarpart.css: the focused part's 1px `statusBar.focusBorder` outline, as in the main window.
             .when_some(self.theme.color("statusBar.focusBorder").filter(|_| self.status_bar_focus.is_focused(window) && !self.status_entry_focus.contains_key(&window_id)), |bar, border| {
-                let radius = px(if super::is_tahoe_or_newer() { 16. } else { 10. });
+                let radius = px(if !cfg!(target_os = "macos") { 0. } else if super::is_tahoe_or_newer() { 16. } else { 10. });
                 bar.child(div().absolute().inset_0().border_1().rounded_bl(radius).rounded_br(radius).border_color(border))
             })
             .child(self.status_bar_side(self.editor_status_items(foreground, window, cx)).h(px(22.)))
@@ -679,7 +705,15 @@ impl Workbench {
             self.activate_group(group);
             self.restore_part_state(part, &stored["state"]);
             self.set_compact(part, stored["compact"] == true);
-            self.open_auxiliary_window(part, bounds, cx);
+            let display_id = if cfg!(windows) {
+                let displays = cx.displays();
+                displays.iter().find(|display| display.bounds().contains(&bounds.center()))
+                    .or_else(|| displays.iter().find(|display| display.visible_bounds().intersects(&bounds)))
+                    .map(|display| display.id())
+            } else {
+                None
+            };
+            self.open_auxiliary_window(part, bounds, display_id, cx);
         }
         // The most recent part's active group is the active group, the main part's when it was.
         let most_recent = state["mru"].as_array().and_then(|mru| mru.first()).and_then(Value::as_u64).unwrap_or(0) as usize;
@@ -770,8 +804,7 @@ impl Workbench {
             return;
         }
         self.editors.activate(dragged.index);
-        let bounds = new_window_bounds(window.bounds(), Some(screen - dragged.offset));
-        self.transfer_to_new_window(Transfer::MoveEditor, bounds, cx);
+        self.transfer_to_new_window(Transfer::MoveEditor, window, Some((screen, dragged.offset)), cx);
     }
 }
 
@@ -822,14 +855,47 @@ fn forward(handle: AnyWindowHandle, event: PlatformInput, cx: &mut App) {
 
 /// auxiliaryWindowService.ts `openWindow`: the default size centered on the active window (30px down and right when
 /// that lands on its origin), or at `origin` (dnd.ts `getNewWindowBoundsAtDragEnd`).
-fn new_window_bounds(active: Bounds<Pixels>, origin: Option<Point<Pixels>>) -> Bounds<Pixels> {
-    let window_size = size(px(DEFAULT_WIDTH), px(DEFAULT_HEIGHT));
+fn new_window_bounds(active: Bounds<Pixels>, origin: Option<Point<Pixels>>, work_area: Option<Bounds<Pixels>>) -> Bounds<Pixels> {
+    let default_size = size(px(DEFAULT_WIDTH), px(DEFAULT_HEIGHT));
+    let window_size = work_area.map_or(default_size, |area| default_size.min(&area.size));
     let origin = origin.unwrap_or_else(|| {
-        let centered = point((active.origin.x + active.size.width / 2. - window_size.width / 2.).max(px(0.)), (active.origin.y + active.size.height / 2. - window_size.height / 2.).max(px(0.)));
+        let centered = Bounds::centered_at(active.center(), window_size).origin;
+        let centered = match work_area {
+            Some(area) => centered.max(&area.origin),
+            None if cfg!(windows) => centered,
+            None => centered.max(&Point::default()),
+        };
         if centered == active.origin { centered + point(px(30.), px(30.)) } else { centered }
     });
     // A fractional origin (a drop point less the pointer's offset in the tab) grows the window by a point.
-    Bounds::new(point(origin.x.round(), origin.y.round()), window_size)
+    let mut origin = point(origin.x.round(), origin.y.round());
+    if let Some(area) = work_area {
+        let last = point(area.right() - window_size.width, area.bottom() - window_size.height);
+        origin = origin.clamp(&area.origin, &last);
+    }
+    Bounds::new(origin, window_size)
+}
+
+#[test]
+fn auxiliary_window_fits_each_axis_of_the_windows_work_area() {
+    let area = Bounds::new(point(px(-1920.), px(-1080.)), size(px(1920.), px(1040.)));
+    let active = Bounds::new(area.origin, size(px(800.), px(600.)));
+    let place = |active, origin| new_window_bounds(active, origin, Some(area));
+    assert_eq!(place(active, None).origin, point(px(-1890.), px(-1050.)));
+    let corner = Bounds::new(point(px(-350.), px(-350.)), active.size);
+    assert_eq!(place(corner, None).origin, point(px(-1024.), px(-808.)));
+    assert_eq!(place(active, Some(point(px(-2010.), px(-1000.)))).origin, point(px(-1920.), px(-1000.)));
+    assert_eq!(place(active, Some(point(px(-1420.), px(-1200.)))).origin, point(px(-1420.), px(-1080.)));
+    let small = Bounds::new(point(px(-800.), px(140.)), size(px(800.), px(600.)));
+    assert_eq!(new_window_bounds(small, None, Some(small)), small);
+    let narrow = Bounds::new(point(px(200.), px(-1440.)), size(px(800.), px(1440.)));
+    let fitted = new_window_bounds(narrow, None, Some(narrow));
+    assert_eq!(fitted.size, size(px(800.), px(768.)));
+    assert_eq!(fitted.origin, point(px(200.), px(-1104.)));
+    let dropped = point(px(-500.), px(-35.));
+    assert_eq!(new_window_bounds(active, Some(dropped), None).origin, dropped);
+    #[cfg(windows)]
+    assert_eq!(new_window_bounds(area, None, None).origin, point(px(-1472.), px(-944.)));
 }
 
 #[cfg(test)]

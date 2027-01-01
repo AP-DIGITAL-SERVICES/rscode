@@ -6,6 +6,7 @@
 use std::cell::{Cell, OnceCell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
 
 use futures::channel::mpsc::UnboundedSender;
 use gpui::{AnyWindowHandle, Bounds, Pixels, Size, Window};
@@ -33,6 +34,8 @@ pub use macos::{ClipView, Retained, View, place, supported};
 mod windows;
 #[cfg(target_os = "windows")]
 use windows::Native;
+#[cfg(target_os = "windows")]
+pub(crate) use windows::MenuPaste;
 #[cfg(target_os = "windows")]
 pub use windows::{ClipView, Retained, View, place, supported};
 #[cfg(target_os = "linux")]
@@ -88,7 +91,7 @@ const HTTP_LOOPBACK_ONLY_RULES: &str = r#"[
 /// `webview-ready` once the page handed over its port.
 #[derive(Debug)]
 pub struct WebviewEvent {
-    /// Identify the page that queued a menu or focus event, even after its panel is recreated.
+    /// Identify the page that queued a report, even after its panel is recreated.
     pub(crate) page_source: Option<WebviewInstance>,
     pub id: String,
     pub channel: String,
@@ -194,6 +197,8 @@ impl PageFocus {
 pub struct ResourceRead {
     pub resource: files::Resource,
     pub respond: Box<dyn FnOnce(Option<Vec<u8>>)>,
+    #[cfg(windows)]
+    pub(crate) scope: Option<windows::ReadScope>,
 }
 
 impl std::fmt::Debug for ResourceRead {
@@ -485,23 +490,50 @@ fn pre_dir_on(app_root: &Path, os: Os) -> PathBuf {
 
 /// Panel handles survive recreation. A weak reference identifies one page without keeping it alive.
 #[derive(Clone, Debug)]
-pub(crate) struct WebviewInstance(std::rc::Weak<Resources>);
+pub(crate) struct WebviewInstance(std::rc::Weak<Resources>, #[cfg(windows)] windows::EventScope);
 
 impl WebviewInstance {
+    fn new(resources: &Rc<Resources>) -> Self {
+        Self(Rc::downgrade(resources), #[cfg(windows)] windows::EventScope::Child)
+    }
+
     pub(crate) fn matches(&self, other: &Self) -> bool {
         self.0.ptr_eq(&other.0)
+    }
+
+    #[cfg(windows)]
+    fn child(&self) -> Option<View> {
+        self.0.upgrade()?.child.get()?.upgrade()
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn window(&self) -> Option<gpui::AnyWindowHandle> {
+        self.child()?.window()
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn input_generation(&self) -> Option<u64> {
+        self.child().filter(|host| !host.is_closed()).map(|host| host.input_generation())
+    }
+
+    /// The controller can keep Resources alive after Native::drop. Check the actual child
+    /// and the event's document or focus at dispatch, including keys deferred by the keybinding service.
+    #[cfg(windows)]
+    pub(crate) fn current_for(&self, window: &gpui::Window) -> bool {
+        self.child().is_some_and(|host| host.belongs_to(window) && host.accepts_queued_event(&self.1))
     }
 }
 
 impl Webview {
     pub(crate) fn instance(&self) -> WebviewInstance {
-        WebviewInstance(Rc::downgrade(&self.resources))
+        WebviewInstance::new(&self.resources)
     }
 
     #[cfg(all(test, target_os = "windows"))]
     pub(crate) fn for_focus_test(id: &str, got_focus: Rc<std::cell::Cell<Option<u64>>>, keyboard: Rc<std::cell::Cell<bool>>) -> Self {
         let native = Native::for_focus_test(got_focus, keyboard);
         let resources = Rc::new(Resources::new(id, id, "", PathBuf::new(), Vec::new(), futures::channel::mpsc::unbounded().0));
+        let _ = resources.child.set(Rc::downgrade(&native.view()));
         Self { native, placement: OnceCell::new(), resources, pending: None }
     }
 
@@ -539,7 +571,7 @@ impl Webview {
     /// `webviewEditor.ts` `claimWebview`: the panel's editor moved to a group of another window (an auxiliary
     /// window's), and the element a webview made by `new_element` shows as only resolves in the window that made
     /// it. The element is rebuilt for `window` around the same native webview, so the panel's body draws in the
-    /// window it moved to instead of going blank. A no-op off macOS, where webviews are placed views.
+    /// window it moved to instead of going blank. Windows moves the child HWND and its observers together.
     pub fn reattach(&mut self, window: &mut gpui::Window, cx: &mut gpui::App) -> bool {
         #[cfg(target_os = "macos")]
         {
@@ -549,7 +581,12 @@ impl Webview {
             }
             attached
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "windows")]
+        {
+            let _ = cx;
+            self.native.reattach(window)
+        }
+        #[cfg(target_os = "linux")]
         {
             let _ = (window, cx);
             true
@@ -569,6 +606,10 @@ impl Webview {
 
     /// `webviewElement.ts` `_send`: posts `{ channel, args }` on the host page's port.
     pub fn send(&mut self, channel: &str, data: Value) {
+        #[cfg(target_os = "windows")]
+        if channel == "content" {
+            self.native.cancel_resource_reads();
+        }
         // The message port replaces the iframe asynchronously. Retire a file input
         // before any pending WebKit reply can reach the document being replaced.
         #[cfg(target_os = "macos")]
@@ -610,9 +651,16 @@ impl Webview {
     }
 
     pub fn set_local_resource_roots(&self, roots: Vec<files::Resource>) {
+        #[cfg(target_os = "windows")]
+        {
+            if self.resources.roots.borrow().as_ref() == roots.as_slice() {
+                return;
+            }
+            self.native.cancel_resource_reads();
+        }
         #[cfg(target_os = "linux")]
         self.native.trust_resource_roots(&roots);
-        *self.resources.roots.borrow_mut() = roots;
+        *self.resources.roots.borrow_mut() = roots.into();
     }
 
     /// The native view, for `place` from a paint callback.
@@ -656,8 +704,8 @@ impl Webview {
 
     /// `webviewElement.ts` `cut`, `copy`, `paste`, `selectAll`, `undo`, `redo`. WebKit runs its own editing commands
     /// because enabling clipboard access for `execCommand` would grant it to every page in the view.
-    /// WebView2 handles paste shortcuts directly.
-    /// Paste from a menu still goes through `execCommand`, which WebView2 can reject.
+    /// WebView2 handles paste shortcuts directly. A Windows context menu has its own Paste action.
+    /// Dispatching an editing command alone must not synthesize a user gesture.
     pub fn edit_command(&mut self, command: &str) {
         self.native.take_keyboard();
         #[cfg(target_os = "windows")]
@@ -737,14 +785,20 @@ struct Resources {
     host_url: url::Url,
     /// src/vs/workbench/contrib/webview/browser/pre, the host page's files.
     pre_dir: PathBuf,
-    roots: RefCell<Vec<files::Resource>>,
+    roots: RefCell<Arc<[files::Resource]>>,
+    #[cfg(windows)]
+    child: std::cell::OnceCell<std::rc::Weak<windows::Host>>,
     /// Where host page messages go, and resources of extension file system providers are asked for.
     events: UnboundedSender<WebviewEvent>,
 }
 
 impl Resources {
     fn new(id: &str, origin: &str, extension_id: &str, pre_dir: PathBuf, roots: Vec<files::Resource>, events: UnboundedSender<WebviewEvent>) -> Self {
-        Self { id: id.into(), host_url: host_page_url(id, origin, extension_id), pre_dir, roots: RefCell::new(roots), events }
+        Self {
+            id: id.into(), host_url: host_page_url(id, origin, extension_id), pre_dir, roots: RefCell::new(roots.into()), events,
+            #[cfg(windows)]
+            child: std::cell::OnceCell::new(),
+        }
     }
 
     /// Custom schemes have opaque `url::Origin`s. Require the exact generated scheme and authority,
@@ -757,8 +811,19 @@ impl Resources {
     /// A `{ channel, data }` text the bridge script posted to the native message handler.
     fn receive(self: &Rc<Self>, text: &str) {
         if let Some(mut event) = host_message(&self.id, text) {
+            #[cfg(windows)]
+            {
+                let mut source = WebviewInstance::new(self);
+                // Standalone Resources in protocol tests have no native child.
+                if let Some(child) = self.child.get() {
+                    let Some(scope) = child.upgrade().and_then(|host| host.event_scope(&event.channel)) else { return };
+                    source.1 = scope;
+                }
+                event.page_source = Some(source);
+            }
+            #[cfg(not(windows))]
             if matches!(event.channel.as_str(), "did-context-menu" | "did-focus") {
-                event.page_source = Some(WebviewInstance(Rc::downgrade(self)));
+                event.page_source = Some(WebviewInstance::new(self));
             }
             let _ = self.events.unbounded_send(event);
         }
@@ -766,17 +831,21 @@ impl Resources {
 
     /// platform/webview/electron-main/webviewProtocolProvider.ts `validWebviewFilePaths`.
     /// Never join a decoded path, a drive or a nested name to the host page directory.
-    fn serve_host(&self, method: &str, uri: &str) -> Response {
+    fn host_file(&self, method: &str, uri: &str) -> Result<PathBuf, u16> {
         if method != "GET" {
-            return (405, Vec::new(), Vec::new());
+            return Err(405);
         }
         let Some(name @ ("index.html" | "fake.html" | "service-worker.js")) = self.host_path(uri) else {
-            return (404, Vec::new(), Vec::new());
+            return Err(404);
         };
-        let file = self.pre_dir.join(name);
-        match std::fs::read(&file) {
-            Ok(bytes) => (200, vec![("Content-Type", mime_type(&file).to_string())], bytes),
-            Err(_) => (404, Vec::new(), Vec::new()),
+        Ok(self.pre_dir.join(name))
+    }
+
+    #[cfg(any(not(target_os = "windows"), test))]
+    fn serve_host(&self, method: &str, uri: &str) -> Response {
+        match self.host_file(method, uri) {
+            Ok(file) => read_host_file(&file),
+            Err(status) => (status, Vec::new(), Vec::new()),
         }
     }
 
@@ -784,28 +853,74 @@ impl Resources {
     /// webviewElement.ts `loadResource` with resourceLoading.ts `loadLocalResource` read them, a `file` one here,
     /// another scheme's through the workbench's file service, where extension file system providers answer. `respond`
     /// gets the answer now or once the file service read it; `false` for another host, which goes to the network.
+    #[cfg(any(not(target_os = "windows"), test))]
     fn serve(&self, scheme: &str, host: &str, path: &str, query: &str, range: Option<String>, respond: impl FnOnce(Response) + 'static) -> bool {
+        match self.plan_serve(scheme, host, path, query, range, respond) {
+            ServePlan::Unhandled => false,
+            ServePlan::Handled => true,
+            ServePlan::File { file, respond } => {
+                respond(file.read(|| true));
+                true
+            }
+        }
+    }
+
+    /// Do not canonicalize here. On Windows both realpath checks and the read run off the UI thread.
+    fn plan_serve<F: FnOnce(Response) + 'static>(&self, scheme: &str, host: &str, path: &str, query: &str, range: Option<String>, respond: F) -> ServePlan<F> {
         if scheme != "https" || !is_subdomain(host, RESOURCE_AUTHORITY) {
-            return false;
+            return ServePlan::Unhandled;
         }
         let Some(resource) = resource_uri(host, path, query) else {
             respond((404, Vec::new(), Vec::new()));
-            return true;
+            return ServePlan::Handled;
         };
+        if resource.scheme == "file" {
+            let file = ResourceFile { resource, roots: self.roots.borrow().clone(), range };
+            return ServePlan::File { file, respond };
+        }
         if !is_contained(&resource, &self.roots.borrow()) {
             respond((401, Vec::new(), Vec::new()));
-            return true;
-        }
-        if resource.scheme == "file" {
-            let bytes = std::fs::read(crate::uri::fs_path(&resource.scheme, &resource.authority, &resource.path)).ok();
-            respond(resource_response(&resource.path, bytes, range.as_deref()));
-            return true;
+            return ServePlan::Handled;
         }
         let path = resource.path.clone();
         let respond = Box::new(move |bytes: Option<Vec<u8>>| respond(resource_response(&path, bytes, range.as_deref())));
-        let read = ResourceRead { resource, respond };
+        let read = ResourceRead {
+            resource, respond,
+            #[cfg(windows)]
+            scope: self.child.get().and_then(std::rc::Weak::upgrade).map(|child| child.read_scope(true)),
+        };
         let _ = self.events.unbounded_send(WebviewEvent { page_source: None, id: self.id.clone(), channel: "load-resource".into(), data: Value::Null, read: Some(read) });
-        true
+        ServePlan::Handled
+    }
+}
+
+enum ServePlan<F> {
+    Unhandled,
+    Handled,
+    File { file: ResourceFile, respond: F },
+}
+
+struct ResourceFile {
+    resource: files::Resource,
+    roots: Arc<[files::Resource]>,
+    range: Option<String>,
+}
+
+impl ResourceFile {
+    fn read(self, current: impl Fn() -> bool) -> Response {
+        let resource = self.resource;
+        if !current() || !is_contained(&resource, &self.roots) || !current() {
+            return (401, Vec::new(), Vec::new());
+        }
+        let bytes = std::fs::read(crate::uri::fs_path(&resource.scheme, &resource.authority, &resource.path)).ok();
+        resource_response(&resource.path, bytes, self.range.as_deref())
+    }
+}
+
+fn read_host_file(file: &Path) -> Response {
+    match std::fs::read(file) {
+        Ok(bytes) => (200, vec![("Content-Type", mime_type(file).to_string())], bytes),
+        Err(_) => (404, Vec::new(), Vec::new()),
     }
 }
 
@@ -829,6 +944,15 @@ fn is_subdomain(host: &str, site: &str) -> bool {
 /// `host_page_url` through the query (including id and mountId). A fragment stays in the same document.
 fn is_host_page(expected: &url::Url, actual: &str) -> bool {
     actual.split_once('#').map_or(actual, |(page, _)| page) == &expected[..url::Position::AfterQuery]
+}
+
+/// WebView2 reports the requester's origin separately from the active top-level document.
+/// An origin shared with another panel is never enough to identify the latter.
+#[cfg(any(target_os = "windows", test))]
+fn allows_clipboard_read(page: &url::Url, document: &str, requester: &str, user_initiated: bool, focused: bool) -> bool {
+    let origin = &page[..url::Position::BeforePath];
+    user_initiated && focused && is_host_page(page, document)
+        && (requester == origin || requester.strip_prefix(origin) == Some("/") || is_host_page(page, requester))
 }
 
 /// base/browser/iframe.ts `parentOriginHash`: SHA-256 of `{"parentOrigin":…,"salt":…}` in base 32, 52 digits.
@@ -963,9 +1087,30 @@ fn is_contained_on(resource: &files::Resource, roots: &[files::Resource], window
         return false;
     }
     match (std::fs::canonicalize(&path), std::fs::canonicalize(fs_path(root))) {
-        (Ok(real), Ok(real_root)) => real.starts_with(real_root),
+        (Ok(real), Ok(real_root)) => resolved_path_is_contained(&real, &real_root),
         _ => true,
     }
+}
+
+/// Windows may canonicalize one drive path with the extended prefix and one without.
+/// Compare the remaining components exactly, including on case-sensitive directories.
+fn resolved_path_is_contained(real: &Path, root: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+
+        fn drive(path: &Path) -> Option<(u8, &Path)> {
+            let mut components = path.components();
+            let Component::Prefix(prefix) = components.next()? else { return None };
+            let (Prefix::Disk(letter) | Prefix::VerbatimDisk(letter)) = prefix.kind() else { return None };
+            Some((letter, components.as_path()))
+        }
+
+        if let (Some((drive, path)), Some((root_drive, directory))) = (drive(real), drive(root)) {
+            return drive == root_drive && path.starts_with(directory);
+        }
+    }
+    real.starts_with(root)
 }
 
 /// platform/webview/common/mimeTypes.ts `getWebviewContentMimeType`.
@@ -1514,10 +1659,10 @@ mod tests {
         let owner = queue.try_recv().unwrap().page_source.unwrap();
         let focus = queue.try_recv().unwrap().page_source.unwrap();
         assert!(focus.matches(&owner));
-        assert!(owner.matches(&WebviewInstance(Rc::downgrade(&original))));
+        assert!(owner.matches(&WebviewInstance::new(&original)));
         drop(original);
         let replacement = page();
-        assert!(!owner.matches(&WebviewInstance(Rc::downgrade(&replacement))));
+        assert!(!owner.matches(&WebviewInstance::new(&replacement)));
     }
 
     #[test]
@@ -1566,6 +1711,29 @@ mod tests {
         let request = recreated.queue(fresh).unwrap();
         assert!(!recreated.take(disposed, 42), "the panel id was reused");
         assert!(recreated.take(request, 42));
+    }
+
+    #[test]
+    fn clipboard_read_requires_a_focused_gesture_in_the_assigned_webview() {
+        let page = host_page_url("view", "salt", "extension");
+        let document = page.as_str();
+        let origin = &page[..url::Position::BeforePath];
+        let sibling = host_page_url("other", "salt", "extension");
+        assert_eq!(&sibling[..url::Position::BeforePath], origin);
+        assert!(allows_clipboard_read(&page, document, origin, true, true));
+        assert!(allows_clipboard_read(&page, &format!("{document}#section"), &format!("{origin}/"), true, true));
+        assert!(allows_clipboard_read(&page, document, document, true, true));
+        assert!(!allows_clipboard_read(&page, document, origin, false, true));
+        assert!(!allows_clipboard_read(&page, document, origin, true, false));
+        for other in [
+            sibling.to_string(), host_page_url("view", "other-salt", "extension").to_string(),
+            document.replace("/index.html", "/other.html"), document.replace("/index.html", "/a/../index.html"),
+            format!("{origin}/index.html"), format!("{origin}:8443"), format!("{origin}.example.org"),
+            origin.replace("://", "://user@"), "about:blank".into(),
+        ] {
+            assert!(!allows_clipboard_read(&page, &other, origin, true, true), "document {other}");
+            assert!(!allows_clipboard_read(&page, document, &other, true, true), "requester {other}");
+        }
     }
 
     #[test]
@@ -1706,6 +1874,46 @@ mod tests {
         assert_eq!(status("https", &resource_host, &format!("/{}/link", root_path.trim_start_matches('/'))).map(|(status, _)| status), Some(401), "a link out of the root resolves outside it");
         assert_eq!(status("https", "example.com", "/a"), None, "another host goes to the network");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn resolved_path_containment_rejects_case_distinct_siblings() {
+        let under = |path: &str, root: &str| resolved_path_is_contained(Path::new(path), Path::new(root));
+        assert!(under("/w/media/a.png", "/w/media"));
+        assert!(!under("/w/MEDIA/secret", "/w/media"));
+        assert!(!under("/w/media-other/secret", "/w/media"));
+        #[cfg(windows)]
+        {
+            assert!(under(r"\\?\C:\w\media\a.png", r"C:\w\media"));
+            assert!(under(r"C:\w\media\a.png", r"\\?\C:\w\media"));
+            assert!(under(r"\\?\C:\w\media", r"C:\w\media"));
+            assert!(!under(r"\\?\C:\w\MEDIA\secret", r"C:\w\media"));
+            assert!(!under(r"\\?\C:\w\mediaX\secret", r"C:\w\media"));
+            assert!(!under(r"\\?\D:\w\media\secret", r"C:\w\media"));
+            assert!(!under(r"\\?\UNC\server\share\secret", r"\\server\share"));
+            assert!(!under(r"\\.\C:\w\media\secret", r"C:\w\media"));
+        }
+    }
+
+    #[test]
+    fn planned_file_reads_recheck_cancellation_and_keep_the_range() {
+        let dir = std::env::temp_dir().join(format!("rscode-webview-range-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.png"), b"inside").unwrap();
+        let roots = file_roots(std::slice::from_ref(&dir));
+        let path = format!("{}/a.png", roots[0].path.trim_end_matches('/'));
+        let resources = Resources::new("view", "salt", "extension", PathBuf::new(), roots, futures::channel::mpsc::unbounded().0);
+        let plan = || {
+            let request = resources.plan_serve("https", &format!("file+.{RESOURCE_AUTHORITY}"), &path, "", Some("bytes=1-3".into()), |_| panic!("unexpected synchronous reply"));
+            let ServePlan::File { file, .. } = request else { panic!("expected a local file") };
+            file
+        };
+        let (status, _, bytes) = plan().read(|| true);
+        assert_eq!((status, bytes), (206, b"nsi".to_vec()));
+        assert_eq!(plan().read(|| false).0, 401);
+        let current = Cell::new(true);
+        assert_eq!(plan().read(|| current.replace(false)).0, 401);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

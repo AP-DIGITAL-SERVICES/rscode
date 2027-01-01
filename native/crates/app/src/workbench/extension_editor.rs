@@ -61,6 +61,9 @@ pub struct ExtensionEditor {
     feature_columns: RefCell<Option<(&'static str, Vec<ColumnWidths>)>>,
     /// The page, which scrolls when its header takes more than half of it (`layoutPage`), and its header, as last drawn.
     page: ScrollHandle,
+    /// The Details tab's side panel and the Features tab's body, which scroll on their own.
+    details_scroll: ScrollHandle,
+    feature_scroll: ScrollHandle,
     page_bounds: Rc<Cell<Bounds<Pixels>>>,
     header_bounds: Rc<Cell<Bounds<Pixels>>>,
 }
@@ -95,6 +98,11 @@ impl MarkdownView {
             #[cfg(test)]
             Self::Recorded(_) => None,
         }
+    }
+
+    #[cfg(windows)]
+    fn belongs_to(&self, window: &Window) -> bool {
+        self.native().is_none_or(|page| page.view().belongs_to(window))
     }
 
     fn id(&self) -> &str {
@@ -147,11 +155,20 @@ impl MarkdownView {
 }
 
 impl MarkdownMount {
+    fn retained_for(&self, group: u32) -> bool {
+        // The old parent may already have destroyed its child before the editor moved.
+        #[cfg(windows)]
+        if self.view.native().is_some_and(|page| page.view().is_closed()) {
+            return false;
+        }
+        self.group == group
+    }
+
     /// A native press can move the keyboard before the page reports `did-focus`. A later GPUI focus change
     /// takes it back even if the report arrives before the next render.
     fn sync_focus(&mut self, focused: &Option<gpui::FocusHandle>, window: &mut Window, cx: &mut gpui::App) -> bool {
-        // WebView2's GotFocus records the GPUI focus request generation, including requests for the same
-        // handle. A later native press can also supersede a move to a different handle between frames.
+        // Both callers check the live owner before consuming GotFocus. Different windows
+        // can have the same focus request generation, including after refocusing a handle.
         let gpui_requested = match self.view.native() {
             Some(view) if cfg!(target_os = "windows") => !view.take_native_focus(window) && focused.is_some(),
             _ => self.gpui_focus.moved(focused),
@@ -197,7 +214,7 @@ impl Workbench {
             self.editors.open(document, preview);
             let source_model = self.editors.active_tab().expect("opened the extension tab").model_id;
             self.extension_editors.retain(|editor| editor.path != path);
-            self.extension_editors.push(ExtensionEditor { id, path: path.clone(), source_model, gallery: extension.gallery, tab: Tab::Details, readme: None, changelog: None, has_local_changelog, webview: None, feature: 0, hovered_feature_row: None, feature_content: Rc::default(), feature_columns: RefCell::default(), page: ScrollHandle::new(), page_bounds: Rc::default(), header_bounds: Rc::default() });
+            self.extension_editors.push(ExtensionEditor { id, path: path.clone(), source_model, gallery: extension.gallery, tab: Tab::Details, readme: None, changelog: None, has_local_changelog, webview: None, feature: 0, hovered_feature_row: None, feature_content: Rc::default(), feature_columns: RefCell::default(), page: ScrollHandle::new(), details_scroll: ScrollHandle::new(), feature_scroll: ScrollHandle::new(), page_bounds: Rc::default(), header_bounds: Rc::default() });
         }
         self.editors_changed(cx);
         self.load_extension_markdown(&path, Tab::Details, window, cx);
@@ -355,14 +372,24 @@ impl Workbench {
     }
 
     pub(super) fn extension_page_handle(&self, group: u32) -> ScrollHandle {
+        self.group_extension_editor(group).map(|editor| editor.page.clone()).unwrap_or_default()
+    }
+
+    pub(super) fn extension_body_handle(&self, group: u32) -> ScrollHandle {
+        match self.group_extension_editor(group) {
+            Some(editor) if editor.tab == Tab::Features => editor.feature_scroll.clone(),
+            Some(editor) => editor.details_scroll.clone(),
+            None => ScrollHandle::new(),
+        }
+    }
+
+    fn group_extension_editor(&self, group: u32) -> Option<&ExtensionEditor> {
         // A wheel may arrive from the last frame of a group that has since closed.
         if group != self.editors.id && self.editors.group(group).is_none() {
-            return ScrollHandle::new();
+            return None;
         }
-        self.editors.group_active_tab(group).and_then(|tab| {
-            let doc = tab.document();
-            self.extension_editors.iter().find(|editor| doc.is(EXTENSION_EDITOR_SCHEME, &editor.path)).map(|editor| editor.page.clone())
-        }).unwrap_or_default()
+        let doc = self.editors.group_active_tab(group)?.document();
+        self.extension_editors.iter().find(|editor| doc.is(EXTENSION_EDITOR_SCHEME, &editor.path))
     }
 
     /// A press back in GPUI can refocus the same handle before the README reports `did-focus`. Release the
@@ -370,6 +397,10 @@ impl Workbench {
     pub(super) fn extension_editor_gpui_press(&self, window: &Window, cx: &gpui::App) {
         if !self.extension_editors.is_empty() && window.focused(cx).is_some() {
             for mount in self.extension_editors.iter().filter_map(|editor| editor.webview.as_ref()) {
+                #[cfg(windows)]
+                if !mount.view.belongs_to(window) {
+                    continue;
+                }
                 if mount.view.has_keyboard() {
                     mount.view.release_keyboard();
                 }
@@ -395,7 +426,11 @@ impl Workbench {
                 editor.webview = None;
                 continue;
             };
-            if let Some(mount) = editor.webview.as_mut().filter(|mount| mount.group == group) {
+            if let Some(mount) = editor.webview.as_mut().filter(|mount| mount.retained_for(group)) {
+                #[cfg(windows)]
+                if !mount.view.belongs_to(window) {
+                    continue;
+                }
                 if covered {
                     mount.view.hide();
                 } else if focused.is_none() {
@@ -454,11 +489,19 @@ impl Workbench {
     }
 
     /// A message belongs to the mount that sent it. A tab or group can already be hidden before the next render.
-    pub(super) fn handle_extension_editor_event(&mut self, id: &str, channel: &str, data: &Value, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn handle_extension_editor_event(&mut self, event: webview::WebviewEvent, window: &mut Window, cx: &mut Context<Self>) {
         let Some((index, mount)) = self.extension_editors.iter_mut().enumerate().find_map(|(index, editor)| {
             let mount = editor.webview.as_mut()?;
-            (mount.view.id() == id).then_some((index, mount))
+            (mount.view.id() == event.id).then_some((index, mount))
         }) else { return };
+        #[cfg(windows)]
+        if !mount.view.belongs_to(window) || event.page_source.as_ref().is_some_and(|source| {
+            !mount.view.native().is_some_and(|page| source.matches(&page.instance()))
+        }) {
+            return;
+        }
+        let channel = event.channel.as_str();
+        let data = &event.data;
         if channel == "webview-ready" {
             return mount.view.did_become_ready();
         }
@@ -491,7 +534,7 @@ impl Workbench {
                 }
                 if channel == "did-keydown" {
                     // Linux can return a held key after release_keyboard has already handed focus back.
-                    super::webview_panels::page_keydown(data, false, window, cx);
+                    super::webview_panels::page_keydown_from(data, false, event.page_source, window, cx);
                 }
             }
             _ => {}
@@ -520,7 +563,7 @@ impl Workbench {
     }
 
     /// The body of an extension editor (extensionEditor.css `.extension-editor`).
-    pub(super) fn extension_editor_body(&self, path: &Path, window: &Window, cx: &mut Context<Self>) -> Div {
+    pub(super) fn extension_editor_body(&self, path: &Path, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let surface = TextSurface::Extension(self.editors.id, self.editors.pane_editor().expect("extension editor is drawn in a pane").model_id);
         let finish_selection = self.text_selection.begin_extension(surface);
         let Some((editor, extension)) = self.extension_editors.iter().find(|editor| editor.path == path)
@@ -540,6 +583,12 @@ impl Workbench {
             tabs.push((Tab::Changelog, localize_key(Some("vs/workbench/contrib/extensions/browser/extensionEditor#changelog"), "Changelog")));
         }
         let webview = editor.webview.as_ref().filter(|mount| mount.group == self.editors.id).map(|mount| &mount.view);
+        #[cfg(windows)]
+        if let Some(page) = webview.and_then(MarkdownView::native)
+            && self.auxiliary_part_of_window(window).is_some()
+        {
+            super::webview_panels::sync_auxiliary_webview(page, self.extension_editor_webview_covered(), window, cx);
+        }
         let content = match editor.tab {
             Tab::Details => self.extension_details(surface, editor, webview, &extension, cx),
             Tab::Changelog => self.extension_markdown_area(surface, webview, &editor.changelog, &localize_key(Some("vs/workbench/contrib/extensions/browser/extensionEditor#noChangelog"), "No Changelog available.")),
@@ -738,7 +787,7 @@ impl Workbench {
             .min_w_0()
             .flex()
             .child(div().flex_1().min_w_0().max_w(gpui::relative(0.75)).mx_auto().h_full().flex().child(self.extension_markdown_area(surface, webview, &editor.readme, &localize_key(Some("vs/workbench/contrib/extensions/browser/extensionEditor#noReadme"), "No README available."))))
-            .child(div().w(gpui::relative(0.25)).min_w(px(175.)).h_full().child(self.additional_details(surface, extension, cx)))
+            .child(div().w(gpui::relative(0.25)).min_w(px(175.)).h_full().child(self.additional_details(surface, extension, &editor.details_scroll, cx)))
     }
 
     /// A markdown tab: the webview placed over an empty box, or the no-content text.
@@ -769,7 +818,7 @@ impl Workbench {
     }
 
     /// `AdditionalDetailsWidget`: Installation, Marketplace, Categories and Resources.
-    fn additional_details(&self, surface: TextSurface, extension: &Extension, cx: &mut Context<Self>) -> Div {
+    fn additional_details(&self, surface: TextSurface, extension: &Extension, scroll: &ScrollHandle, cx: &mut Context<Self>) -> Div {
         let mut sections: Vec<Div> = Vec::new();
         let rows = |title: &str, entries: Vec<(std::borrow::Cow<'static, str>, String, bool)>| {
             let mut info = div().flex().flex_col();
@@ -862,7 +911,7 @@ impl Workbench {
             content = content.child(section.when(index > 0, |section| section.pt(px(16.))).pb(px(16.)).when(index + 1 < count, |section| section.border_b_1().border_color(gpui::rgba(0x80808038))));
         }
         // extensionEditor.ts `renderAdditionalDetails`: a DomScrollableElement with the default options.
-        div().h_full().flex().flex_col().child(self.dom_scrollable("additional-details", None, content, cx).flex_1())
+        div().h_full().flex().flex_col().child(self.scroll_box("additional-details", ListId::ExtensionBody(self.editors.id), Some(scroll), content, cx).flex_1())
     }
 
     /// Features (extensionFeaturesTab.ts): the contributed features on the left, the selected one's table or markdown on the right.
@@ -923,7 +972,7 @@ impl Workbench {
         let content = div().relative().debug_selector(|| "feature-content".into()).child(super::panel::size_tracker(editor.feature_content.clone())).child(content);
         let detail = div().id("feature-detail").p(px(12.)).flex().flex_col().child(div().text_size(px(15.6)).pb(px(12.)).child(label.into_owned())).child(content);
         // extensionFeaturesTab.ts `ExtensionFeatureView`: the body in a DomScrollableElement with the default options.
-        let detail = self.dom_scrollable("feature-detail", None, detail, cx).flex_1();
+        let detail = self.scroll_box("feature-detail", ListId::ExtensionBody(self.editors.id), Some(&editor.feature_scroll), detail, cx).flex_1();
         div().flex_1().min_w_0().flex().child(list).child(detail)
     }
 }
@@ -1495,6 +1544,125 @@ mod tests {
             }
             workbench.extension_editors[0].webview.as_mut().unwrap().view = recorded;
         });
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Two pages that share a scroll position measure it in turn, and windows of different sizes then never stop drawing.
+    #[gpui::test]
+    fn each_visible_page_scrolls_its_own_body(cx: &mut gpui::TestAppContext) {
+        let (dir, workbench, cx) = two_extension_pages("extension-body-scroll", cx);
+        for tab in [Tab::Details, Tab::Features] {
+            workbench.update(cx, |workbench, cx| {
+                for editor in &mut workbench.extension_editors {
+                    editor.tab = tab;
+                }
+                for extension in &mut workbench.extensions_viewlet.installed {
+                    std::sync::Arc::make_mut(&mut extension.description)["activationEvents"] = json!(["onLanguage:rust"]);
+                }
+                cx.notify();
+            });
+            cx.run_until_parked();
+            workbench.read_with(cx, |workbench, _| {
+                let groups = workbench.part_groups(MAIN_PART);
+                let bodies = [0, 1].map(|index| workbench.list_scroller(ListId::ExtensionBody(groups[index])).bounds());
+                assert!(bodies[0].size.width > px(0.) && bodies[0].right() <= bodies[1].left(), "{tab:?}: {bodies:?}");
+            });
+        }
+        run(&workbench, "workbench.action.moveEditorToNewWindow", cx);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[gpui::test]
+    fn a_main_redraw_cannot_consume_or_release_an_auxiliary_readme_click(cx: &mut gpui::TestAppContext) {
+        let (dir, workbench, cx) = two_extension_pages("extension-auxiliary-focus", cx);
+        let main = cx.update(|window, _| window.window_handle());
+        run(&workbench, "workbench.action.moveEditorToNewWindow", cx);
+        let auxiliary = workbench.read_with(cx, |workbench, _| workbench.group_window(workbench.editor_group_id()).unwrap());
+        assert_ne!(main, auxiliary);
+        // Keep both windows in one event turn so no intervening auxiliary paint consumes GotFocus.
+        auxiliary.update(cx, |_, window, cx| {
+            main.update(cx, |_, main_window, cx| {
+                workbench.update(cx, |workbench, cx| {
+                    workbench.update_extension_editor_webviews(main_window, cx);
+                    let mount = workbench.extension_editors[1].webview.as_mut().unwrap();
+                    let id = mount.view.id().to_owned();
+                    let got_focus = Rc::new(Cell::new(None));
+                    let keyboard = Rc::new(Cell::new(false));
+                    let page = Webview::for_focus_test(&id, got_focus.clone(), keyboard.clone());
+                    page.view().test_window.set(Some(auxiliary));
+                    mount.view = MarkdownView::Native(page);
+                    for same_generation in [true, false] {
+                        main_window.focus(&workbench.editor_focus, cx);
+                        window.focus(&workbench.editor_focus, cx);
+                        let common = main_window.focus_request_generation().max(window.focus_request_generation());
+                        for _ in window.focus_request_generation()..common {
+                            window.focus(&workbench.editor_focus, cx);
+                        }
+                        for _ in main_window.focus_request_generation()..common {
+                            main_window.focus(&workbench.editor_focus, cx);
+                        }
+                        if !same_generation {
+                            main_window.focus(&workbench.editor_focus, cx);
+                        }
+                        let generation = window.focus_request_generation();
+                        assert_eq!(main_window.focus_request_generation() == generation, same_generation);
+                        got_focus.set(Some(generation));
+                        keyboard.set(true);
+                        workbench.update_extension_editor_webviews(main_window, cx);
+                        assert_eq!(got_focus.get(), Some(generation));
+                        assert!(keyboard.get() && workbench.editor_focus.is_focused(main_window));
+                        workbench.handle_webview_event(event(&id, "did-focus", Value::Null), window, cx);
+                        assert!(got_focus.get().is_none() && window.focused(cx).is_none());
+                        workbench.update_extension_editor_webviews(main_window, cx);
+                        workbench.extension_editor_gpui_press(main_window, cx);
+                        assert!(keyboard.get() && workbench.editor_focus.is_focused(main_window));
+                        window.focus(&workbench.editor_focus, cx);
+                        let page = workbench.extension_editors[1].webview.as_ref().unwrap().view.native().unwrap();
+                        super::super::webview_panels::sync_auxiliary_webview(page, false, window, cx);
+                        assert!(!keyboard.get(), "the owning window can still reclaim focus");
+                    }
+                });
+            }).unwrap();
+        }).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[gpui::test]
+    fn replacing_a_readme_cancels_its_deferred_key_without_another_focus_request(cx: &mut gpui::TestAppContext) {
+        use crate::keybindings::{Item, parse_keybinding};
+        let (dir, workbench, cx) = two_extension_pages("extension-deferred-key", cx);
+        let calls = Rc::new(Cell::new(0));
+        let (events, mut queue) = futures::channel::mpsc::unbounded();
+        let key = r#"{"channel":"did-keydown","data":{"key":"p","code":"KeyP","keyCode":80,"ctrlKey":true}}"#;
+        workbench.update_in(cx, |workbench, window, cx| {
+            let calls = calls.clone();
+            workbench.commands.register("returnedKey", move |_, _, _, _| {
+                calls.set(calls.get() + 1);
+                crate::commands::Outcome::done()
+            });
+            workbench.set_user_keybindings(vec![Item::new(parse_keybinding("ctrl+p"), "returnedKey", None, None, false)]);
+            window.focus(&workbench.editor_focus, cx);
+            let generation = window.focus_request_generation();
+            let page = Webview::for_event_test("extension-editor-old", window, events.clone());
+            page.receive_for_test(key);
+            workbench.extension_editors[1].webview.as_mut().unwrap().view = MarkdownView::Native(page);
+            workbench.handle_webview_event(queue.try_recv().unwrap(), window, cx);
+            assert!(window.focused(cx).is_none(), "the mount accepted the key before replacement");
+            let replacement = Webview::for_event_test("extension-editor-new", window, events);
+            workbench.extension_editors[1].webview.as_mut().unwrap().view = MarkdownView::Native(replacement);
+            assert_eq!(window.focus_request_generation(), generation);
+        });
+        cx.run_until_parked();
+        assert_eq!(calls.get(), 0, "the old key was already dequeued when its page closed");
+        workbench.update_in(cx, |workbench, window, cx| {
+            let page = workbench.extension_editors[1].webview.as_ref().unwrap().view.native().unwrap();
+            page.receive_for_test(key);
+            workbench.handle_webview_event(queue.try_recv().unwrap(), window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(calls.get(), 1, "only the current README's key reaches the binding");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

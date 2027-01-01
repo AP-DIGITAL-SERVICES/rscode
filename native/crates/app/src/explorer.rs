@@ -481,10 +481,11 @@ impl FileTree {
 
     /// The root holding the item at `path`: the nearest root of any scheme at or above it, the first of several at one
     /// path (the rows are keyed by path). explorerModel.ts items hang off their own root, so a `file` root below a
-    /// root of another scheme's path (`vscode-vfs://github/` is above every path) holds its own items.
+    /// root of another scheme's path (`vscode-vfs://github/` is above every path) holds its own items. On Windows a
+    /// `C:\Repo` root also holds `c:\repo`, so a root spelled like the path wins over one that differs in case.
     pub fn root_of(&self, path: &Path) -> Option<&WorkspaceFolder> {
         let roots = self.workspace.folders.iter().rev().filter(|folder| Self::root_holds(folder, path));
-        roots.max_by_key(|folder| Self::root_depth(folder))
+        roots.max_by_key(|folder| (Self::root_depth(folder), path.starts_with(folder.fs_path())))
     }
 
     /// Whether the item at `path` is on the local disk: not at or below a root of another scheme.
@@ -1170,6 +1171,17 @@ mod tests {
         assert_eq!(tree.root_of(nested_path).unwrap().fs_path(), nested_path);
         let expected_exclude = tree.nesting_setting(nested_path, "files.exclude");
         assert!(tree.filter_key(nested_path) == FilterKey::new(nested_path, nested_path, expected_exclude, false));
+        assert_eq!(tree.root_of(Path::new(r"c:\REPO\X\a.txt")).unwrap().fs_path(), nested_path);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_provider_root_keeps_its_rows_from_a_local_root_that_differs_in_case() {
+        let local = config::workspace::WorkspaceFolder::file(PathBuf::from(r"C:\Repo"), "local".into());
+        let provider = config::workspace::WorkspaceFolder::new(crate::uri::Uri::parse("memfs:/c:/repo").unwrap(), "provider".into());
+        let tree = FileTree::new(Workspace { file: Some(PathBuf::from(r"C:\w.code-workspace")), folders: vec![local, provider], transient: false }, crate::default_settings());
+        assert_eq!(tree.provider_resource(Path::new(r"c:\repo\a.txt")).unwrap().path, "/c:/repo/a.txt");
+        assert!(tree.is_local(Path::new(r"C:\Repo\a.txt")));
     }
 
     /// explorerModel.ts roots are `isDirectory`: New File on a root deleted from the disk goes into it, not into its

@@ -68,7 +68,7 @@ fn closing_the_group_releases_both_tab_scrollbars_and_preserves_its_neighbor(cx:
     workbench.update(cx, |wb, _| {
         let group = wb.editors.id;
         let neighbor = ListId::EditorTabs { group: group + 1, upper: false };
-        let owned = [ListId::EditorTabs { group, upper: false }, ListId::EditorTabs { group, upper: true }, ListId::ExtensionPage(group)];
+        let owned = [ListId::EditorTabs { group, upper: false }, ListId::EditorTabs { group, upper: true }, ListId::ExtensionPage(group), ListId::ExtensionBody(group)];
         wb.list_scroll(neighbor);
         for id in owned {
             wb.list_scroll(id);

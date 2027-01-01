@@ -422,7 +422,7 @@ impl Workbench {
         menu.truncate_levels(0, &mut self.list_scrolls);
         self.extensions_viewlet.menu_store = None;
         self.appearance_editor.menu_terminal = None;
-        #[cfg(any(target_os = "macos", test))]
+        #[cfg(any(target_os = "macos", windows, test))]
         self.cancel_webview_page_focus();
         if let Some(owner) = &menu.webview_panel {
             self.webview_context_menu_hidden(owner, window);

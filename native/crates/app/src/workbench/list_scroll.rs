@@ -63,6 +63,8 @@ pub enum ListId {
     Page(&'static str),
     /// The details page belonging to the active extension of this editor group.
     ExtensionPage(u32),
+    /// The scrolling part of that page's open tab: the Details tab's side panel or the Features tab's body.
+    ExtensionBody(u32),
     /// The files of the multi diff editor of this model id (compressedVirtualizedScrollView.ts `_scrollableElement`).
     MultiDiff(u32),
 }
@@ -178,6 +180,7 @@ impl Workbench {
             ListId::Suggest => self.suggest_list_scroller(),
             ListId::Scrollable(id) | ListId::Page(id) => ListScroller::Div(self.scrollable_handle(id)),
             ListId::ExtensionPage(group) => ListScroller::Div(self.extension_page_handle(group)),
+            ListId::ExtensionBody(group) => ListScroller::Div(self.extension_body_handle(group)),
             ListId::MultiDiff(model) => self.multi_diff_list_scroller(model),
         }
     }
@@ -202,7 +205,7 @@ impl Workbench {
         self.list_scroll_layer(ListId::Scrollable(id), cx)
     }
 
-    fn scroll_box(&self, id: &'static str, list: ListId, handle: Option<&ScrollHandle>, content: gpui::Stateful<gpui::Div>, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+    pub(super) fn scroll_box(&self, id: &'static str, list: ListId, handle: Option<&ScrollHandle>, content: gpui::Stateful<gpui::Div>, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let handle = match handle {
             Some(handle) => {
                 self.list_scrolls.handles.borrow_mut().insert(id, handle.clone());
@@ -225,6 +228,7 @@ impl Workbench {
     pub(super) fn remove_group_scrolls(&mut self, group: u32) {
         let lists = &mut self.list_scrolls.lists;
         lists.remove(&ListId::ExtensionPage(group));
+        lists.remove(&ListId::ExtensionBody(group));
         for upper in [false, true] {
             lists.remove(&ListId::EditorTabs { group, upper });
         }
@@ -297,7 +301,7 @@ impl Workbench {
         // keybindingsEditor.ts creates its table with `horizontalScrolling: false`.
         match list {
             // The pages and the multi diff list lay their content out to their width and scroll it only down.
-            ListId::KeybindingsTable | ListId::SettingsTree | ListId::CommentThread { .. } | ListId::ParameterHints | ListId::ContextMenu(_) | ListId::Page(_) | ListId::ExtensionPage(_) | ListId::MultiDiff(_) => false,
+            ListId::KeybindingsTable | ListId::SettingsTree | ListId::CommentThread { .. } | ListId::ParameterHints | ListId::ContextMenu(_) | ListId::Page(_) | ListId::ExtensionPage(_) | ListId::ExtensionBody(_) | ListId::MultiDiff(_) => false,
             // multiDiffEditorFileList.ts creates its tree with `horizontalScrolling: false`.
             ListId::Scrollable("multi-diff-file-list") => false,
             ListId::EditorTabs { .. } | ListId::MarkerMessage => true,
@@ -404,7 +408,7 @@ impl Workbench {
             return;
         }
         let tabs = matches!(list, ListId::EditorTabs { .. });
-        let editor_widget = matches!(list, ListId::MarkerMessage | ListId::ParameterHints | ListId::ContextMenu(_) | ListId::Page(_) | ListId::ExtensionPage(_) | ListId::MultiDiff(_));
+        let editor_widget = matches!(list, ListId::MarkerMessage | ListId::ParameterHints | ListId::ContextMenu(_) | ListId::Page(_) | ListId::ExtensionPage(_) | ListId::ExtensionBody(_) | ListId::MultiDiff(_));
         let number = |key: &str, default: f64| self.setting(key).as_f64().unwrap_or(default) as f32;
         // The ScrollableElements of the tabs, editor widgets, pages and multi diff list keep their default sensitivities
         // and scroll without animation.
@@ -624,7 +628,7 @@ impl Workbench {
                         // ScrollableElement without `consumeMouseWheelIfScrollbarIsNeeded`: a wheel these cannot take goes
                         // on to what is under the pointer: the widget of the comments or the marker message, which
                         // scrolls the editor, or a code editor in a page or in the multi diff list (a sideways wheel).
-                        if matches!(list, ListId::CommentThread { .. } | ListId::MarkerMessage | ListId::Page(_) | ListId::ExtensionPage(_) | ListId::MultiDiff(_)) && !workbench_wheel.read(cx).list_takes_wheel(list, event) {
+                        if matches!(list, ListId::CommentThread { .. } | ListId::MarkerMessage | ListId::Page(_) | ListId::ExtensionPage(_) | ListId::ExtensionBody(_) | ListId::MultiDiff(_)) && !workbench_wheel.read(cx).list_takes_wheel(list, event) {
                             return;
                         }
                         cx.stop_propagation();

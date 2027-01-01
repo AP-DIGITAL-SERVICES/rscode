@@ -197,6 +197,9 @@ impl Workbench {
     /// `updateMenubar`: `menuUpdater` updates the menu 200 ms later. Every render asks, so a frame does not build the
     /// menus again; the first menu, and the menu of a window come to the front, install at once.
     pub(super) fn schedule_menubar_update(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if !cfg!(any(target_os = "macos", test)) {
+            return;
+        }
         if self.installed_menubar.is_none() {
             return self.update_menubar(window, cx);
         }
@@ -214,6 +217,9 @@ impl Workbench {
 
     /// Sets the application menu when what it shows changed, as `updateMenubar` does on menu changes.
     pub(super) fn update_menubar(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if !cfg!(any(target_os = "macos", test)) {
+            return;
+        }
         // The application menu is the focused window's (menubar.ts `onDidChangeWindowFocus`); a window in the
         // background installs its menu again once it comes to the front.
         if !window.is_window_active() && cx.windows().len() > 1 {
@@ -631,6 +637,8 @@ impl Workbench {
     /// Opens the menu bar's menu `index` below `anchor`, or under `compact` (`None`) a menu of the menus. `beside`:
     /// the activity bar's compact menu opens beside its button (menubar.ts `compactMode` with a horizontal direction).
     pub(super) fn show_custom_menu(&mut self, index: Option<usize>, anchor: Bounds<Pixels>, beside: bool, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(windows)]
+        let paste = self.focused_webview_paste(window);
         let menubar = self.menubar(window);
         let actions = match index {
             Some(index) => custom_menu_actions(&menubar, &menubar.menus[index].1),
@@ -638,9 +646,16 @@ impl Workbench {
         };
         self.menubar_focus.recent = menubar.recent.iter().map(|(_, entry)| entry.clone()).collect();
         let context = self.key_context(window);
+        #[cfg(windows)]
+        super::webview_panels::normalize_webview_menu_focus(paste.is_some(), window, cx);
         match beside {
             true => self.show_context_menu_beside(actions, &context, anchor, window, cx),
             false => self.show_context_menu_actions(actions, &context, anchor, Vec::new(), window, cx),
+        }
+        #[cfg(windows)]
+        if let (Some(menu), Some((owner, paste))) = (&mut self.context_menu, paste) {
+            menu.webview_to_return = owner;
+            menu.item_runs.insert("editor.action.clipboardPasteAction".into(), paste);
         }
     }
 
@@ -686,7 +701,7 @@ impl Workbench {
                 .window_control_area(area)
                 .hover(move |control| control.bg(hover))
                 .child(self.styled_icon(icon, 16., 16., |svg| {
-                    svg.text_color(foreground).when(linux && id == "window-close", |svg| svg.group_hover(id, |svg| svg.text_color(gpui::white())))
+                    svg.text_color(foreground).when(id == "window-close", |svg| svg.group_hover(id, |svg| svg.text_color(gpui::white())))
                 }))
         };
         let maximize = if window.is_maximized() { "chrome-restore" } else { "chrome-maximize" };
@@ -695,8 +710,8 @@ impl Workbench {
             .flex()
             .child(control("window-minimize", "chrome-minimize", WindowControlArea::Min, hover).when(linux, |control| control.on_click(|_, window, _| window.minimize_window())))
             .child(control("window-maximize", maximize, WindowControlArea::Max, hover).when(linux, |control| control.on_click(|_, window, _| window.zoom_window())))
-            .child(control("window-close", "chrome-close", WindowControlArea::Close, gpui::rgba(0xe81123e6)).when(linux, |control| {
-                control.group("window-close").on_click(cx.listener(|workbench, _, window, cx| drop(workbench.execute_command("workbench.action.closeWindow", Vec::new(), window, cx))))
+            .child(control("window-close", "chrome-close", WindowControlArea::Close, gpui::rgba(0xe81123e6)).group("window-close").when(linux, |control| {
+                control.on_click(cx.listener(|workbench, _, window, cx| drop(workbench.execute_command("workbench.action.closeWindow", Vec::new(), window, cx))))
             }))
     }
 }

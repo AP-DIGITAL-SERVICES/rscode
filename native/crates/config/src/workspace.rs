@@ -97,8 +97,10 @@ pub fn component_eq(a: &Component, b: &Component) -> bool {
     component_eq_on(a, b, cfg!(windows))
 }
 
-fn os_eq_ignore_ascii_case(a: &OsStr, b: &OsStr) -> bool {
+/// strings.ts `compareIgnoreCase`: ASCII first, `toLowerCase` for the rest. A name that is not valid Unicode keeps its bytes.
+fn os_eq_ignore_case(a: &OsStr, b: &OsStr) -> bool {
     a.as_encoded_bytes().eq_ignore_ascii_case(b.as_encoded_bytes())
+        || matches!((a.to_str(), b.to_str()), (Some(a), Some(b)) if !(a.is_ascii() && b.is_ascii()) && a.to_lowercase() == b.to_lowercase())
 }
 
 fn component_eq_on(a: &Component, b: &Component, windows: bool) -> bool {
@@ -113,12 +115,12 @@ fn component_eq_on(a: &Component, b: &Component, windows: bool) -> bool {
             | (Prefix::VerbatimDisk(a), Prefix::Disk(b)) => a.eq_ignore_ascii_case(&b),
             (Prefix::UNC(server_a, share_a), Prefix::UNC(server_b, share_b))
             | (Prefix::VerbatimUNC(server_a, share_a), Prefix::VerbatimUNC(server_b, share_b)) => {
-                os_eq_ignore_ascii_case(server_a, server_b) && os_eq_ignore_ascii_case(share_a, share_b)
+                os_eq_ignore_case(server_a, server_b) && os_eq_ignore_case(share_a, share_b)
             }
-            (Prefix::DeviceNS(a), Prefix::DeviceNS(b)) | (Prefix::Verbatim(a), Prefix::Verbatim(b)) => os_eq_ignore_ascii_case(a, b),
+            (Prefix::DeviceNS(a), Prefix::DeviceNS(b)) | (Prefix::Verbatim(a), Prefix::Verbatim(b)) => os_eq_ignore_case(a, b),
             _ => false,
         },
-        (Component::Normal(a), Component::Normal(b)) => os_eq_ignore_ascii_case(a, b),
+        (Component::Normal(a), Component::Normal(b)) => os_eq_ignore_case(a, b),
         _ => a == b,
     }
 }
@@ -758,6 +760,8 @@ mod tests {
         assert!(path_is_equal_or_parent_on(Path::new("/Work/Src/main.rs"), Path::new("/work/src"), true));
         assert!(!path_is_equal_or_parent_on(Path::new("/Work/Src/main.rs"), Path::new("/work/src"), false));
         assert!(paths_equal_on(Path::new("/Work/Src"), Path::new("/work/src"), true));
+        assert!(path_is_equal_or_parent_on(Path::new("/Études/a.txt"), Path::new("/études"), true));
+        assert!(!paths_equal_on(Path::new("/Études"), Path::new("/etudes"), true));
         #[cfg(windows)]
         {
             let folder = WorkspaceFolder::file(PathBuf::from(r"C:\Work\Repo"), "Repo".into());

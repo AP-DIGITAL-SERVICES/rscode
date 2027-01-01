@@ -390,6 +390,9 @@ impl WindowsWindowInner {
     }
 
     fn show_initially(&self) {
+        if self.state.fast_teardown.destroyed() {
+            return;
+        }
         let Some(show) = self.state.pending_show.take() else {
             return;
         };
@@ -721,16 +724,21 @@ impl PlatformWindow for WindowsWindow {
     }
 
     fn resize(&mut self, size: Size<Pixels>) {
-        let hwnd = self.inner.hwnd;
+        let window = Rc::downgrade(&self.inner);
         let bounds = gpui::bounds(self.bounds().origin, size).to_device_pixels(self.scale_factor());
         let rect = calculate_window_rect(bounds, &self.state.border_offset);
 
         self.inner
             .executor
             .spawn(async move {
+                let Some(window) = window.upgrade() else { return };
+                if window.state.fast_teardown.destroyed() {
+                    return;
+                }
+                // SAFETY: `hwnd` has not been destroyed (checked via `fast_teardown` above) and runs on its UI thread.
                 unsafe {
                     SetWindowPos(
-                        hwnd,
+                        window.hwnd,
                         None,
                         bounds.origin.x.0,
                         bounds.origin.y.0,

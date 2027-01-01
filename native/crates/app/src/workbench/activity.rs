@@ -3,7 +3,6 @@
 //! activity bar item shows one badge, progress first, then the sum of the number badges.
 
 use std::collections::HashMap;
-use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use gpui::{Animation, AnimationExt, AnyElement, Context, Div, InteractiveElement, IntoElement, ParentElement, Styled, Transformation, Window, div, percentage, prelude::FluentBuilder, px, relative, svg};
@@ -19,17 +18,7 @@ const PROGRESS_MIN_TIME: Duration = Duration::from_millis(300);
 const PROGRESS_ICON: &str = include_str!("activity/progress-badge.svg");
 
 pub(super) fn progress_badge_icon(color: gpui::Rgba) -> AnyElement {
-    svg().external_path(progress_icon_path()).size(px(13.)).text_color(color).into_any_element()
-}
-
-/// gpui draws svgs from paths: the glyph is written once to the temporary folder.
-fn progress_icon_path() -> &'static str {
-    static PATH: OnceLock<String> = OnceLock::new();
-    PATH.get_or_init(|| {
-        let path = std::env::temp_dir().join(format!("rscode-progress-badge-{}.svg", std::process::id()));
-        std::fs::write(&path, PROGRESS_ICON).expect("the temporary folder is writable");
-        path.to_string_lossy().into_owned()
-    })
+    svg().data(PROGRESS_ICON.as_bytes()).size(px(13.)).text_color(color).into_any_element()
 }
 
 #[derive(Clone, Debug, PartialEq)]

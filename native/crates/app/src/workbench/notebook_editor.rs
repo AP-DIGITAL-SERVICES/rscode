@@ -337,6 +337,10 @@ impl Workbench {
             self.notebook_views.views.entry(*tab).or_default();
         }
         for (tab, view) in &mut self.notebook_views.views {
+            #[cfg(windows)]
+            if view.webview.as_ref().is_some_and(|layer| layer.webview.view().is_closed()) {
+                view.webview = None;
+            }
             if active.as_ref().is_none_or(|(active, _)| active != tab) {
                 view.webview = None;
             } else if let Some(back_layer) = &view.webview
@@ -547,6 +551,16 @@ impl Workbench {
         }
     }
 
+    /// The root runs sync_back_layer. Only the editor that still shows this tab places the clip.
+    fn redraw_initialized_back_layer(&self, tab: u32, cx: &mut Context<Self>) {
+        if self.editors.active_tab().is_some_and(|active| active.model_id == tab) {
+            self.redraw_root(cx);
+            if let Some(view) = self.editor_view_for_group(self.editors.id) {
+                gpui::App::notify(cx, view);
+            }
+        }
+    }
+
     fn handle_notebook_message(&mut self, tab: u32, message: &Value, window: &mut Window, cx: &mut Context<Self>) {
         let options = self.notebook_webview_options();
         let view = self.notebook_views.views.get_mut(&tab).expect("an event of a live webview");
@@ -556,6 +570,7 @@ impl Workbench {
                 back_layer.initialized = true;
                 back_layer.post(json!({ "type": "notebookStyles", "styles": options["styles"] }));
                 back_layer.post(json!({ "type": "notebookOptions", "options": { "dragAndDropEnabled": false }, "renderOptions": options["renderOptions"] }));
+                self.redraw_initialized_back_layer(tab, cx);
             }
             "dimension" => {
                 let mut acks = Vec::new();
@@ -1396,19 +1411,17 @@ impl Workbench {
         let in_view = |row: &CellRow| focused_index == Some(row.index) || (row.layout.top + row.layout.height >= scroll_top - overscan && row.layout.top <= scroll_top + viewport + overscan);
         // The back layer draws over GPUI: it leaves the find widget uncovered.
         let find_hole = self.notebook_find_widget_bounds(tab, list_width);
-        let webview = view.and_then(|view| view.webview.as_ref()).filter(|layer| layer.initialized).map(|layer| layer.webview.placement(&self.notifications.overlay, Some(&layer.clip)));
+        let layer = view.and_then(|view| view.webview.as_ref());
+        // The notebook can move while its host page is still loading, before its first placement.
+        #[cfg(windows)]
+        let layer = layer.filter(|layer| layer.clip.reattach(window));
+        let webview = layer.filter(|layer| layer.initialized).map(|layer| layer.webview.placement(&self.notifications.overlay, Some(&layer.clip)));
         #[cfg(test)]
         let webview = webview.or_else(|| view.and_then(|view| view.recorded.clone()));
         let covered = self.webview_covered();
         // The webview takes presses over outputs and previews only (`ClipView`).
-        let mut hit_rects = Vec::new();
-        for row in rows.iter().filter(|row| !row.hidden && in_view(row)) {
-            let top = row.layout.top - scroll_top;
-            match row.kind == CODE || row.editing {
-                true => hit_rects.push(Bounds::new(point(px(layout::CODE_CELL_LEFT_MARGIN + layout::CELL_RUN_GUTTER), px(top + row.layout.output_top)), size(px(10000.), px(row.layout.height - row.layout.output_top - layout::BOTTOM_TOOLBAR_GAP - layout::CELL_BOTTOM_MARGIN)))),
-                false => hit_rects.push(Bounds::new(point(px(layout::MARKDOWN_CELL_GUTTER), px(top)), size(px(10000.), px(row.layout.output_top)))),
-            }
-        }
+        let visible_rows = rows.iter().filter(|row| !row.hidden && in_view(row));
+        let hit_rects = if webview.is_some() && !covered { back_layer_hit_rects(visible_rows.clone(), scroll_top) } else { Vec::new() };
         let mut list = div()
             .id(("notebook-list", tab as usize))
             .track_focus(&self.notebook_views.list_focus)
@@ -1438,7 +1451,7 @@ impl Workbench {
                 .absolute()
                 .inset_0(),
             );
-        for row in rows.iter().filter(|row| !row.hidden && in_view(row)) {
+        for row in visible_rows {
             let focused = focused_index == Some(row.index);
             list = list.child(self.notebook_cell(tab, model, row, focused, scroll_top, window, cx));
         }
@@ -1891,6 +1904,23 @@ fn cell_id(handle: u64) -> String {
     format!("cell-{handle}")
 }
 
+/// Regions of `visible_rows` the back layer webview owns (non-empty cell outputs and markdown previews).
+fn back_layer_hit_rects<'a>(visible_rows: impl IntoIterator<Item = &'a CellRow>, scroll_top: f32) -> Vec<Bounds<Pixels>> {
+    let mut hit_rects = Vec::new();
+    for row in visible_rows {
+        let top = row.layout.top - scroll_top;
+        if row.kind == CODE || row.editing {
+            let outputs_height = row.layout.height - row.layout.output_top - layout::BOTTOM_TOOLBAR_GAP - layout::CELL_BOTTOM_MARGIN;
+            if outputs_height > 0. {
+                hit_rects.push(Bounds::new(point(px(layout::CODE_CELL_LEFT_MARGIN + layout::CELL_RUN_GUTTER), px(top + row.layout.output_top)), size(px(10000.), px(outputs_height))));
+            }
+        } else if row.layout.output_top > 0. {
+            hit_rects.push(Bounds::new(point(px(layout::MARKDOWN_CELL_GUTTER), px(top)), size(px(10000.), px(row.layout.output_top))));
+        }
+    }
+    hit_rects
+}
+
 fn parse_cell_id(id: &str) -> Option<u64> {
     id.strip_prefix("cell-")?.parse().ok()
 }
@@ -1968,5 +1998,27 @@ mod unit_tests {
             assert!(crate::webview::is_contained(&resource, &crate::webview::file_roots(&[asset_root])));
         }
         assert!(!catalog[0].location.is_absolute(), "the shared extension catalog is unchanged");
+    }
+
+    #[test]
+    fn back_layer_hit_rects_skip_empty_code_outputs_and_include_markdown_previews() {
+        let (layouts, _) = layout::layout(
+            &[
+                CellInput::Editor { lines: 1, outputs_height: 0., markup: false },
+                CellInput::Editor { lines: 1, outputs_height: 40., markup: false },
+                CellInput::Preview { height: Some(55.), collapsed: false },
+            ],
+            20.,
+        );
+        let code_empty = CellRow { handle: 1, index: 0, kind: CODE, editing: false, layout: layouts[0], hidden: false, fold: None };
+        let code_with_output = CellRow { handle: 2, index: 1, kind: CODE, editing: false, layout: layouts[1], hidden: false, fold: None };
+        let markdown_preview = CellRow { handle: 3, index: 2, kind: MARKUP, editing: false, layout: layouts[2], hidden: false, fold: None };
+        let rects = back_layer_hit_rects([&code_empty, &code_with_output, &markdown_preview], 10.);
+        assert_eq!(rects.len(), 2);
+        assert_eq!(rects[0].origin.x, px(layout::CODE_CELL_LEFT_MARGIN + layout::CELL_RUN_GUTTER));
+        assert_eq!(rects[0].size.height, px(40.));
+        assert_eq!(rects[1].origin.x, px(layout::MARKDOWN_CELL_GUTTER));
+        assert_eq!(rects[1].origin.y, px(layouts[2].top - 10.));
+        assert_eq!(rects[1].size.height, px(55.));
     }
 }

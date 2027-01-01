@@ -424,7 +424,7 @@ impl Workbench {
                     false => grid.maximize(active),
                 }
                 // Only the maximized group stays visible across both edges of the toggle.
-                #[cfg(any(target_os = "macos", test))]
+                #[cfg(any(target_os = "macos", windows, test))]
                 workbench.cancel_editor_webview_focus(workbench.editor_groups.part, Some(active));
                 if restored && workbench.editor_groups.part == MAIN_PART {
                     workbench.named_layout_group_restored();
@@ -740,6 +740,12 @@ impl Workbench {
         // editorGroupView.ts `focus` focuses the active pane: a webview editor focuses its webview.
         // A media diff's active editor is its hidden text editor, which no preview shows over.
         let webview = self.editors.active().and_then(|editor| self.webview_panels.panels.iter().find(|panel| panel.shows(editor))).or_else(|| self.active_media_panel());
+        // Between a move and its first destination paint the native child can still belong to
+        // the source. Never issue an ordinary focus request against that old attachment.
+        #[cfg(windows)]
+        if webview.is_some() && self.group_window(group).is_some_and(|owner| owner != window.window_handle()) {
+            return;
+        }
         match webview.map(|panel| panel.handle.clone()) {
             Some(handle) => self.focus_webview_panel(&handle, window, cx),
             None => self.focus_editor_in_its_window(window, cx),
@@ -868,11 +874,21 @@ impl Workbench {
     pub(super) fn move_active_editor_to(&mut self, target: u32, window: &mut Window, cx: &mut Context<Self>) {
         let source = self.editors.id;
         let Some(index) = self.editors.active_index().filter(|_| target != source) else { return };
+        #[cfg(windows)]
+        let moving = if self.group_window(target).is_some_and(|owner| owner != window.window_handle()) {
+            self.moving_webview(window, cx)
+        } else {
+            None
+        };
         let editor = self.editors.take_editor(index);
         self.activate_group(target);
         self.insert_moved_editor(editor);
         self.close_group_if_empty(source, cx);
         self.focus_group(target, window, cx);
+        #[cfg(windows)]
+        if let Some(page) = moving {
+            self.focus_moved_webview(target, page, cx);
+        }
     }
 
     /// `mergeGroup`: every editor of `source` moves to the end of `target`, then `source` closes.

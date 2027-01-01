@@ -79,6 +79,31 @@ struct MediaWebview {
     gpui_focus: GpuiFocus,
 }
 
+impl MediaWebview {
+    fn retained_for(&self, step: &str, theme: &str) -> bool {
+        // The last tab can outlive the auxiliary window that owned its child.
+        #[cfg(windows)]
+        if self.webview.view().is_closed() {
+            return false;
+        }
+        self.step == step && self.theme == theme
+    }
+
+    fn sync_focus(&mut self, focused: &Option<FocusHandle>, covered: bool, _window: &Window) {
+        // The main frame also runs while the active Welcome editor is in another window.
+        #[cfg(windows)]
+        if !self.webview.view().belongs_to(_window) {
+            return;
+        }
+        let focus_moved = self.gpui_focus.moved(focused);
+        if covered {
+            self.webview.hide();
+        } else if focus_moved {
+            self.webview.release_keyboard();
+        }
+    }
+}
+
 impl Workbench {
     pub(super) fn register_welcome_page_commands(&mut self) {
         self.commands.register("workbench.action.openWalkthrough", |workbench, args, window, cx| {
@@ -270,6 +295,10 @@ impl Workbench {
     pub(super) fn walkthrough_editor_body(&self, path: &Path, window: &mut Window, cx: &mut Context<Self>) -> Div {
         if path != Path::new(GETTING_STARTED_PATH) || self.welcome.model.is_none() {
             return div().flex_1();
+        }
+        #[cfg(windows)]
+        if let Some(media) = &self.welcome.media && self.auxiliary_part_of_window(window).is_some() {
+            super::webview_panels::sync_auxiliary_webview(&media.webview, self.webview_covered(), window, cx);
         }
         let size = self.welcome.size.clone();
         let measure = canvas(
@@ -1381,15 +1410,9 @@ impl Workbench {
         let focused = window.focused(cx);
         let theme = self.theme.settings_id.clone();
         if let Some(shown) = &mut self.welcome.media
-            && shown.step == step
-            && shown.theme == theme
+            && shown.retained_for(&step, &theme)
         {
-            let focus_moved = shown.gpui_focus.moved(&focused);
-            if covered {
-                shown.webview.hide();
-            } else if focus_moved {
-                shown.webview.release_keyboard();
-            }
+            shown.sync_focus(&focused, covered, window);
             self.post_enabled_context_keys(window);
             return;
         }
@@ -1467,9 +1490,16 @@ impl Workbench {
         if let Some(events) = &self.welcome.events {
             return events.clone();
         }
-        let (sender, mut receiver) = unbounded();
+        let (sender, mut receiver) = unbounded::<WebviewEvent>();
         cx.spawn_in(window, async move |workbench, cx| {
             while let Some(event) = receiver.next().await {
+                #[cfg(windows)]
+                if let Some(target) = event.page_source.as_ref().and_then(webview::WebviewInstance::window) {
+                    let _ = target.update(cx, |_, window, cx| {
+                        let _ = workbench.update(cx, |workbench, cx| workbench.handle_welcome_webview_event(event, window, cx));
+                    });
+                    continue;
+                }
                 if workbench.update_in(cx, |workbench, window, cx| workbench.handle_welcome_webview_event(event, window, cx)).is_err() {
                     break;
                 }
@@ -1482,8 +1512,15 @@ impl Workbench {
 
     /// The media webview's `onMessage` (the theme picker's `setTheme:` and `command:`) and `onDidClickLink`.
     pub(super) fn handle_welcome_webview_event(&mut self, event: WebviewEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // Every step uses the same media id. The previous step may still have queued messages.
+        #[cfg(windows)]
+        if let Some(source) = &event.page_source
+            && (!source.current_for(window) || !self.welcome.media.as_ref().is_some_and(|media| source.matches(&media.webview.instance())))
+        {
+            return;
+        }
         if event.channel == "did-keydown" {
-            return super::webview_panels::page_keydown(&event.data, false, window, cx);
+            return super::webview_panels::page_keydown_from(&event.data, false, event.page_source, window, cx);
         }
         let Some(media) = &mut self.welcome.media else { return };
         match event.channel.as_str() {
@@ -1789,6 +1826,74 @@ fn render_video(nonce: &str, source: &str, poster: &str, description: &str) -> S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[gpui::test]
+    fn moved_welcome_media_ignores_focus_and_overlays_in_its_previous_window(cx: &mut gpui::TestAppContext) {
+        let main = cx.add_empty_window().update(|window, _| window.window_handle());
+        let auxiliary = cx.add_empty_window().update(|window, _| window.window_handle());
+        let keyboard = Rc::new(Cell::new(true));
+        let got_focus = Rc::new(Cell::new(None));
+        let webview = Webview::for_focus_test(WEBVIEW_ID, got_focus.clone(), keyboard.clone());
+        let child = webview.view();
+        child.test_window.set(Some(main));
+        let mut media = MediaWebview {
+            step: "one".into(), theme: String::new(), webview, checked_on: Vec::new(), enabled: None, gpui_focus: GpuiFocus::default(),
+        };
+        main.update(cx, |_, window, cx| {
+            let focus = cx.focus_handle();
+            window.focus(&focus, cx);
+            media.sync_focus(&window.focused(cx), false, window);
+            assert!(!keyboard.get(), "GPUI can reclaim focus in the original window");
+            child.test_window.set(Some(auxiliary));
+            keyboard.set(true);
+            let other = cx.focus_handle();
+            window.focus(&other, cx);
+            for covered in [false, true] {
+                media.sync_focus(&window.focused(cx), covered, window);
+                assert!(keyboard.get());
+                assert_eq!(media.gpui_focus.0.as_ref(), Some(&focus));
+            }
+        }).unwrap();
+        auxiliary.update(cx, |_, window, cx| {
+            let focus = cx.focus_handle();
+            window.focus(&focus, cx);
+            got_focus.set(Some(window.focus_request_generation()));
+            super::super::webview_panels::sync_auxiliary_webview(&media.webview, false, window, cx);
+            assert!(window.focused(cx).is_none() && got_focus.get().is_none() && keyboard.get());
+            window.focus(&focus, cx);
+            super::super::webview_panels::sync_auxiliary_webview(&media.webview, false, window, cx);
+            assert!(!keyboard.get(), "the new owner can still reclaim focus");
+        }).unwrap();
+        assert!(media.retained_for("one", ""));
+        child.retire_test_child();
+        assert!(!media.retained_for("one", ""), "the same step and theme must recreate a destroyed child");
+    }
+
+    #[cfg(windows)]
+    #[gpui::test]
+    fn a_previous_welcome_step_cannot_flush_scripts_for_its_replacement(cx: &mut gpui::TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root, None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+        workbench.update_in(cx, |workbench, window, cx| {
+            let (events, mut queue) = unbounded();
+            let previous = Webview::for_event_test(WEBVIEW_ID, window, events.clone());
+            previous.receive_for_test(r#"{"channel":"webview-ready"}"#);
+            let mut webview = Webview::for_event_test(WEBVIEW_ID, window, events);
+            webview.send("content", json!({ "contents": "Step 2" }));
+            workbench.welcome.media = Some(MediaWebview {
+                step: "two".into(), theme: String::new(), webview, checked_on: Vec::new(), enabled: None, gpui_focus: GpuiFocus::default(),
+            });
+            // The old child can still be alive while the next step occupies the same id.
+            workbench.handle_welcome_webview_event(queue.try_recv().unwrap(), window, cx);
+            let page = &mut workbench.welcome.media.as_mut().unwrap().webview;
+            assert_eq!(page.queued_scripts_for_test().len(), 1);
+            page.receive_for_test(r#"{"channel":"webview-ready"}"#);
+            workbench.handle_welcome_webview_event(queue.try_recv().unwrap(), window, cx);
+            assert!(workbench.welcome.media.as_mut().unwrap().webview.queued_scripts_for_test().is_empty());
+        });
+    }
 
     #[test]
     fn transforms_media_uris_and_reads_checked_on() {
