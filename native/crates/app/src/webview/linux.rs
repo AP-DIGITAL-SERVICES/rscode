@@ -475,6 +475,8 @@ struct OffscreenState {
     retry_after_paint: bool,
     cursor: CursorStyle,
     keyboard: bool,
+    /// Claims by other pages in this window, including while a GPUI menu has the keyboard.
+    keyboard_generation: u64,
     /// The view was sent Control's press and not its release (`send_control`).
     control: bool,
     hovered: bool,
@@ -541,10 +543,18 @@ impl OffscreenState {
         self.retry_after_paint
     }
 
-    /// Whether this view gives up the keyboard when `taker` gets it: a window has one focused element, as upstream's
-    /// document has one focused iframe. A view not placed yet has no window to share.
-    fn loses_keyboard_to(&self, taker: &OffscreenState) -> bool {
-        self.keyboard && self.window.is_some() && self.window == taker.window
+    /// A sibling's claim supersedes a delayed menu edit even if this view already
+    /// gave the keyboard to GPUI. Only the current owner needs a blur event.
+    fn another_view_took_keyboard(&mut self, taker: &OffscreenState) -> bool {
+        if self.window.is_none() || self.window != taker.window {
+            return false;
+        }
+        self.keyboard_generation = self.keyboard_generation.wrapping_add(1);
+        self.keyboard
+    }
+
+    fn can_resume_menu(&self, window: AnyWindowHandle, generation: u64) -> bool {
+        self.window == Some(window) && self.keyboard_generation == generation
     }
 
     /// Follows a pinch update to its wheel delta: GPUI gives the change of the gesture's scale, which starts at 1.
@@ -1073,6 +1083,17 @@ impl Offscreen {
         Some(stride)
     }
 
+    pub(crate) fn keyboard_generation(&self) -> u64 {
+        self.state.borrow().keyboard_generation
+    }
+
+    /// The menu's own release leaves the generation unchanged. An empty keyboard
+    /// after a different page opened and dismissed a menu cannot revive this edit.
+    pub(crate) fn can_resume_menu(&self, window: &Window, generation: u64) -> bool {
+        self.state.borrow().can_resume_menu(window.window_handle(), generation) && self.window.is_visible()
+            && keyboard_view(window).is_none_or(|view| std::ptr::eq(&*view, self))
+    }
+
     fn take_keyboard(&self) {
         if std::mem::replace(&mut self.state.borrow_mut().keyboard, true) {
             return;
@@ -1085,7 +1106,7 @@ impl Offscreen {
     /// Takes the keyboard from the window's other views: `keyboard_view` hands the keys to the first view that has it.
     fn release_other_views(&self) {
         for view in live_views() {
-            if !std::ptr::eq(&*view, self) && view.state.borrow().loses_keyboard_to(&self.state.borrow()) {
+            if !std::ptr::eq(&*view, self) && view.state.borrow_mut().another_view_took_keyboard(&self.state.borrow()) {
                 view.release_keyboard();
             }
         }
@@ -2851,17 +2872,54 @@ mod tests {
         assert_eq!(authorize_proxy_client(false, Some(&expected), &expected), ProxyAuth::Allowed);
     }
 
-    /// rscode#864: two chat panels, a click into the second one: the first gives up the keyboard, and a view of another
-    /// window or one without the keyboard is left alone.
+    /// rscode#864: a click in a second chat panel blurs only the keyboard owner in that window.
     #[gpui::test]
     fn a_view_taking_the_keyboard_takes_it_from_the_others_of_its_window(cx: &mut gpui::TestAppContext) {
         let [window, other]: [gpui::AnyWindowHandle; 2] = std::array::from_fn(|_| cx.add_window(|_, _| gpui::Empty).into());
         let view = |window, keyboard| OffscreenState { window, keyboard, ..OffscreenState::default() };
         let taker = view(Some(window), true);
-        assert!(view(Some(window), true).loses_keyboard_to(&taker));
-        assert!(!view(Some(window), false).loses_keyboard_to(&taker));
-        assert!(!view(Some(other), true).loses_keyboard_to(&taker));
-        assert!(!view(None, true).loses_keyboard_to(&view(None, true)), "views not placed yet share no window");
+        assert!(view(Some(window), true).another_view_took_keyboard(&taker));
+        assert!(!view(Some(window), false).another_view_took_keyboard(&taker));
+        assert!(!view(Some(other), true).another_view_took_keyboard(&taker));
+        assert!(!view(None, true).another_view_took_keyboard(&view(None, true)), "views not placed yet share no window");
+    }
+
+    #[gpui::test]
+    fn a_delayed_menu_edit_cannot_resume_after_another_page_took_and_released_the_keyboard(cx: &mut gpui::TestAppContext) {
+        let other: gpui::AnyWindowHandle = cx.add_window(|_, _| gpui::Empty).into();
+        cx.add_empty_window().update(|window, cx| {
+            let here = window.window_handle();
+            let page = |window| OffscreenState { window: Some(window), keyboard: true, ..Default::default() };
+            // Linux pages have no GPUI focus handle to return to. A menu takes
+            // the keyboard on render and leaves both focus owners empty on hide.
+            let mut dismiss = |view: &mut OffscreenState| {
+                assert!(window.focused(cx).is_none());
+                let menu = cx.focus_handle();
+                window.focus(&menu, cx);
+                assert!(menu.is_focused(window));
+                assert!(std::mem::take(&mut view.keyboard));
+                window.blur(cx);
+                assert!(window.focused(cx).is_none());
+            };
+            let mut first = page(here);
+            let edit = first.keyboard_generation;
+            dismiss(&mut first);
+            assert!(first.can_resume_menu(here, edit), "the initiating menu released the keyboard");
+            assert!(!first.another_view_took_keyboard(&page(other)));
+            assert!(first.can_resume_menu(here, edit), "a different window has its own keyboard owner");
+
+            let mut second = page(here);
+            assert!(!first.another_view_took_keyboard(&second), "the first page already gave up the keyboard");
+            dismiss(&mut second);
+            assert!(!first.keyboard && !second.keyboard);
+            assert!(!first.can_resume_menu(here, edit), "the delayed Cut or Paste must not reclaim the first page");
+
+            first.keyboard = true;
+            let fresh = first.keyboard_generation;
+            dismiss(&mut first);
+            assert!(first.can_resume_menu(here, fresh));
+            assert!(!first.can_resume_menu(here, edit), "returning to the first page cannot revive the old edit");
+        });
     }
 
     /// A drag selects text only if WebKitGTK sees the button held: each move with it down carries its mask (rscode#401).

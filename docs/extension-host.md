@@ -58,6 +58,8 @@ A method of a proxy `route` claims whole and that has no arm answers `Unknown me
 
 On the way back, `app/src/main_thread.rs::WorkbenchMainThread::flush` queues each `onCommand:` activation result behind the host's earlier `$registerCommand` calls. The window processes both in order in `app/src/workbench/extension_host_restart.rs::serve_host_requests`. This lets `app/src/commands.rs::Workbench::execute_command` find a handler registered during activation, as in upstream `commandService.ts`. If the host restarts meanwhile, the pending invocation cannot run a replacement handler.
 
+A contributed webview menu command can issue `$executeCommand` and return before that request completes. `app/src/main_thread.rs::WorkbenchOutbox::take_results` queues its reply behind those earlier requests so the original page is still identifiable when the clipboard command arrives. The callback key travels outside the public command arguments. `app/src/workbench/extension_host_restart.rs::serve_host_requests` expires the key before delivering the reply or reading the next request. A dropped reply and host shutdown also clear the key. See [Webviews](webviews.md#traps).
+
 Everything goes into one queue. The session thread sends the queue in order, and it sends what is queued before it sends a reply to the host (`exthost/src/session.rs::flush_main_thread`).
 
 **Invariant:** one queue, one order. The host must see "document opened" before a request about that document, and an edit before the reply that depends on it. A second channel to the host breaks this.

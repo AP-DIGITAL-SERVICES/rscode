@@ -144,7 +144,8 @@ impl Workbench {
         self.host.folder_locations_requested = false;
         // `_doStopExtensionHosts` disposes the host's manager, so its exit is no longer heard (`extension_host_exited`).
         self.extension_host_stopped = Some(self.extension_host_starts);
-        // MainThreadCommands: the commands the host registered.
+        // MainThreadCommands: the commands the host registered and any menu callbacks still running.
+        self.clear_webview_menu_callbacks();
         for (id, registration) in std::mem::take(&mut self.extension_commands) {
             self.commands.dispose(&id, registration);
         }
@@ -323,7 +324,11 @@ pub fn serve_host_requests(start: u32, mut requests: UnboundedReceiver<HostEvent
         while let Some(event) = requests.next().await {
             let request = match event {
                 HostEvent::Request(request) => request,
-                HostEvent::CommandActivated(reply, result) => {
+                HostEvent::CommandReply { reply, result, webview_menu } => {
+                    // This loop can drain another request before the task awaiting the reply runs.
+                    if let Some(key) = webview_menu {
+                        let _ = workbench.update(cx, |workbench, _| workbench.end_webview_menu_callback(&key));
+                    }
                     let _ = reply.send(result);
                     continue;
                 }
@@ -334,9 +339,19 @@ pub fn serve_host_requests(start: u32, mut requests: UnboundedReceiver<HostEvent
             let cancel = request.method == "$cancel" || req == exthost::session::OBSERVED_REQ;
             // A stopped host can still have messages in this channel. Its calls must never enter
             // the replacement host's lock queue or outlive the registrations just disposed.
-            let Ok(Some(outcome)) = workbench.update_in(cx, |workbench, window, cx| {
+            let target = crate::main_thread_commands::webview_menu_edit_key(&request).and_then(|key| {
+                workbench.read_with(cx, |workbench, _| workbench.webview_menu_callback_window(key)).ok().flatten()
+            });
+            let answer = |workbench: &mut Workbench, window: &mut Window, cx: &mut Context<Workbench>| {
                 workbench.is_current_host(start).then(|| workbench.handle_host_request(request, window, cx))
-            }) else { break };
+            };
+            let outcome = if let Some(target) = target {
+                let Some(workbench) = workbench.upgrade() else { break };
+                target.update(cx, |_, window, cx| workbench.update(cx, |workbench, cx| answer(workbench, window, cx))).unwrap_or_else(|_| Some(Outcome::done()))
+            } else {
+                workbench.update_in(cx, answer).ok().flatten()
+            };
+            let Some(outcome) = outcome else { break };
             let result = match outcome {
                 _ if cancel => continue,
                 Outcome::Ready(result) => result,

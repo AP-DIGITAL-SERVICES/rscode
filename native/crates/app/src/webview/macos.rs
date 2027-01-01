@@ -621,7 +621,7 @@ define_class!(
                 // SAFETY: WebKit supplies a live message on the main thread. The sending WKWebView may have gone away.
                 let view = unsafe { message.webView() };
                 if view.as_deref().is_some_and(can_focus_page) && let Some(request) = page.queue(generation) {
-                    let event = WebviewEvent { id: state.resources.id.clone(), channel: PAGE_FOCUS_HANDLER.into(), data: request.into(), read: None };
+                    let event = WebviewEvent { page_source: Some(super::WebviewInstance(Rc::downgrade(&state.resources))), id: state.resources.id.clone(), channel: PAGE_FOCUS_HANDLER.into(), data: request.into(), read: None };
                     let _ = state.resources.events.unbounded_send(event);
                 }
                 return;

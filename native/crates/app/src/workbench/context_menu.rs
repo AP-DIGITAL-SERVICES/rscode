@@ -31,6 +31,7 @@ const BAR_PADDING: f32 = 4.;
 const MIN_WIDTH: f32 = 160.;
 /// cornerRadius.large and cornerRadius.medium under Modern UI (roundedCorners.css).
 const RADIUS: f32 = 8.;
+const SHADOW_BLUR: f32 = 6.;
 const ITEM_RADIUS: f32 = 6.;
 
 /// The submenu indicator: a 16px chevron in `padding: 0 1.8em` of its 16px font, pulled 20px right. The pull does not
@@ -62,6 +63,20 @@ impl MenuLevel {
 /// An `Action`'s `run`: what a menu item does in place of running its command.
 pub(super) type ItemRun = std::rc::Rc<dyn Fn(&mut Workbench, &mut Window, &mut Context<Workbench>)>;
 
+#[cfg(target_os = "windows")]
+#[derive(Default)]
+pub(super) struct MenuCutouts {
+    window: Option<gpui::WindowId>,
+    bounds: Vec<Bounds<Pixels>>,
+}
+
+#[cfg(target_os = "windows")]
+impl MenuCutouts {
+    pub(super) fn for_window(&self, window: gpui::WindowId) -> &[Bounds<Pixels>] {
+        if self.window == Some(window) { &self.bounds } else { &[] }
+    }
+}
+
 /// A menu action can supply extra arguments from the current selection when it runs, including from a submenu.
 #[derive(Clone)]
 pub(super) struct MenuItemArgs {
@@ -76,9 +91,14 @@ impl From<Vec<Value>> for MenuItemArgs {
 }
 
 pub struct ContextMenu {
+    /// The panel that opened this menu, independent of later requests and command dispatch.
+    pub(super) webview_panel: Option<super::webview_panels::WebviewMenuOwner>,
     viewport: Size<Pixels>,
     /// The root menu and its open submenus; keys go to the last.
     pub(super) levels: Vec<MenuLevel>,
+    /// Prepaint measures every open level before WebView2 panels paint, including wider Alt titles.
+    #[cfg(target_os = "windows")]
+    pub(super) cutouts: std::rc::Rc<std::cell::RefCell<MenuCutouts>>,
     /// Each command's keybinding label, looked up when the menu showed.
     pub(super) keybindings: HashMap<String, String>,
     /// The pending submenu show or hide.
@@ -111,11 +131,12 @@ pub struct ContextMenu {
     pub(super) menubar: bool,
     /// menu.ts `enableMnemonics`: the items underline their mnemonics and a mnemonic key runs its item.
     pub(super) mnemonics: bool,
-    /// The webview whose right click opened the menu, by its panel's handle.
-    pub(super) webview: Option<String>,
     pub(super) focus: FocusHandle,
     /// None when nothing had focus, as a title bar right-click in a window without editors.
     pub(super) focus_to_return: Option<FocusHandle>,
+    /// Keyboard destination only. A replacement menu must not inherit command ownership.
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    pub(super) webview_to_return: Option<super::webview_panels::WebviewMenuOwner>,
     /// Counts the menus shown; a new count restarts the open animation.
     pub(super) shown: usize,
     _enable_mouse_up: Task<()>,
@@ -164,12 +185,16 @@ impl Workbench {
         if actions.is_empty() {
             return;
         }
+        self.dismiss_replaced_webview_menu(window);
         let mut keybindings = HashMap::new();
         self.collect_menu_keybindings(&actions, keybinding_commands, context, &mut keybindings);
         let width = menu_width(&actions, &keybindings, false, window);
         let viewport = window.viewport_size();
         let origin = layout2d(Size { width: f32::from(viewport.width), height: f32::from(viewport.height) }, Size { width, height: menu_height(&actions) }, anchor_rect(anchor), LayoutAnchorPosition::Before, horizontal);
-        let focus_to_return = window.focused(cx);
+        let replaced = self.context_menu.as_ref().filter(|menu| menu.focus.contains_focused(window, cx));
+        let focus_to_return = replaced.map_or_else(|| window.focused(cx), |menu| menu.focus_to_return.clone());
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
+        let webview_to_return = replaced.and_then(|menu| menu.webview_to_return.clone());
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         // From a mouse down, GPUI's tracked focus handles under the pointer would take the focus back from the menu
@@ -194,6 +219,11 @@ impl Workbench {
         self.editor_groups.title_menu_group = None;
         self.keybindings_editor.more_menu_open = false;
         self.context_menu = Some(ContextMenu {
+            #[cfg(target_os = "windows")]
+            cutouts: Default::default(),
+            webview_panel: None,
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
+            webview_to_return,
             viewport,
             levels: vec![MenuLevel { actions, origin, width, focused: None, parent: None, scroll: Default::default() }],
             keybindings,
@@ -211,7 +241,6 @@ impl Workbench {
             reaction_picker: false,
             menubar: false,
             mnemonics: false,
-            webview: None,
             focus,
             focus_to_return,
             shown: self.context_menus_shown,
@@ -393,13 +422,40 @@ impl Workbench {
         menu.truncate_levels(0, &mut self.list_scrolls);
         self.extensions_viewlet.menu_store = None;
         self.appearance_editor.menu_terminal = None;
-        self.webview_context_menu_hidden();
+        #[cfg(any(target_os = "macos", test))]
+        self.cancel_webview_page_focus();
+        if let Some(owner) = &menu.webview_panel {
+            self.webview_context_menu_hidden(owner, window);
+        }
+        // A macOS native element's GPUI handle survives a content refresh or a retained tab hiding.
+        #[cfg(target_os = "macos")]
+        if let Some(owner) = &menu.webview_to_return
+            && !matches!(self.webview_menu_target(owner, window), Some((_, true)))
+        {
+            menu.focus_to_return = None;
+        }
         // The appearance panel's icon search takes the focus inside the menu.
+        #[cfg(target_os = "windows")]
+        let mut return_focus = false;
+        #[cfg(target_os = "windows")]
+        let menu_page = menu.webview_panel.as_ref().or(menu.webview_to_return.as_ref());
         if menu.focus.contains_focused(window, cx) {
             match &menu.focus_to_return {
                 Some(focus) => window.focus(focus, cx),
-                None => window.blur(cx),
+                None => {
+                    window.blur(cx);
+                    #[cfg(target_os = "windows")]
+                    {
+                        return_focus = window.is_window_active() && menu.webview_to_return.is_some();
+                    }
+                }
             }
+        }
+        // The native child survives a content refresh. Unblock it before the action runs,
+        // even if the original document can no longer receive focus.
+        #[cfg(target_os = "windows")]
+        if let Some(owner) = menu_page {
+            self.finish_webview_menu(owner, window, return_focus);
         }
         if menu.menubar {
             self.menubar_menu_hidden(window, cx);
@@ -497,6 +553,15 @@ impl Workbench {
             return self.open_context_submenu(level, index, true, window, cx);
         }
         let MenuAction::Command { id, enabled: true, alt: alt_command, .. } = action else { return };
+        // A menu can outlive the iframe, its native host or the tab showing it. Reject the
+        // action before recording it or dispatching a command that could fall back to the editor.
+        if let Some(owner) = &menu.webview_panel
+            && !matches!(self.webview_menu_target(owner, window), Some((_, true)))
+        {
+            self.hide_context_menu(window, cx);
+            return;
+        }
+        let owner = menu.webview_panel.clone();
         let id = match alt_command {
             Some((alt_id, _)) if alt => alt_id.clone(),
             _ => id.clone(),
@@ -518,10 +583,10 @@ impl Workbench {
         self.appearance_editor.menu_terminal = menu_terminal;
         let outcome = match item_run {
             Some(run) => {
-                run(self, window, cx);
+                let _ = self.with_webview_menu_target(owner, window, |workbench, window| run(workbench, window, cx));
                 None
             }
-            None => Some(self.execute_command_with_builtin_args(&id, args, builtin_args, window, cx)),
+            None => Some(self.execute_menu_command(&id, args, builtin_args, owner, window, cx)),
         };
         self.appearance_editor.menu_terminal = None;
         if let Some(outcome) = outcome {
@@ -567,7 +632,24 @@ impl Workbench {
                 }
                 workbench.hide_context_menu(window, cx);
             }));
-        Some(div().absolute().inset_0().track_focus(&menu.focus).child(block).children(panels).into_any_element())
+        let overlay = div().absolute().inset_0().track_focus(&menu.focus).child(block).children(panels);
+        #[cfg(target_os = "windows")]
+        let overlay = {
+            let cutouts = menu.cutouts.clone();
+            let shadow = !self.theme.kind.is_high_contrast();
+            overlay.on_children_prepainted(move |mut bounds, window, _| {
+                // The first child blocks outside clicks. Only the menu levels cut through WebView2.
+                bounds.remove(0);
+                if shadow {
+                    for rect in &mut bounds {
+                        // Window::paint_drop_shadows reserves three blur radii for the tail.
+                        *rect = rect.dilate(px(SHADOW_BLUR * 3.));
+                    }
+                }
+                cutouts.replace(MenuCutouts { window: Some(window.window_handle().window_id()), bounds });
+            })
+        };
+        Some(overlay.into_any_element())
     }
 
     fn context_menu_panel(&self, menu: &ContextMenu, level: usize, viewport: f32, cx: &mut Context<Self>) -> AnyElement {
@@ -594,7 +676,7 @@ impl Workbench {
             .when(high_contrast, |panel| panel.bg(self.color("menu.background")))
             .when(!high_contrast, |panel| {
                 // --vscode-shadow-lg blurs 12px; GPUI's blur_radius is the sigma, half the CSS blur.
-                panel.child(self.frosted_glass("menu.background", RADIUS)).shadow(vec![BoxShadow { color: rgba(0x00000024).into(), offset: point(px(0.), px(0.)), blur_radius: px(6.), spread_radius: px(0.), inset: false }])
+                panel.child(self.frosted_glass("menu.background", RADIUS)).shadow(vec![BoxShadow { color: rgba(0x00000024).into(), offset: point(px(0.), px(0.)), blur_radius: px(SHADOW_BLUR), spread_radius: px(0.), inset: false }])
             })
             .on_modifiers_changed(cx.listener(|workbench, event: &ModifiersChangedEvent, _, cx| {
                 if let Some(menu) = workbench.context_menu.as_mut() {

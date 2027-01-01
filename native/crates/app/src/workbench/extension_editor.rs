@@ -1175,7 +1175,7 @@ mod tests {
     }
 
     fn event(id: &str, channel: &str, data: Value) -> webview::WebviewEvent {
-        webview::WebviewEvent { id: id.into(), channel: channel.into(), data, read: None }
+        webview::WebviewEvent { page_source: None, id: id.into(), channel: channel.into(), data, read: None }
     }
 
     fn two_extension_pages<'a>(name: &str, cx: &'a mut gpui::TestAppContext) -> (PathBuf, gpui::Entity<Workbench>, &'a mut gpui::VisualTestContext) {

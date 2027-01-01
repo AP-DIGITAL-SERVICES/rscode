@@ -57,17 +57,22 @@ pub struct HostRequest {
 
 type ReplySender = oneshot::Sender<Result<Value, Value>>;
 
-/// commandService.ts looks up the handler after activation. Keep the completion behind
-/// the host's earlier $registerCommand calls, even if the session outruns the UI.
+/// Keep command replies behind earlier host requests. Activation follows $registerCommand,
+/// and a menu callback can forward its argument to $executeCommand without awaiting it.
 pub enum HostEvent {
     Request(ForwardedRequest),
-    CommandActivated(ReplySender, Result<Value, Value>),
+    CommandReply { reply: ReplySender, result: Result<Value, Value>, webview_menu: Option<String> },
+}
+
+enum ReplyOrder {
+    Direct,
+    Command { webview_menu: Option<String> },
 }
 
 pub struct PendingCall {
     req: u32,
     cancellable: bool,
-    command_activation: bool,
+    order: ReplyOrder,
     reply: ReplySender,
 }
 
@@ -205,8 +210,7 @@ impl MainThread for WorkbenchMainThread {
 /// What goes to the host: the workbench's messages and the answers of its saves.
 pub struct WorkbenchOutbox {
     messages: Receiver<HostMessage>,
-    /// Where the host's forwarded requests go too, so an activation's result stays behind the `$registerCommand` calls
-    /// the host made before it.
+    /// Forwarded requests and the command replies that must follow them share this queue.
     pub events: UnboundedSender<HostEvent>,
     /// Messages `send_answers` left for `flush`: their work runs on the session thread, one after the other.
     work: VecDeque<HostMessage>,
@@ -286,10 +290,12 @@ impl WorkbenchOutbox {
         let mut still_waiting = Vec::new();
         for mut call in self.waiting.drain(..) {
             match session.take_result(call.req) {
-                Some(result) if call.command_activation => {
-                    let _ = self.events.unbounded_send(HostEvent::CommandActivated(call.reply, result));
-                }
-                Some(result) => drop(call.reply.send(result)),
+                Some(result) => match call.order {
+                    ReplyOrder::Direct => drop(call.reply.send(result)),
+                    ReplyOrder::Command { webview_menu } => {
+                        let _ = self.events.unbounded_send(HostEvent::CommandReply { reply: call.reply, result, webview_menu });
+                    }
+                },
                 None => {
                     if call.cancellable && call.reply.is_canceled() {
                         session.cancel(call.req);
@@ -313,8 +319,14 @@ impl WorkbenchOutbox {
         if std::env::var_os("EXTHOST_TRACE").is_some() {
             eprintln!("main> {}.{} {}", message.proxy, message.method, Value::Array(message.args.clone()));
         }
-        let command_activation = (message.proxy, message.method) == ("ExtHostExtensionService", "$activateByEvent")
-            && message.args.first().and_then(Value::as_str).is_some_and(|event| event.starts_with("onCommand:"));
+        let order = match (message.proxy, message.method) {
+            ("ExtHostExtensionService", "$activateByEvent") if message.args.first().and_then(Value::as_str).is_some_and(|event| event.starts_with("onCommand:")) => {
+                ReplyOrder::Command { webview_menu: None }
+            }
+            ("ExtHostCommands", "$executeContributedCommand") => message.args.first().and_then(|id| id["webviewMenu"].as_str())
+                .map_or(ReplyOrder::Direct, |key| ReplyOrder::Command { webview_menu: Some(key.to_owned()) }),
+            _ => ReplyOrder::Direct,
+        };
         let req = if message.cancellable {
             session.notify_cancellable(message.proxy, message.method, message.args)
         } else {
@@ -336,7 +348,7 @@ impl WorkbenchOutbox {
             }
         };
         match message.reply {
-            Some(reply) => self.waiting.push(PendingCall { req, cancellable: message.cancellable, command_activation, reply }),
+            Some(reply) => self.waiting.push(PendingCall { req, cancellable: message.cancellable, order, reply }),
             None => session.forget_result(req),
         }
     }

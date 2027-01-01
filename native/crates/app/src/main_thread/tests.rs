@@ -237,6 +237,24 @@ fn workspace_folders_sent_by_the_workbench_become_the_sessions_search_folders() 
 /// after activation. Hold the window queue until both wire messages have arrived.
 #[test]
 fn command_activation_waits_for_the_forwarded_registration() {
+    ordered_command_reply(
+        "ExtHostExtensionService", "$activateByEvent", vec![json!("onCommand:example.typescript.answer"), json!(0)],
+        "$registerCommand", vec![Arg::Json(json!("example.typescript.answer"))],
+    );
+}
+
+/// A callback can start Copy and return without awaiting its result. Its menu key must
+/// still be live when the workbench processes the earlier Copy request.
+#[test]
+fn a_webview_menu_reply_waits_for_the_forwarded_copy() {
+    let context = json!({ "webview": "preview" });
+    ordered_command_reply(
+        "ExtHostCommands", "$executeContributedCommand", vec![json!({ "id": "port.item", "webviewMenu": "invocation" }), context.clone()],
+        "$executeCommand", vec![Arg::Json(json!("editor.action.clipboardCopyAction")), Arg::Json(json!([context])), Arg::Json(json!(true)), Arg::Json(json!("invocation"))],
+    );
+}
+
+fn ordered_command_reply(proxy: &'static str, method: &'static str, args: Vec<serde_json::Value>, forwarded: &str, forwarded_args: Vec<Arg>) {
     use super::HostEvent;
 
     let inbox = Inbox::default();
@@ -248,17 +266,18 @@ fn command_activation_waits_for_the_forwarded_registration() {
     session.forward(crate::main_thread_commands::path, move |request| drop(forward.unbounded_send(HostEvent::Request(request))), std::sync::mpsc::channel().1);
     let (sender, messages) = std::sync::mpsc::channel();
     session.main_thread = Some(Box::new(main_thread(waker, unbounded().0, WorkbenchOutbox::new(messages, events))));
-    let mut activation = HostSync::new(sender).call("ExtHostExtensionService", "$activateByEvent", vec![json!("onCommand:example.typescript.answer"), json!(0)]);
+    let expected_menu = args.first().and_then(|id| id["webviewMenu"].as_str()).map(str::to_owned);
+    let mut completion = HostSync::new(sender).call(proxy, method, args);
     session.flush_main_thread();
-    let registration = Message::Request {
+    let request = Message::Request {
         req: 2,
         rpc_id: proxy_id("MainThreadCommands"),
-        method: "$registerCommand".into(),
-        args: vec![Arg::Json(json!("example.typescript.answer"))],
+        method: forwarded.into(),
+        args: forwarded_args,
         cancellable: false,
     };
     let mut bytes = Vec::new();
-    for (id, message) in [(1, registration), (2, Message::ReplyOk { req: 1, value: Reply::Empty })] {
+    for (id, message) in [(1, request), (2, Message::ReplyOk { req: 1, value: Reply::Empty })] {
         encode_frame(&Frame { kind: FrameType::Regular, id, ack: 0, data: rpc::encode(&message) }, &mut bytes);
     }
     peer.write_all(&bytes).unwrap();
@@ -268,17 +287,18 @@ fn command_activation_waits_for_the_forwarded_registration() {
         assert!(Instant::now() < deadline);
         session.pump(Duration::from_millis(50)).unwrap();
         session.flush_main_thread();
-        assert_eq!(activation.try_recv().unwrap(), None, "completion overtook registration");
+        assert_eq!(completion.try_recv().unwrap(), None, "completion overtook {forwarded}");
         while let Ok(event) = queue.try_recv() {
             received.push(event);
         }
     }
     let mut received = received.into_iter();
-    let Some(HostEvent::Request(request)) = received.next() else { panic!("expected registration first") };
-    assert_eq!(request.method, "$registerCommand");
-    let Some(HostEvent::CommandActivated(reply, result)) = received.next() else { panic!("expected activation") };
+    let Some(HostEvent::Request(request)) = received.next() else { panic!("expected {forwarded} first") };
+    assert_eq!(request.method, forwarded);
+    let Some(HostEvent::CommandReply { reply, result, webview_menu }) = received.next() else { panic!("expected command reply") };
+    assert_eq!(webview_menu, expected_menu);
     reply.send(result).unwrap();
-    assert_eq!(activation.try_recv().unwrap(), Some(Ok(json!(null))));
+    assert_eq!(completion.try_recv().unwrap(), Some(Ok(json!(null))));
 }
 
 /// mainThreadDocuments.ts `$trySaveDocument` is async: while a save waits, the host's other requests are answered,
@@ -542,7 +562,7 @@ fn folder_changes_and_activations_pass_a_waiting_provider() {
         }
     }
     assert!(matches!(&received[0], HostEvent::Request(request) if request.method == "$registerCommand"));
-    assert!(matches!(received[1], HostEvent::CommandActivated(..)));
+    assert!(matches!(received[1], HostEvent::CommandReply { webview_menu: None, .. }));
 }
 
 /// uriIdentityService.ts `asCanonicalUri`: the Bookmarks extension opens `<folder>//<file>`, and `openTextDocument`

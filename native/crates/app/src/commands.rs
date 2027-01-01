@@ -11,6 +11,7 @@ use gpui::{Context, Window};
 use serde_json::{Value, json};
 
 use crate::workbench::Workbench;
+use crate::workbench::webview_panels::WebviewMenuOwner;
 
 /// What a command returns: a value now, or one an extension host sends later. Errors are `SerializedError`s.
 pub enum Outcome {
@@ -131,6 +132,16 @@ impl Workbench {
     }
 
     pub(crate) fn execute_command_with_builtin_args(&mut self, id: &str, args: Vec<Value>, builtin_args: Option<BuiltinArgs>, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+        self.execute_menu_command(id, args, builtin_args, None, window, cx)
+    }
+
+    /// Keep a webview menu's owner with this invocation while `onCommand` activates, without making
+    /// it the target of any other command that runs in the meantime.
+    pub(crate) fn execute_command_with_menu_owner(&mut self, id: &str, args: Vec<Value>, owner: Option<WebviewMenuOwner>, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+        self.execute_menu_command(id, args, None, owner, window, cx)
+    }
+
+    pub(crate) fn execute_menu_command(&mut self, id: &str, args: Vec<Value>, builtin_args: Option<BuiltinArgs>, owner: Option<WebviewMenuOwner>, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         self.welcome_command_executed(id);
         self.record_terminal_command(id);
         let side = self.leave_side_group_for(id);
@@ -139,7 +150,7 @@ impl Workbench {
         // `activationEventIsDone` is also true for an event no running extension declares: waiting for the host
         // there would run a key's command after the keys typed behind it.
         let run_now = !self.host.activation_events.contains(&event) || activation.clone().now_or_never().is_some() || !self.host.installed_extensions_registered;
-        let run = move |workbench: &mut Self, id: &str, handler: &Handler, window: &mut Window, cx: &mut Context<Self>| {
+        let invoke = move |workbench: &mut Self, id: &str, handler: &Handler, owner: Option<WebviewMenuOwner>, window: &mut Window, cx: &mut Context<Self>| {
             let args = match builtin_args {
                 Some(prepare) if workbench.commands.handlers.get(id).is_some_and(|stack| stack.len() == 1) => match prepare(workbench) {
                     Ok(args) => args,
@@ -147,15 +158,18 @@ impl Workbench {
                 },
                 _ => args,
             };
-            workbench.run_handler(id, handler, args, window, cx)
+            workbench.run_handler(id, handler, args, owner, window, cx)
         };
         if let Some(handler) = self.commands.get(id).filter(|_| run_now) {
-            let outcome = run(self, id, &handler, window, cx);
+            let outcome = invoke(self, id, &handler, owner, window, cx);
             if let Some(side) = side {
                 self.return_to_side_group(side);
             }
             return outcome;
         }
+        // Snapshot focus after the menu has returned it. Activation can still register an
+        // override, so only the built-in webview edit will act on a change of focus.
+        let owner = owner.map(|owner| owner.deferred(window));
         let (sender, receiver) = oneshot::channel();
         let id = id.to_owned();
         let start = self.extension_host_starts;
@@ -165,11 +179,23 @@ impl Workbench {
                 let _ = sender.send(Err(error));
                 return;
             }
-            let outcome = workbench.update_in(cx, |workbench, window, cx| match workbench.commands.get(&id) {
+            let menu_command = owner.is_some();
+            let run = |workbench: &mut Workbench, window: &mut Window, cx: &mut Context<Self>| match workbench.commands.get(&id) {
                 _ if !workbench.is_current_host(start) => Outcome::error("Canceled"),
-                Some(handler) => run(workbench, &id, &handler, window, cx),
+                Some(handler) => {
+                    let owner = owner.map(|owner| workbench.resume_webview_menu(owner, window, cx));
+                    invoke(workbench, &id, &handler, owner, window, cx)
+                }
                 None => Outcome::error(format!("command '{id}' not found")),
-            });
+            };
+            let outcome = if menu_command {
+                // Activation can outlast a draw of the shared workbench in another window.
+                // Compare focus in the window where the menu actually ran.
+                let Some(workbench) = workbench.upgrade() else { return };
+                cx.update(|window, cx| workbench.update(cx, |workbench, cx| run(workbench, window, cx)))
+            } else {
+                workbench.update_in(cx, run)
+            };
             let result = match outcome {
                 Ok(Outcome::Ready(result)) => result,
                 Ok(Outcome::Pending(pending)) => pending.await.unwrap_or(Ok(Value::Null)),
@@ -182,11 +208,11 @@ impl Workbench {
     }
 
     /// Runs a command's handler; the multi-cursor commands then announce the cursors they added.
-    fn run_handler(&mut self, id: &str, handler: &Handler, args: Vec<Value>, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+    fn run_handler(&mut self, id: &str, handler: &Handler, args: Vec<Value>, owner: Option<WebviewMenuOwner>, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let announced = crate::editor::ANNOUNCES_CURSOR_CHANGE.contains(&id);
         let before = self.editors.active().filter(|_| announced).map(|editor| editor.selections.clone());
         let notifications_before = self.notifications.generation();
-        let outcome = handler(self, args, window, cx);
+        let Some(outcome) = self.with_webview_menu_target(owner, window, |workbench, window| handler(workbench, args, window, cx)) else { return Outcome::done() };
         if let Some(before) = before
             && let Some(message) = self.editors.active().and_then(|editor| editor.cursor_change_announcement(&before))
         {

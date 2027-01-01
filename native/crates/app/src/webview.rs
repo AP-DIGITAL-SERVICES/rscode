@@ -89,6 +89,8 @@ const HTTP_LOOPBACK_ONLY_RULES: &str = r#"[
 /// `webview-ready` once the page handed over its port.
 #[derive(Debug)]
 pub struct WebviewEvent {
+    /// Identify the page that queued a menu or focus event, even after its panel is recreated.
+    pub(crate) page_source: Option<WebviewInstance>,
     pub id: String,
     pub channel: String,
     pub data: Value,
@@ -223,7 +225,21 @@ fn pre_dir_on(app_root: &Path, os: Os) -> PathBuf {
     root.join("src/vs/workbench/contrib/webview/browser/pre")
 }
 
+/// Panel handles survive recreation. A weak reference identifies one page without keeping it alive.
+#[derive(Clone, Debug)]
+pub(crate) struct WebviewInstance(std::rc::Weak<Resources>);
+
+impl WebviewInstance {
+    pub(crate) fn matches(&self, other: &Self) -> bool {
+        self.0.ptr_eq(&other.0)
+    }
+}
+
 impl Webview {
+    pub(crate) fn instance(&self) -> WebviewInstance {
+        WebviewInstance(Rc::downgrade(&self.resources))
+    }
+
     #[cfg(all(test, target_os = "windows"))]
     pub(crate) fn for_focus_test(id: &str, got_focus: Rc<std::cell::Cell<Option<u64>>>, keyboard: Rc<std::cell::Cell<bool>>) -> Self {
         let native = Native::for_focus_test(got_focus, keyboard);
@@ -322,6 +338,12 @@ impl Webview {
         }
     }
 
+    /// Keep the test page's messages in the pre-ready queue so a test can observe real edits.
+    #[cfg(all(test, target_os = "windows"))]
+    pub(crate) fn queued_scripts_for_test(&mut self) -> &[String] {
+        self.pending.get_or_insert_default()
+    }
+
     /// The host page posted `webview-ready`: messages queued before go out now.
     pub fn did_become_ready(&mut self) {
         for script in self.pending.take().unwrap_or_default() {
@@ -352,6 +374,16 @@ impl Webview {
     pub fn focus(&mut self) {
         self.native.take_keyboard();
         self.send("focus", Value::Null);
+    }
+
+    /// Dismissal may have failed to clear the native region twice. Leave focus recovery
+    /// to the next paint and consume this edit without posting it to the disabled child.
+    pub(crate) fn edit_from_menu(&mut self, command: &str) {
+        #[cfg(target_os = "windows")]
+        if self.native.menu_blocks_input() {
+            return;
+        }
+        self.edit_command(command);
     }
 
     /// `webviewElement.ts` `cut`, `copy`, `paste`, `selectAll`, `undo`, `redo`. WebKit runs its own editing commands
@@ -455,8 +487,11 @@ impl Resources {
     }
 
     /// A `{ channel, data }` text the bridge script posted to the native message handler.
-    fn receive(&self, text: &str) {
-        if let Some(event) = host_message(&self.id, text) {
+    fn receive(self: &Rc<Self>, text: &str) {
+        if let Some(mut event) = host_message(&self.id, text) {
+            if matches!(event.channel.as_str(), "did-context-menu" | "did-focus") {
+                event.page_source = Some(WebviewInstance(Rc::downgrade(self)));
+            }
             let _ = self.events.unbounded_send(event);
         }
     }
@@ -501,7 +536,7 @@ impl Resources {
         let path = resource.path.clone();
         let respond = Box::new(move |bytes: Option<Vec<u8>>| respond(resource_response(&path, bytes, range.as_deref())));
         let read = ResourceRead { resource, respond };
-        let _ = self.events.unbounded_send(WebviewEvent { id: self.id.clone(), channel: "load-resource".into(), data: Value::Null, read: Some(read) });
+        let _ = self.events.unbounded_send(WebviewEvent { page_source: None, id: self.id.clone(), channel: "load-resource".into(), data: Value::Null, read: Some(read) });
         true
     }
 }
@@ -743,7 +778,7 @@ fn host_message(id: &str, text: &str) -> Option<WebviewEvent> {
         return None;
     }
     let data = message.remove("data").unwrap_or(Value::Null);
-    Some(WebviewEvent { id: id.to_string(), channel, data, read: None })
+    Some(WebviewEvent { page_source: None, id: id.to_string(), channel, data, read: None })
 }
 
 /// The answer to a resource load: 404 when the read failed, else the bytes or the byte range asked for.
@@ -1145,6 +1180,22 @@ const FIND_SCRIPT: &str = r#"(theme, icons, labels) => {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recreated_page_with_same_panel_handle_does_not_own_the_menu() {
+        let page = || Rc::new(Resources::new("h1", "salt", "extension", PathBuf::new(), Vec::new(), futures::channel::mpsc::unbounded().0));
+        let (events, mut queue) = futures::channel::mpsc::unbounded();
+        let original = Rc::new(Resources::new("h1", "salt", "extension", PathBuf::new(), Vec::new(), events));
+        original.receive(r#"{"channel":"did-context-menu"}"#);
+        original.receive(r#"{"channel":"did-focus"}"#);
+        let owner = queue.try_recv().unwrap().page_source.unwrap();
+        let focus = queue.try_recv().unwrap().page_source.unwrap();
+        assert!(focus.matches(&owner));
+        assert!(owner.matches(&WebviewInstance(Rc::downgrade(&original))));
+        drop(original);
+        let replacement = page();
+        assert!(!owner.matches(&WebviewInstance(Rc::downgrade(&replacement))));
+    }
 
     #[test]
     fn the_host_message_channel_cannot_request_webview_focus() {
