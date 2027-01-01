@@ -441,8 +441,8 @@ pub struct Workbench {
     relauncher: relauncher::Relauncher,
     /// Linux: a press on the title bar of a frameless window (title_bar_style.rs `drag_region`).
     title_bar_press: title_bar_style::TitleBarPress,
-    /// `window.titleBarStyle` is `native` when the app started: a change applies after a restart (relauncher.rs), so
-    /// the windows keep this one until then.
+    /// The title bar the main window opened with. Changes to `window.nativeTabs` on macOS and
+    /// `window.titleBarStyle` elsewhere apply after a restart (relauncher.rs).
     pub(crate) native_title_bar: bool,
     /// `window.controlsStyle` is `hidden` when the app started, which applies after a restart too.
     window_controls_hidden: bool,
@@ -1397,7 +1397,10 @@ impl Workbench {
             workbench.save_named_layout_on_shutdown();
         })
         .detach();
-        workbench.native_title_bar = workbench.setting("window.titleBarStyle") == "native";
+        workbench.native_title_bar = match OS {
+            Os::Macintosh => workbench.setting("window.nativeTabs") == true,
+            _ => workbench.setting("window.titleBarStyle") == "native",
+        };
         workbench.window_controls_hidden = workbench.setting("window.controlsStyle") == "hidden";
         workbench.stores = workbench.configured_stores();
         workbench.register_store_searches(&exthost::stores::Stores::default());
@@ -1661,10 +1664,14 @@ impl Workbench {
         let background = self.theme.on_workbench(if active { "titleBar.activeBackground" } else { "titleBar.inactiveBackground" }).or_else(|| self.theme.on_workbench("titleBar.activeBackground"));
         let opacity = if active { 1. } else { 0.6 };
         let command_center_visible = !compact && self.setting("window.commandCenter") != Value::Bool(false);
-        // Linux (title_bar_style.rs): a window without the desktop's title bar draws the window controls and moves
-        // itself; one with it shows the window title there (titlebarPart.ts `createTitle`).
+        // titlebarPart.ts `createTitle`: leave the text title to the desktop when it draws the title bar.
+        // Only main windows opt into macOS native tabs.
         let draws_frame = title_bar_style::draws_window_frame(window);
-        let native_title = cfg!(target_os = "linux") && !draws_frame;
+        let native_title = match OS {
+            Os::Macintosh => !auxiliary && self.native_title_bar,
+            Os::Linux => !draws_frame,
+            Os::Windows => false,
+        };
         // titlebarPart.ts `window-controls-container`, none when window.ts `getWindowControlsStyle` is `hidden` (only
         // under the custom title bar) or in full screen (titlebarpart.css `.fullscreen`). Electron's window controls
         // overlay (`native`) and the custom controls (`custom`) both draw minimize, maximize and close; the port draws

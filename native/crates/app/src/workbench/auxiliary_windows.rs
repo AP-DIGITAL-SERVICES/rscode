@@ -15,7 +15,7 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, AnyWindowHandle, App, Bounds, Context, DispatchPhase, Entity, InteractiveElement, IntoElement, Modifiers, MouseButton, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
-    PlatformInput, Point, Render, Rgba, Styled, Subscription, TitlebarOptions, WeakEntity, Window, WindowBounds, WindowHandle, WindowOptions, canvas, div, point, prelude::*, px, size,
+    PlatformInput, Point, Render, Rgba, Size, Styled, Subscription, TitlebarOptions, WeakEntity, Window, WindowBounds, WindowHandle, WindowOptions, canvas, div, point, prelude::*, px, size,
 };
 use serde_json::{Value, json};
 
@@ -743,7 +743,7 @@ impl Workbench {
                             forward(handle, PlatformInput::MouseUp(MouseUpEvent { button: MouseButton::Left, position, modifiers: event.modifiers, click_count: 1 }), cx);
                         }
                         None => {
-                            let screen = window.bounds().origin + event.position;
+                            let screen = screen_position(window, event.position);
                             if let Ok(Some(dragged)) = dragged {
                                 cx.stop_propagation();
                                 let _ = released.update(cx, |workbench, cx| workbench.drop_tab_outside_windows(&dragged, screen, event.modifiers, window, cx));
@@ -779,19 +779,41 @@ fn dragging_tab(workbench: &WeakEntity<Workbench>, cx: &App) -> bool {
     workbench.upgrade().is_some_and(|workbench| workbench.read(cx).editor_groups.dragged_tab.is_some())
 }
 
+/// The screen position of the content's top left corner, which a window's mouse positions start from. A macOS window
+/// with a native title bar (`window.nativeTabs`) has the title bar and the tab bar above its content.
+fn content_origin(frame: Bounds<Pixels>, content: Size<Pixels>) -> Point<Pixels> {
+    let title_bar = if cfg!(target_os = "macos") { (frame.size.height - content.height).max(px(0.)) } else { px(0.) };
+    frame.origin + point(px(0.), title_bar)
+}
+
+fn screen_position(window: &Window, position: Point<Pixels>) -> Point<Pixels> {
+    content_origin(window.bounds(), window.viewport_size()) + position
+}
+
+/// dnd.ts `getNewWindowBoundsAtDragEnd`: the window's own title bar is inside it (`outerHeight`).
 fn outside(window: &Window, position: Point<Pixels>) -> bool {
-    !Bounds::new(Point::default(), window.viewport_size()).contains(&position)
+    !is_inside(window.bounds(), window.viewport_size(), position)
+}
+
+fn is_inside(frame: Bounds<Pixels>, content: Size<Pixels>, position: Point<Pixels>) -> bool {
+    let title_bar = content_origin(frame, content) - frame.origin;
+    Bounds::new(Point::default() - title_bar, content + size(title_bar.x, title_bar.y)).contains(&position)
 }
 
 /// The app's frontmost other window under `position` of `window`, with the position in it.
 fn window_under(window: &Window, position: Point<Pixels>, cx: &mut App) -> Option<(AnyWindowHandle, Point<Pixels>)> {
-    let screen = window.bounds().origin + position;
+    let screen = screen_position(window, position);
     let own = window.window_handle();
     let stack = cx.window_stack().unwrap_or_else(|| cx.windows());
     stack.into_iter().filter(|handle| *handle != own).find_map(|handle| {
-        let bounds = handle.update(cx, |_, window, _| window.bounds()).ok()?;
-        bounds.contains(&screen).then(|| (handle, screen - bounds.origin))
+        let (frame, content) = handle.update(cx, |_, window, _| (window.bounds(), window.viewport_size())).ok()?;
+        position_in(frame, content, screen).map(|position| (handle, position))
     })
+}
+
+/// `screen` in the content coordinates of the window at `frame`, `None` outside it. Negative over its title bar.
+fn position_in(frame: Bounds<Pixels>, content: Size<Pixels>, screen: Point<Pixels>) -> Option<Point<Pixels>> {
+    frame.contains(&screen).then(|| screen - content_origin(frame, content))
 }
 
 fn forward(handle: AnyWindowHandle, event: PlatformInput, cx: &mut App) {

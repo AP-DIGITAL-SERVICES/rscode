@@ -586,6 +586,45 @@ fn the_disable_flags_come_from_the_window_s_own_command_line() {
     assert_eq!(of(&["code"]), (false, Vec::new(), false));
 }
 
+/// windows.ts `defaultBrowserWindowOptions`: use the product's short name to opt into macOS window tabs.
+/// `native_title_bar` is the style a window that loads again was created with, else the settings decide.
+fn main_window_options(os: keybindings::Os, native_title_bar: Option<bool>, setting: impl Fn(&str) -> Option<serde_json::Value>) -> WindowOptions {
+    // window.ts `getTitleBarStyle`: tabs require the native title bar, including its buttons and drag region.
+    if os == keybindings::Os::Macintosh && native_title_bar.unwrap_or_else(|| setting("window.nativeTabs") == Some(json!(true))) {
+        return WindowOptions { tabbing_identifier: Some(product::name_short().to_owned()), ..Default::default() };
+    }
+    // Linux: `window.titleBarStyle` custom opens the window without the desktop's title bar (title_bar_style.rs).
+    let window_decorations = workbench::title_bar_style::window_options_decorations(native_title_bar.unwrap_or_else(|| setting("window.titleBarStyle") == Some(json!("native"))));
+    let titlebar = TitlebarOptions { title: None, appears_transparent: true, traffic_light_position: Some(point(px(10.), px(10.))) };
+    WindowOptions { titlebar: Some(titlebar), app_owns_titlebar_drag: true, window_decorations, ..Default::default() }
+}
+
+/// windows.ts `defaultBrowserWindowOptions` and window.ts `getTitleBarStyle` (rscode#1157).
+#[test]
+fn native_tabs_use_the_product_identifier_and_native_title_bar_only_on_macos() {
+    use keybindings::Os;
+
+    let options = |os, value: Option<serde_json::Value>| main_window_options(os, None, |key| match key {
+        "window.nativeTabs" => value.clone(),
+        "window.titleBarStyle" => Some(json!("custom")),
+        _ => None,
+    });
+    for (os, value) in [(Os::Macintosh, None), (Os::Macintosh, Some(json!(false))), (Os::Macintosh, Some(json!("true"))), (Os::Linux, Some(json!(true))), (Os::Windows, Some(json!(true)))] {
+        let window = options(os, value);
+        assert_eq!(window.tabbing_identifier, None);
+        assert!(window.app_owns_titlebar_drag);
+        let titlebar = window.titlebar.unwrap();
+        assert!(titlebar.appears_transparent);
+        assert_eq!(titlebar.traffic_light_position, Some(point(px(10.), px(10.))));
+    }
+    let window = options(Os::Macintosh, Some(json!(true)));
+    assert_eq!(window.tabbing_identifier.as_deref(), Some(product::name_short()));
+    assert!(!window.app_owns_titlebar_drag);
+    let titlebar = window.titlebar.unwrap();
+    assert!(!titlebar.appears_transparent);
+    assert_eq!(titlebar.traffic_light_position, None);
+}
+
 /// `open_window` from a window's command: a failure is logged, the other windows stay.
 pub(crate) fn open_window_or_log(request: WindowRequest, cx: &mut App) {
     if let Err(error) = open_window(request, cx) {
@@ -723,7 +762,6 @@ struct PreparedWindow {
     file_icons: Option<file_icons::FileIconTheme>,
     color_themes: Vec<theme::ColorThemeEntry>,
     keybindings_file: PathBuf,
-    window_decorations: Option<gpui::WindowDecorations>,
     extension_tests: bool,
 }
 
@@ -810,9 +848,6 @@ fn prepare_window(request: WindowRequest, cx: &mut App) -> anyhow::Result<(Prepa
     let mut settings = load_settings(&extensions);
     perf::mark("code/didInitWorkspaceService");
     let setting = |key: &str| settings.get_value(Some(key), &Overrides::default());
-    // Linux: `window.titleBarStyle` custom opens the window without the desktop's title bar (title_bar_style.rs); a
-    // window that loads again keeps the style it was created with.
-    let window_decorations = workbench::title_bar_style::window_options_decorations(native_title_bar.unwrap_or_else(|| setting("window.titleBarStyle") == Some(json!("native"))));
     // windowsMainService.ts: `--skip-add-to-recently-opened` (cli.ts sets it for the stdin file) and an open's
     // `noRecentEntry` keep them out.
     if !no_recent_entry && !args.iter().any(|arg| arg == "--skip-add-to-recently-opened") {
@@ -892,7 +927,6 @@ fn prepare_window(request: WindowRequest, cx: &mut App) -> anyhow::Result<(Prepa
         file_icons,
         color_themes,
         keybindings_file,
-        window_decorations,
         extension_tests,
     };
     Ok((prepared, ui))
@@ -902,7 +936,7 @@ fn prepare_window(request: WindowRequest, cx: &mut App) -> anyhow::Result<(Prepa
 /// `getNewWindowState`, a restored window's size, place and mode (`ui`), the title bar and the frame. With whether it
 /// opens minimized and whether it uses simple full screen.
 fn window_options(prepared: &PreparedWindow, ui: Option<windows_state::UiState>, cx: &mut App) -> (WindowOptions, bool, bool) {
-    let PreparedWindow { workspace, backup_folder, user_data, settings, theme, window_decorations, extension_tests, .. } = prepared;
+    let PreparedWindow { workspace, backup_folder, user_data, settings, theme, native_title_bar, extension_tests, .. } = prepared;
     // Same size as the reference capture in port/tools/reference/ref-screenshot, so pixel diffs line up.
     let mut bounds = Bounds::centered(None, size(px(1024.), px(768.)), cx);
     // A half-point origin (an odd display height, e.g. 1650 px over screen sharing) makes the drawable 1 point taller.
@@ -921,14 +955,12 @@ fn window_options(prepared: &PreparedWindow, ui: Option<windows_state::UiState>,
         let simple = full_screen::uses_simple_full_screen(&setting("window.nativeFullScreen").unwrap_or_default(), &setting("window.nativeTabs").unwrap_or_default());
         (windows_state::new_window_bounds(keybindings::OS, last_active_bounds, bounds, &open_windows, setting), simple)
     };
-    // The workbench draws its own title bar, as the reference does with window.titleBarStyle custom (on Linux the
-    // desktop draws it under `native`).
-    let titlebar = TitlebarOptions { title: None, appears_transparent: true, traffic_light_position: Some(point(px(10.), px(10.))) };
+    let options = main_window_options(keybindings::OS, *native_title_bar, |key| settings.lock().unwrap().get_value(Some(key), &Overrides::default()));
     let (display_id, window_bounds) = ui.and_then(|ui| windows_state::window_bounds(ui, cx)).map_or((None, default_bounds), |(display, bounds)| (Some(display), bounds));
     // window.ts `WindowMinimumSize`.
     let window_min_size = Some(size(px(400.), px(270.)));
     // KWin's ext-background-effect draws the blur under the theme's translucent colors.
-    let options = WindowOptions { window_background: theme.window_background(), window_bounds: Some(window_bounds), display_id, titlebar: Some(titlebar), app_owns_titlebar_drag: true, window_min_size, app_id: crate::app_icon::window_app_id(), icon: crate::app_icon::window_icon(), focus: !minimized, window_decorations: *window_decorations, ..Default::default() };
+    let options = WindowOptions { window_background: theme.window_background(), window_bounds: Some(window_bounds), display_id, window_min_size, app_id: crate::app_icon::window_app_id(), icon: crate::app_icon::window_icon(), focus: !minimized, ..options };
     (options, minimized, simple_full_screen)
 }
 

@@ -141,6 +141,25 @@ fn the_selection_menu_names_the_multi_cursor_modifier_it_switches_to(cx: &mut Te
     assert_eq!(title(cx), "Switch to Alt+Click for Multi-Cursor");
 }
 
+/// layoutService.ts `shouldShowCustomTitleBar`: the macOS tab bar owns the title, but the workbench
+/// still draws its command center and layout controls unless the user hides them.
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn native_tabs_keep_the_command_center_but_allow_hiding_the_custom_title_bar(cx: &mut TestAppContext) {
+    let (workbench, cx) = workbench_with_settings(None, r#"{ "window.nativeTabs": true }"#, cx);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("command-center-label").is_some());
+    workbench.update_in(cx, |workbench, window, _| {
+        workbench.update_setting("window.customTitleBarVisibility", json!("never"));
+        assert!(!workbench.shows_custom_title_bar(window));
+        workbench.update_setting("window.customTitleBarVisibility", json!("auto"));
+        workbench.update_setting("window.commandCenter", json!(false));
+        assert!(workbench.shows_custom_title_bar(window), "layout controls still visible");
+        workbench.update_setting("workbench.layoutControl.enabled", json!(false));
+        assert!(!workbench.shows_custom_title_bar(window), "nothing left to draw");
+    });
+}
+
 // The macOS app menu holds Preferences and the Cmd key equivalents.
 #[cfg(target_os = "macos")]
 #[gpui::test]

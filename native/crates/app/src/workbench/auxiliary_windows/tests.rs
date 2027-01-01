@@ -640,3 +640,29 @@ fn removing_auxiliary_windows_cancels_the_main_drag(cx: &mut TestAppContext) {
     assert!(!workbench.read_with(cx, |workbench, _| workbench.pointer_drag_active(main_window)), "removing the auxiliary windows ends the drag");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// A main window with native tabs has a title bar and a tab bar above its content, an editor window has none
+/// (rscode#1157).
+#[cfg(target_os = "macos")]
+#[test]
+fn a_tab_dragged_between_windows_with_different_title_bars_stays_under_the_pointer() {
+    use gpui::{Bounds, point, px, size};
+
+    use super::{content_origin, is_inside, position_in};
+
+    let tabbed = (Bounds::new(point(px(100.), px(50.)), size(px(800.), px(600.))), size(px(800.), px(540.)));
+    let editor = (Bounds::new(point(px(1000.), px(80.)), size(px(700.), px(500.))), size(px(700.), px(500.)));
+    // Out of the main window: its content starts 60 px below its frame.
+    let screen = content_origin(tabbed.0, tabbed.1) + point(px(950.), px(100.));
+    assert_eq!(screen, point(px(1050.), px(210.)));
+    assert_eq!(position_in(editor.0, editor.1, screen), Some(point(px(50.), px(130.))));
+    // And back into it.
+    let screen = content_origin(editor.0, editor.1) + point(px(-300.), px(130.));
+    assert_eq!(position_in(tabbed.0, tabbed.1, screen), Some(point(px(600.), px(100.))));
+    // Over the native title bar the pointer is in the window but above its content, and past the frame outside it.
+    assert_eq!(position_in(tabbed.0, tabbed.1, point(px(200.), px(60.))), Some(point(px(100.), px(-50.))));
+    assert_eq!(position_in(tabbed.0, tabbed.1, point(px(200.), px(40.))), None);
+    assert!(is_inside(tabbed.0, tabbed.1, point(px(100.), px(-50.))));
+    assert!(!is_inside(tabbed.0, tabbed.1, point(px(100.), px(-61.))));
+    assert!(!is_inside(editor.0, editor.1, point(px(100.), px(-1.))));
+}

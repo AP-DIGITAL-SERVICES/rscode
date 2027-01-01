@@ -1147,9 +1147,19 @@ impl MacWindow {
                 ),
             );
 
+            // bounds() stores the full frame. Passing its height as content would add another
+            // title bar on every restore. Keep the original top-left point for positioning below.
+            let mut content_rect = window_rect;
+            if allows_automatic_window_tabbing
+                && !style_mask.contains(NSWindowStyleMask::FullSizeContentView)
+            {
+                content_rect.size =
+                    NSWindow::contentRectForFrameRect_styleMask(window_rect, style_mask, marker).size;
+            }
+
             let native_window: *mut AnyObject = msg_send![
                 native_window,
-                initWithContentRect: window_rect,
+                initWithContentRect: content_rect,
                 styleMask: style_mask,
                 backing: NSBackingStoreType::Buffered,
                 defer: Bool::NO,
@@ -1397,7 +1407,10 @@ impl MacWindow {
                 }
             }
 
+            // With a native title bar, AppKit groups matching identifiers according to the user's
+            // preference. Forcing a tab here can attach it to an unrelated main window.
             if allows_automatic_window_tabbing
+                && style_mask.contains(NSWindowStyleMask::FullSizeContentView)
                 && !main_window.is_null()
                 && main_window != native_window
             {
@@ -4484,10 +4497,16 @@ extern "C" fn add_titlebar_accessory_view_controller(
     _: Sel,
     view_controller: *mut AnyObject,
 ) {
+    // SAFETY: AppKit calls this NSWindow override on the main thread with a live accessory controller.
     unsafe {
         let _: () = msg_send![super(this, class!(NSWindow)), addTitlebarAccessoryViewController: view_controller];
 
-        // Hide the native tab bar and set its height to 0, since we render our own.
+        // Keep AppKit's tab bar when it owns the title bar. Only full-size content draws its own.
+        let style_mask: NSWindowStyleMask = msg_send![this, styleMask];
+        if !style_mask.contains(NSWindowStyleMask::FullSizeContentView) {
+            return;
+        }
+
         let accessory_view: *mut AnyObject = msg_send![view_controller, view];
         let _: () = msg_send![accessory_view, setHidden: Bool::YES];
         let mut frame: NSRect = msg_send![accessory_view, frame];
