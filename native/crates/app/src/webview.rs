@@ -3,13 +3,12 @@
 //! WebView2 on Windows (`windows.rs`). Each `Native` creates, places and focuses its view and hands requests and
 //! messages to `Resources`; everything else is here.
 
-#[cfg(any(target_os = "macos", test))]
-use std::cell::Cell;
-use std::cell::RefCell;
+use std::cell::{Cell, OnceCell, RefCell};
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use futures::channel::mpsc::UnboundedSender;
+use gpui::{AnyWindowHandle, Bounds, Pixels, Size, Window};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -205,9 +204,268 @@ impl std::fmt::Debug for ResourceRead {
 
 pub struct Webview {
     native: Native,
+    placement: OnceCell<Rc<Placement>>,
     resources: Rc<Resources>,
     /// Messages for the host page before it posted `webview-ready`, sent in order once it has.
     pending: Option<Vec<String>>,
+}
+
+/// One workbench overlay over native children. Either side can move while GPUI reuses the other's frame.
+/// Only live, placed children receive changes. GPUI draws its own views below the overlay itself.
+#[derive(Default)]
+pub(crate) struct Overlay {
+    bounds: Cell<Option<(AnyWindowHandle, Bounds<Pixels>)>>,
+    children: RefCell<Vec<Weak<Placement>>>,
+}
+
+/// Cache the coordinates the native child accepts. At fractional scale moving both rectangles
+/// together can change their physical offset even when their logical offset stays the same.
+#[derive(Clone, Copy, PartialEq)]
+struct OverlayHole {
+    #[cfg(target_os = "windows")]
+    physical: windows::PhysicalRect,
+    #[cfg(any(not(target_os = "windows"), test))]
+    logical: Bounds<Pixels>,
+}
+
+impl Overlay {
+    fn register(self: &Rc<Self>, target: PlacementTarget) -> Rc<Placement> {
+        let child = Rc::new(Placement {
+            target,
+            overlay: self.clone(),
+            frame: Cell::default(),
+            applied: Cell::default(),
+            #[cfg(any(target_os = "windows", test))]
+            retry: ClipRetry::default(),
+        });
+        if !DRAWN_BY_GPUI || cfg!(test) {
+            let mut children = self.children.borrow_mut();
+            children.retain(|child| child.strong_count() != 0);
+            children.push(Rc::downgrade(&child));
+        }
+        child
+    }
+
+    pub(crate) fn set(&self, window: &Window, bounds: Option<Bounds<Pixels>>, cx: &mut gpui::App) {
+        let next = bounds.map(|bounds| (window.window_handle(), bounds));
+        if self.bounds.replace(next) == next {
+            return;
+        }
+        self.children.borrow_mut().retain(|child| {
+            let Some(child) = child.upgrade() else { return false };
+            child.update_clip(window, cx);
+            true
+        });
+    }
+
+    /// The cutout in the native child's coordinates. For a scrolling page the child is its viewport.
+    fn hole(&self, window: &Window, frame: Bounds<Pixels>) -> Option<OverlayHole> {
+        let (owner, bounds) = self.bounds.get()?;
+        if owner != window.window_handle() {
+            return None;
+        }
+        #[cfg(any(not(target_os = "windows"), test))]
+        let logical = bounds.intersect(&frame);
+        #[cfg(not(target_os = "windows"))]
+        if logical.is_empty() {
+            return None;
+        }
+        Some(OverlayHole {
+            #[cfg(target_os = "windows")]
+            physical: windows::notification_cutout(window.scale_factor(), frame, bounds)?,
+            #[cfg(any(not(target_os = "windows"), test))]
+            logical: logical - frame.origin,
+        })
+    }
+}
+
+enum PlacementTarget {
+    Page(View),
+    Clip(View, Retained<ClipView>),
+    /// GPUI test windows have no native child. Record the mask at the platform boundary.
+    #[cfg(test)]
+    Recorded { reject: Cell<u8> },
+}
+
+#[cfg(any(target_os = "windows", test))]
+#[derive(Default)]
+struct ClipRetry {
+    failures: Cell<u8>,
+    queued: Cell<Option<AnyWindowHandle>>,
+}
+
+pub(crate) struct Placement {
+    target: PlacementTarget,
+    overlay: Rc<Overlay>,
+    frame: Cell<Option<(AnyWindowHandle, Bounds<Pixels>)>>,
+    applied: Cell<Option<(Size<Pixels>, OverlayHole, f32)>>,
+    #[cfg(any(target_os = "windows", test))]
+    retry: ClipRetry,
+}
+
+impl Placement {
+    #[cfg(target_os = "windows")]
+    pub(crate) fn page(&self) -> Option<&View> {
+        if let PlacementTarget::Page(view) = &self.target { Some(view) } else { None }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn recorded(overlay: &Rc<Overlay>) -> Rc<Self> {
+        overlay.register(PlacementTarget::Recorded { reject: Cell::new(0) })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn applied_hole(&self) -> Option<Bounds<Pixels>> {
+        self.applied.get().map(|(_, hole, _)| hole.logical)
+    }
+
+    pub(crate) fn hide_clip(&self) {
+        if let PlacementTarget::Clip(_, clip) = &self.target {
+            clip.hide();
+        }
+    }
+
+    pub(crate) fn place(self: &Rc<Self>, window: &mut Window, bounds: Bounds<Pixels>, cx: &mut gpui::App) {
+        if let PlacementTarget::Page(view) = &self.target {
+            place(view, window, bounds, cx);
+        }
+        self.placed(window, bounds, cx);
+    }
+
+    pub(crate) fn place_in_clip(self: &Rc<Self>, window: &mut Window, bounds: Bounds<Pixels>, frame: Bounds<Pixels>, hits: Vec<Bounds<Pixels>>, hole: Option<Bounds<Pixels>>, cx: &mut gpui::App) {
+        if let PlacementTarget::Clip(view, clip) = &self.target {
+            clip.place(view, window, bounds, frame, hits, hole, cx);
+            #[cfg(target_os = "macos")]
+            view.setHidden(false);
+        }
+        self.placed(window, bounds, cx);
+    }
+
+    fn placed(self: &Rc<Self>, window: &Window, frame: Bounds<Pixels>, cx: &mut gpui::App) {
+        if !DRAWN_BY_GPUI || cfg!(test) {
+            self.frame.set(Some((window.window_handle(), frame)));
+            self.update_clip(window, cx);
+        }
+    }
+
+    fn update_clip(self: &Rc<Self>, window: &Window, _cx: &mut gpui::App) {
+        let Some((owner, frame)) = self.frame.get() else { return };
+        if owner != window.window_handle() {
+            return;
+        }
+        let hole = self.overlay.hole(window, frame);
+        // A retained HWND can still belong to its old editor window. Clear its previous hole,
+        // without recording the other window's geometry as accepted.
+        #[cfg(target_os = "windows")]
+        let hole = hole.filter(|_| match &self.target {
+            PlacementTarget::Page(view) => view.belongs_to(window),
+            PlacementTarget::Clip(_, clip) => clip.belongs_to(window),
+            #[cfg(test)]
+            PlacementTarget::Recorded { .. } => true,
+        });
+        let next = hole.map(|hole| (frame.size, hole, window.scale_factor()));
+        #[cfg(target_os = "windows")]
+        let pending = matches!(&self.target, PlacementTarget::Clip(_, clip) if clip.pending_region());
+        #[cfg(not(target_os = "windows"))]
+        let pending = false;
+        if !pending && self.applied.get() == next {
+            #[cfg(any(target_os = "windows", test))]
+            self.retry.failures.set(0);
+            return;
+        }
+        #[cfg(any(target_os = "windows", test))]
+        if self.retry.failures.get() > 0 && self.retry.queued.get() == Some(owner) {
+            return;
+        }
+        if self.apply_clip(frame.size, hole) {
+            self.applied.set(next);
+            #[cfg(any(target_os = "windows", test))]
+            self.retry.failures.set(0);
+        } else {
+            #[cfg(any(target_os = "windows", test))]
+            self.retry_clip(window, _cx);
+        }
+    }
+
+    fn apply_clip(&self, _size: Size<Pixels>, _hole: Option<OverlayHole>) -> bool {
+        #[cfg(test)]
+        if let PlacementTarget::Recorded { reject } = &self.target {
+            let remaining = reject.get();
+            reject.set(remaining.saturating_sub(1));
+            return remaining == 0;
+        }
+        #[cfg(not(target_os = "linux"))]
+        let (view, clip) = match &self.target {
+            PlacementTarget::Page(view) => (view, None),
+            PlacementTarget::Clip(view, clip) => (view, Some(&**clip)),
+            #[cfg(test)]
+            PlacementTarget::Recorded { .. } => unreachable!(),
+        };
+        #[cfg(target_os = "windows")]
+        return windows::clip_overlay(view, clip, _hole.map(|hole| hole.physical));
+        #[cfg(target_os = "macos")]
+        macos::clip_overlay(view, clip, _size, _hole.map(|hole| hole.logical));
+        #[cfg(not(target_os = "windows"))]
+        true
+    }
+
+    /// Retry the latest geometry directly, even when GPUI reuses the pane or the last toast has gone.
+    /// Three immediate attempts, then one timer at a time, as for a failed menu region.
+    #[cfg(any(target_os = "windows", test))]
+    fn retry_clip(self: &Rc<Self>, window: &Window, cx: &mut gpui::App) {
+        let failures = self.retry.failures.get().saturating_add(1);
+        self.retry.failures.set(failures);
+        let owner = window.window_handle();
+        if self.retry.queued.replace(Some(owner)) == Some(owner) {
+            return;
+        }
+        let child = Rc::downgrade(self);
+        let retry = move |window: &mut Window, cx: &mut gpui::App| {
+            let Some(child) = child.upgrade() else { return };
+            if child.retry.queued.get() == Some(owner) {
+                child.retry.queued.set(None);
+                if child.retry.failures.get() > 0 {
+                    child.update_clip(window, cx);
+                }
+            }
+        };
+        if failures <= 3 {
+            window.on_next_frame(retry);
+        } else {
+            let timer = cx.background_executor().timer(std::time::Duration::from_millis(150));
+            cx.spawn(async move |cx| {
+                timer.await;
+                let _ = owner.update(cx, |_, window, cx| retry(window, cx));
+            }).detach();
+        }
+    }
+}
+
+/// The opaque parts of an AppKit mask. The notebook find widget and a notification can overlap.
+#[cfg(any(target_os = "macos", test))]
+fn mask_parts(size: Size<Pixels>, holes: [Option<Bounds<Pixels>>; 2]) -> Vec<Bounds<Pixels>> {
+    use gpui::point;
+
+    let mut parts = vec![Bounds::new(Default::default(), size)];
+    for hole in holes.into_iter().flatten() {
+        let mut next = Vec::new();
+        for part in parts {
+            let cut = part.intersect(&hole);
+            if cut.is_empty() {
+                next.push(part);
+                continue;
+            }
+            let strips = [
+                Bounds::from_corners(part.origin, point(part.right(), cut.top())),
+                Bounds::from_corners(point(part.left(), cut.top()), cut.bottom_left()),
+                Bounds::from_corners(cut.top_right(), point(part.right(), cut.bottom())),
+                Bounds::from_corners(point(part.left(), cut.bottom()), part.bottom_right()),
+            ];
+            next.extend(strips.into_iter().filter(|strip| !strip.is_empty()));
+        }
+        parts = next;
+    }
+    parts
 }
 
 /// The host page and its sibling resources. A Windows checkout reads the copy patched by build-exthost.
@@ -244,14 +502,14 @@ impl Webview {
     pub(crate) fn for_focus_test(id: &str, got_focus: Rc<std::cell::Cell<Option<u64>>>, keyboard: Rc<std::cell::Cell<bool>>) -> Self {
         let native = Native::for_focus_test(got_focus, keyboard);
         let resources = Rc::new(Resources::new(id, id, "", PathBuf::new(), Vec::new(), futures::channel::mpsc::unbounded().0));
-        Self { native, resources, pending: None }
+        Self { native, placement: OnceCell::new(), resources, pending: None }
     }
 
     /// A hidden webview over `window` loading the host page; `origin` is the webview's `this.origin`, the salt of its host name.
     pub fn new(window: &gpui::Window, id: &str, origin: &str, extension_id: &str, pre_dir: PathBuf, roots: Vec<files::Resource>, events: UnboundedSender<WebviewEvent>) -> Self {
         let resources = Rc::new(Resources::new(id, origin, extension_id, pre_dir, roots, events));
         let native = Native::new(window, resources.clone(), resources.host_url.to_string());
-        Webview { native, resources, pending: Some(Vec::new()) }
+        Webview { native, placement: OnceCell::new(), resources, pending: Some(Vec::new()) }
     }
 
     /// `new`, drawn as an element of the window's content where GPUI composites native views (macOS): the body paints
@@ -267,7 +525,7 @@ impl Webview {
             let _ = cx;
             Native::new(window, resources.clone(), url)
         };
-        Webview { native, resources, pending: Some(Vec::new()) }
+        Webview { native, placement: OnceCell::new(), resources, pending: Some(Vec::new()) }
     }
 
     /// The element that shows a webview made by `new_element` on macOS.
@@ -360,6 +618,16 @@ impl Webview {
     /// The native view, for `place` from a paint callback.
     pub fn view(&self) -> View {
         self.native.view()
+    }
+
+    /// The native placement survives cached part frames but never keeps the webview alive through its overlay.
+    pub(crate) fn placement(&self, overlay: &Rc<Overlay>, clip: Option<&Retained<ClipView>>) -> Rc<Placement> {
+        self.placement.get_or_init(|| {
+            overlay.register(match clip {
+                Some(clip) => PlacementTarget::Clip(self.view(), clip.clone()),
+                None => PlacementTarget::Page(self.view()),
+            })
+        }).clone()
     }
 
     pub(crate) fn id(&self) -> &str {
@@ -1180,6 +1448,61 @@ const FIND_SCRIPT: &str = r#"(theme, icons, labels) => {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn notifications_retry_the_latest_region_on_a_cached_page_even_after_dismissal(cx: &mut gpui::TestAppContext) {
+        use gpui::{point, px, size};
+        use std::time::Duration;
+
+        let cx = cx.add_empty_window();
+        let overlay = Rc::new(Overlay::default());
+        let page = Placement::recorded(&overlay);
+        let PlacementTarget::Recorded { reject } = &page.target else { unreachable!() };
+        let frame = Bounds::new(point(px(10.), px(20.)), size(px(500.), px(400.)));
+        let first = Bounds::new(point(px(150.), px(300.)), size(px(350.), px(100.)));
+        let latest = Bounds::new(point(px(150.), px(30.)), first.size);
+        cx.update(|window, cx| {
+            page.place(window, frame, cx);
+            reject.set(4);
+            overlay.set(window, Some(first), cx);
+        });
+        for _ in 0..3 {
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+        }
+        assert_eq!(page.applied_hole(), None, "a rejected write is never cached");
+        assert_eq!(page.retry.failures.get(), 4);
+        cx.update(|window, cx| overlay.set(window, Some(latest), cx));
+        assert_eq!(page.applied_hole(), None, "only one delayed retry is outstanding");
+        cx.executor().advance_clock(Duration::from_millis(150));
+        cx.run_until_parked();
+        assert_eq!(page.applied_hole(), Some(latest - frame.origin));
+
+        reject.set(1);
+        cx.update(|window, cx| overlay.set(window, None, cx));
+        assert_eq!(page.applied_hole(), Some(latest - frame.origin));
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        assert_eq!(page.applied_hole(), None);
+        assert_eq!(page.retry.failures.get(), 0);
+        assert!(page.retry.queued.get().is_none());
+    }
+
+    #[test]
+    fn notifications_and_notebook_find_leave_the_rest_of_the_clip_visible() {
+        use gpui::{point, px, size};
+        let clip = size(px(120.), px(100.));
+        let find = Bounds::new(point(px(70.), px(0.)), size(px(50.), px(35.)));
+        let toast = Bounds::new(point(px(50.), px(20.)), size(px(60.), px(60.)));
+        for holes in [[Some(find), Some(toast)], [Some(find), None], [None, Some(toast)], [None, None]] {
+            let parts = mask_parts(clip, holes);
+            for x in 0..120 {
+                for y in 0..100 {
+                    let p = point(px(x as f32 + 0.5), px(y as f32 + 0.5));
+                    let visible = !holes.iter().flatten().any(|hole| hole.contains(&p));
+                    assert_eq!(parts.iter().filter(|part| part.contains(&p)).count(), usize::from(visible), "{p:?} with {holes:?}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn recreated_page_with_same_panel_handle_does_not_own_the_menu() {

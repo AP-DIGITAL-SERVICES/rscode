@@ -3,6 +3,7 @@
 //! of notificationsCommands.ts, over the model of notifications.rs.
 
 use std::collections::{HashMap, VecDeque};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use futures::channel::oneshot;
@@ -51,6 +52,8 @@ const SOURCE_FILTER_KEY: &str = "notifications.perSourceDoNotDisturbMode";
 pub(crate) struct NotificationsUi {
     pub model: Notifications,
     pub center_visible: bool,
+    /// The one list GPUI draws, in its window's coordinates, for native children underneath.
+    pub(super) overlay: Rc<crate::webview::Overlay>,
     /// Newest first; a toast past `MAX_TOASTS` waits hidden until one above it goes.
     toasts: Vec<Toast>,
     /// Prefix that fits the viewport. Hidden entries stay in the center and can reappear after resize.
@@ -69,7 +72,10 @@ pub(crate) struct NotificationsUi {
     pub(super) focused: Option<u64>,
     hovered: Option<u64>,
     pub(super) focus: FocusHandle,
-    purge: Option<Task<()>>,
+    /// The active webview editor eligible to regain focus when the list closes.
+    pub(super) webview_to_return: Option<super::webview_panels::NotificationWebview>,
+    /// One wake-up for the earliest deadline, shared across animation frames.
+    purge: Option<(Instant, Task<()>)>,
     /// The open dropdown's items, command and arguments, run by the `_notifications.menuItem.<index>` commands.
     menu_items: Vec<(String, Vec<Value>)>,
     menu_slots: usize,
@@ -95,6 +101,7 @@ impl NotificationsUi {
         NotificationsUi {
             model: Notifications::default(),
             center_visible: false,
+            overlay: Rc::default(),
             toasts: Vec::new(),
             shown: 0,
             new_toasts: Vec::new(),
@@ -106,6 +113,7 @@ impl NotificationsUi {
             focused: None,
             hovered: None,
             focus: cx.focus_handle(),
+            webview_to_return: None,
             purge: None,
             menu_items: Vec::new(),
             menu_slots: 0,
@@ -119,6 +127,14 @@ impl NotificationsUi {
 
     pub fn toast_shown(&self, key: u64) -> bool {
         self.toasts.iter().take(self.shown).any(|toast| toast.key == key)
+    }
+
+    fn clear_toasts(&mut self) {
+        self.toasts.clear();
+        self.shown = 0;
+        self.new_toasts.clear();
+        self.hovered = None;
+        self.purge = None;
     }
 
     pub(crate) fn generation(&self) -> u64 {
@@ -305,7 +321,6 @@ impl Workbench {
         if !ui.center_visible && ui.unread > 0 {
             ui.unread -= 1;
         }
-        let had_focus = ui.focus.is_focused(window);
         ui.new_toasts.retain(|toast| *toast != key);
         if let Some(index) = ui.toasts.iter().position(|toast| toast.key == key) {
             ui.toasts.remove(index);
@@ -321,10 +336,8 @@ impl Workbench {
                 ui.center_visible = false;
             }
         }
-        let center_or_toasts = ui.center_visible || !ui.toasts.is_empty();
-        if had_focus && !center_or_toasts {
-            ui.focused = None;
-            window.focus(&self.editor_focus, cx);
+        if !ui.center_visible && ui.toasts.is_empty() && ui.new_toasts.is_empty() {
+            self.return_notification_focus(window, cx);
         }
         cx.notify();
     }
@@ -357,13 +370,39 @@ impl Workbench {
         }
     }
 
+    fn focus_notifications(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.notifications.focus.is_focused(window) {
+            self.notifications.webview_to_return = self.borrow_notification_webview(window, cx);
+            window.focus(&self.notifications.focus, cx);
+        }
+    }
+
+    /// notificationsCenter.ts and notificationsToasts.ts return focus to the editor group only when
+    /// the list still owns it. A native page has its own keyboard, separate from the text editor's.
+    fn return_notification_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.notifications.focused = None;
+        let previous = self.notifications.webview_to_return.take();
+        if !self.notifications.focus.is_focused(window) {
+            return;
+        }
+        // focus_group can activate a different window. Dismissal may only target the current one.
+        if !window.is_window_active() || !window.is_visible() || self.auxiliary_part_of_window(window) != self.auxiliary_windows.active()
+            || self.group_window(self.editors.id) != Some(window.window_handle())
+        {
+            window.blur(cx);
+        } else if !self.restore_notification_webview(previous, window, cx) {
+            window.focus(&self.editor_focus, cx);
+        }
+    }
+
     fn show_notifications_center(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.hide_toasts(window, cx);
         let ui = &mut self.notifications;
+        // Transfer a focused toast to the center without briefly focusing the page in between.
+        ui.clear_toasts();
         ui.center_visible = true;
         ui.unread = 0;
         ui.focused = ui.model.items.first().map(|item| item.key);
-        window.focus(&ui.focus, cx);
+        self.focus_notifications(window, cx);
         cx.notify();
     }
 
@@ -374,10 +413,7 @@ impl Workbench {
         }
         ui.center_visible = false;
         ui.unread = 0;
-        if ui.focus.is_focused(window) {
-            ui.focused = None;
-            window.focus(&self.editor_focus, cx);
-        }
+        self.return_notification_focus(window, cx);
         cx.notify();
     }
 
@@ -393,13 +429,9 @@ impl Workbench {
     /// `NotificationsToasts.hide`: every toast goes; the notifications stay in the center.
     fn hide_toasts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let ui = &mut self.notifications;
-        let had_focus = ui.focus.is_focused(window) && !ui.center_visible;
-        ui.toasts.clear();
-        ui.shown = 0;
-        ui.new_toasts.clear();
-        if had_focus {
-            ui.focused = None;
-            window.focus(&self.editor_focus, cx);
+        ui.clear_toasts();
+        if !ui.center_visible {
+            self.return_notification_focus(window, cx);
         }
         cx.notify();
     }
@@ -410,7 +442,7 @@ impl Workbench {
         let index = ui.focused.and_then(|key| visible.iter().position(|toast| *toast == key));
         let Some(key) = pick(&visible, index) else { return };
         ui.focused = Some(key);
-        window.focus(&ui.focus, cx);
+        self.focus_notifications(window, cx);
         cx.notify();
     }
 
@@ -468,15 +500,18 @@ impl Workbench {
     /// Turns new notifications into toasts and removes the toasts whose timeout ended (`purgeNotification`):
     /// never a sticky one, the focused one or the one under the pointer.
     fn sync_toasts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let now = Instant::now();
-        let active = window.is_window_active();
         let ui = &mut self.notifications;
+        if ui.new_toasts.is_empty() && ui.toasts.is_empty() {
+            ui.purge = None;
+            return;
+        }
+        let now = cx.background_executor().now();
+        let active = window.is_window_active();
         for key in std::mem::take(&mut ui.new_toasts) {
             let Some(item) = ui.model.item(key) else { continue };
             ui.toasts.insert(0, Toast { key, timer: PurgeTimer::Running(now + purge_timeout(item.severity)) });
         }
         let focused = ui.focus.is_focused(window).then_some(ui.focused).flatten();
-        let mut removed = false;
         let model = &ui.model;
         ui.toasts.retain_mut(|toast| {
             let Some(item) = model.item(toast.key) else { return false };
@@ -486,31 +521,50 @@ impl Workbench {
                     toast.timer = timer;
                     true
                 }
-                None => {
-                    removed = true;
-                    false
-                }
+                None => false,
             }
         });
-        if removed && ui.toasts.is_empty() && ui.focus.is_focused(window) && !ui.center_visible {
-            ui.focused = None;
-            window.focus(&self.editor_focus, cx);
-        }
         let next = ui.toasts.iter().filter_map(|toast| match toast.timer {
             PurgeTimer::Running(deadline) => Some(deadline),
             PurgeTimer::WaitingForFocus => None,
         }).min();
-        ui.purge = next.map(|deadline| {
-            cx.spawn(async move |workbench, cx| {
-                cx.background_executor().timer(deadline.saturating_duration_since(Instant::now())).await;
-                let _ = workbench.update(cx, |_, cx| cx.notify());
-            })
-        });
+        if ui.purge.as_ref().map(|(deadline, _)| *deadline) != next {
+            ui.purge = next.map(|deadline| {
+                let timer = cx.background_executor().timer(deadline.saturating_duration_since(now));
+                let task = cx.spawn(async move |workbench, cx| {
+                    timer.await;
+                    let _ = workbench.update(cx, |workbench, cx| {
+                        workbench.notifications.purge = None;
+                        cx.notify();
+                    });
+                });
+                (deadline, task)
+            });
+        }
     }
 
     /// The toasts above the status bar, newest on top, and the center when it shows.
     pub(super) fn notifications_widget(&mut self, viewport: Size<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.sync_toasts(window, cx);
+        let Some(list) = self.notification_list(viewport, window, cx) else {
+            self.notifications.overlay.set(window, None, cx);
+            if self.notifications.focused.is_some() || self.notifications.focus.is_focused(window) {
+                self.return_notification_focus(window, cx);
+            }
+            return None;
+        };
+        if crate::webview::DRAWN_BY_GPUI && !cfg!(test) {
+            return Some(list);
+        }
+        // Use the laid-out list, including its position, margins and expanded rows. A passive toast must
+        // leave the page and its keyboard in place, even when it overlaps a native child (rscode#1489).
+        let overlay = self.notifications.overlay.clone();
+        Some(div().absolute().inset_0().child(list).on_children_prepainted(move |bounds, window, cx| {
+            overlay.set(window, bounds.first().copied(), cx);
+        }).into_any_element())
+    }
+
+    fn notification_list(&mut self, viewport: Size<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let position = self.notifications_position();
         let modern = self.modern_ui();
         let radius = if modern { 8. } else { 4. };
@@ -547,12 +601,9 @@ impl Workbench {
         if ui.focused.is_some_and(|key| !ui.toast_shown(key)) {
             ui.focused = count.checked_sub(1).map(|index| visible[index].0);
         }
-        let Some(last) = count.checked_sub(1) else {
-            if ui.focus.is_focused(window) {
-                window.focus(&self.editor_focus, cx);
-            }
-            return None;
-        };
+        // The wrapper returns focus to the previous native page or editor
+        // whenever no list is drawn, including a resize below one toast.
+        let last = count.checked_sub(1)?;
         let animate = !self.is_motion_reduced();
         let toasts = visible.into_iter().take(count).enumerate().filter_map(|(index, (key, row))| {
             let item = self.notifications.model.item(key)?.clone();
@@ -607,6 +658,9 @@ impl Workbench {
             .flex_col()
             .occlude()
             .track_focus(&self.notifications.focus)
+            // Rows explicitly borrow focus on a left press. The 4px gaps and margins have no row to
+            // focus, so suppress track_focus's automatic focus transfer for unhandled presses.
+            .on_any_mouse_down(|_, window, _| window.prevent_default())
             .children(toasts);
         Some(self.place_notifications(container, position, true, window).into_any_element())
     }
@@ -694,6 +748,7 @@ impl Workbench {
         }).collect::<Vec<_>>();
         div()
             .id("notifications-center")
+            .debug_selector(|| "notifications-center".into())
             .w(px(WIDTH + 2.))
             .border_1()
             .border_color(self.color("notificationCenter.border"))
@@ -707,6 +762,8 @@ impl Workbench {
             .role(gpui::Role::List)
             .aria_label(crate::nls::localize_key(Some("vs/workbench/browser/parts/notifications/notificationsList#notificationsList"), "Notifications List").into_owned())
             .track_focus(&self.notifications.focus)
+            // Only a row press borrows focus. A press on the header must not revive an old page's return.
+            .on_any_mouse_down(|_, window, _| window.prevent_default())
             .child(header)
             .child(self.scrollable("notifications-center-list", None, div().id("notifications-center-list").children(rows), cx).h(px(list_height)))
     }
@@ -782,7 +839,7 @@ impl Workbench {
             .rounded(px(4.))
             .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, _: &MouseDownEvent, window, cx| {
                 workbench.notifications.focused = Some(key);
-                window.focus(&workbench.notifications.focus, cx);
+                workbench.focus_notifications(window, cx);
                 cx.notify();
             }))
             .on_click(cx.listener(move |workbench, event: &ClickEvent, _, cx| {
@@ -1166,7 +1223,7 @@ fn next_purge_timer(timer: PurgeTimer, now: Instant, active: bool, kept: bool, t
     match timer {
         PurgeTimer::WaitingForFocus if active => Some(PurgeTimer::Running(now + timeout)),
         PurgeTimer::Running(deadline) if deadline <= now && !active => Some(PurgeTimer::WaitingForFocus),
-        PurgeTimer::Running(deadline) if deadline <= now && kept => Some(PurgeTimer::Running(deadline + timeout)),
+        PurgeTimer::Running(deadline) if deadline <= now && kept => Some(PurgeTimer::Running(now + timeout)),
         PurgeTimer::Running(deadline) if deadline <= now => None,
         timer => Some(timer),
     }

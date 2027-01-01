@@ -12,7 +12,7 @@ use std::rc::Rc;
 use std::sync::OnceLock;
 
 use block2::RcBlock;
-use gpui::{App, Bounds, FocusHandle, Focusable, NativeView, Pixels, Window};
+use gpui::{App, Bounds, FocusHandle, Focusable, NativeView, Pixels, Size, Window};
 pub use objc2::rc::Retained;
 use objc2::rc::Weak;
 use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, NSObject, NSObjectProtocol, ProtocolObject, Sel};
@@ -287,9 +287,23 @@ define_class!(
     #[unsafe(super(WKWebView))]
     #[thread_kind = MainThreadOnly]
     #[name = "CodeGpuiWebView"]
+    #[ivars = Cell<Option<NSRect>>]
     struct EscapeConsumingWebView;
 
     impl EscapeConsumingWebView {
+        #[unsafe(method(hitTest:))]
+        fn hit_test(&self, point: NSPoint) -> *mut NSView {
+            if let Some(hole) = self.ivars().get() {
+                // SAFETY: AppKit is hit testing this live view in its superview's coordinates.
+                let local = self.convertPoint_fromView(point, unsafe { self.superview() }.as_deref());
+                if page_hole_contains(hole, self.bounds(), self.isFlipped(), local) {
+                    return std::ptr::null_mut();
+                }
+            }
+            // SAFETY: WKWebView implements hitTest: with a non-owning (+0) result, in these coordinates.
+            unsafe { msg_send![super(self), hitTest: point] }
+        }
+
         #[unsafe(method(cancelOperation:))]
         fn cancel_operation(&self, sender: Option<&AnyObject>) {
             // SAFETY: `fullscreenState` is a WKWebView getter, on the main thread (`thread_kind = MainThreadOnly`).
@@ -356,7 +370,7 @@ fn web_view(window: &Window, resources: Rc<Resources>, url: String, page_focus: 
             content.addUserScript(&script);
         }
     }
-    let view = EscapeConsumingWebView::alloc(mtm).set_ivars(());
+    let view = EscapeConsumingWebView::alloc(mtm).set_ivars(Cell::default());
     // SAFETY: `initWithFrame:configuration:` is WKWebView's designated initializer, on the main thread (`mtm`); the view copies `configuration`.
     let view: Retained<EscapeConsumingWebView> = unsafe { msg_send![super(view), initWithFrame: NSRect::ZERO, configuration: &*configuration] };
     let view: View = view.into_super();
@@ -445,14 +459,36 @@ pub fn place(view: &NSView, window: &Window, bounds: Bounds<Pixels>, _cx: &mut A
     }
 }
 
+/// Mask both drawing and input on the outermost native view. The WKWebView stays in the responder chain.
+pub(super) fn clip_overlay(view: &View, clip: Option<&ClipView>, size: Size<Pixels>, hole: Option<Bounds<Pixels>>) {
+    if let Some(clip) = clip {
+        clip.ivars().overlay.set(hole);
+        set_mask(clip, size, [clip.ivars().find.get().map(|(hole, _)| hole), hole]);
+    } else if let Some(page) = view.downcast_ref::<EscapeConsumingWebView>() {
+        page.ivars().set(hole.map(ns_rect));
+        set_mask(page, size, [None, hole]);
+    }
+}
+
+fn inside(rect: NSRect, point: NSPoint) -> bool {
+    point.x >= rect.origin.x && point.y >= rect.origin.y && point.x < rect.origin.x + rect.size.width && point.y < rect.origin.y + rect.size.height
+}
+
+/// GPUI measures the hole from the top left. AppKit's local view coordinates start at the bounds
+/// origin, and on an unflipped view run from bottom to top.
+fn page_hole_contains(hole: NSRect, bounds: NSRect, flipped: bool, local: NSPoint) -> bool {
+    let y = local.y - bounds.origin.y;
+    inside(hole, NSPoint::new(local.x - bounds.origin.x, if flipped { y } else { bounds.size.height - y }))
+}
+
 /// The notebook's back layer webview (backLayerWebView.ts) lies behind the cells upstream; here it floats over GPUI's
 /// layer, so a clip view holds it: it shows the webview inside the notebook list only, and presses reach the
 /// webview over its outputs and markdown previews only, GPUI's cells everywhere else.
 pub struct ClipState {
     panels: Rc<OpenPanels>,
     hit_rects: RefCell<Vec<NSRect>>,
-    /// A GPUI widget over the clip (the notebook find widget): neither drawn over nor pressed, with the clip's size.
-    hole: std::cell::Cell<Option<(NSRect, NSSize)>>,
+    find: Cell<Option<(Bounds<Pixels>, Size<Pixels>)>>,
+    overlay: Cell<Option<Bounds<Pixels>>>,
 }
 
 define_class!(
@@ -473,8 +509,10 @@ define_class!(
         fn hit_test(&self, point: NSPoint) -> *mut NSView {
             // SAFETY: the clip view is GPUI's view's subview while it is hit tested.
             let local = self.convertPoint_fromView(point, unsafe { self.superview() }.as_deref());
-            let inside = |rect: &NSRect| local.x >= rect.origin.x && local.y >= rect.origin.y && local.x < rect.origin.x + rect.size.width && local.y < rect.origin.y + rect.size.height;
-            if !self.ivars().hit_rects.borrow().iter().any(inside) || self.ivars().hole.get().is_some_and(|(hole, _)| inside(&hole)) {
+            if !self.ivars().hit_rects.borrow().iter().any(|rect| inside(*rect, local))
+                || self.ivars().find.get().is_some_and(|(hole, _)| inside(ns_rect(hole), local))
+                || self.ivars().overlay.get().is_some_and(|hole| inside(ns_rect(hole), local))
+            {
                 return std::ptr::null_mut();
             }
             // SAFETY: NSView implements hitTest:, and `point` is in the superview's coordinates, as it takes it.
@@ -498,7 +536,7 @@ impl ClipView {
     pub fn new(window: &Window, webview: &Webview) -> Retained<Self> {
         let mtm = MainThreadMarker::new().expect("webviews live on the main thread");
         let panels = webview.native.ui.ivars().panels.clone();
-        let this = Self::alloc(mtm).set_ivars(ClipState { panels, hit_rects: RefCell::default(), hole: Cell::new(None) });
+        let this = Self::alloc(mtm).set_ivars(ClipState { panels, hit_rects: RefCell::default(), find: Cell::default(), overlay: Cell::default() });
         // SAFETY: initWithFrame: is NSView's designated initializer, on the object allocated above with its ivars set.
         let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: NSRect::ZERO] };
         this.setClipsToBounds(true);
@@ -519,50 +557,41 @@ impl ClipView {
             webview.setFrame(frame);
         }
         *self.ivars().hit_rects.borrow_mut() = hit_rects.into_iter().map(ns_rect).collect();
-        self.set_hole(hole.map(|hole| (ns_rect(hole), self.frame().size)));
+        let next = hole.map(|hole| (hole, bounds.size));
+        if self.ivars().find.replace(next) != next {
+            set_mask(self, bounds.size, [hole, self.ivars().overlay.get()]);
+        }
     }
+}
 
-    /// Masks the clip's layer to all of it but `hole`: the part above the hole's bottom left and right of it, and the
-    /// part below.
-    fn set_hole(&self, hole: Option<(NSRect, NSSize)>) {
-        if self.ivars().hole.get() == hole {
+fn set_mask(view: &NSView, size: Size<Pixels>, holes: [Option<Bounds<Pixels>>; 2]) {
+    view.setWantsLayer(true);
+    // SAFETY: CALayer and NSColor messages on the main thread. The view is layer-backed after setWantsLayer.
+    unsafe {
+        let layer: *mut AnyObject = msg_send![view, layer];
+        let Some(layer) = layer.as_ref() else { return };
+        if holes.iter().all(Option::is_none) {
+            let _: () = msg_send![layer, setMask: std::ptr::null_mut::<AnyObject>()];
             return;
         }
-        self.ivars().hole.set(hole);
-        self.setWantsLayer(true);
-        // SAFETY: CALayer and NSColor messages on the main thread; the view is layer-backed after `setWantsLayer`.
-        unsafe {
-            let layer: *mut objc2::runtime::AnyObject = msg_send![self, layer];
-            let Some(layer) = layer.as_ref() else { return };
-            let Some((hole, size)) = hole else {
-                let _: () = msg_send![layer, setMask: std::ptr::null_mut::<objc2::runtime::AnyObject>()];
-                return;
+        let flipped: Bool = msg_send![layer, isGeometryFlipped];
+        let class = AnyClass::get(c"CALayer").expect("QuartzCore is loaded with AppKit");
+        let mask: Retained<NSObject> = msg_send![class, layer];
+        let frame = ns_rect(Bounds::new(Default::default(), size));
+        let _: () = msg_send![&*mask, setFrame: frame];
+        let black: *mut AnyObject = msg_send![AnyClass::get(c"NSColor").expect("AppKit"), blackColor];
+        let color: CGColorRef = msg_send![black, CGColor];
+        for part in super::mask_parts(size, holes).into_iter().map(ns_rect) {
+            let part = match flipped.as_bool() {
+                true => part,
+                false => NSRect::new(NSPoint::new(part.origin.x, frame.size.height - part.origin.y - part.size.height), part.size),
             };
-            let flipped: Bool = msg_send![layer, isGeometryFlipped];
-            let class = AnyClass::get(c"CALayer").expect("QuartzCore is loaded with AppKit");
-            let mask: Retained<NSObject> = msg_send![class, layer];
-            let _: () = msg_send![&*mask, setFrame: NSRect::new(NSPoint::new(0., 0.), size)];
-            let black: *mut objc2::runtime::AnyObject = msg_send![AnyClass::get(c"NSColor").expect("AppKit"), blackColor];
-            let color: CGColorRef = msg_send![black, CGColor];
-            let bottom = hole.origin.y + hole.size.height;
-            let right = hole.origin.x + hole.size.width;
-            let parts = [
-                NSRect::new(NSPoint::new(0., 0.), NSSize::new(hole.origin.x.max(0.), bottom)),
-                NSRect::new(NSPoint::new(right, 0.), NSSize::new((size.width - right).max(0.), bottom)),
-                NSRect::new(NSPoint::new(0., bottom), NSSize::new(size.width, (size.height - bottom).max(0.))),
-            ];
-            for part in parts {
-                let part = match flipped.as_bool() {
-                    true => part,
-                    false => NSRect::new(NSPoint::new(part.origin.x, size.height - part.origin.y - part.size.height), part.size),
-                };
-                let sublayer: Retained<NSObject> = msg_send![class, layer];
-                let _: () = msg_send![&*sublayer, setFrame: part];
-                let _: () = msg_send![&*sublayer, setBackgroundColor: color];
-                let _: () = msg_send![&*mask, addSublayer: &*sublayer];
-            }
-            let _: () = msg_send![layer, setMask: &*mask];
+            let sublayer: Retained<NSObject> = msg_send![class, layer];
+            let _: () = msg_send![&*sublayer, setFrame: part];
+            let _: () = msg_send![&*sublayer, setBackgroundColor: color];
+            let _: () = msg_send![&*mask, addSublayer: &*sublayer];
         }
+        let _: () = msg_send![layer, setMask: &*mask];
     }
 }
 
@@ -1085,6 +1114,27 @@ mod tests {
     fn web_view_consumes_cancel_operation() {
         // class_copyMethodList only lists methods defined directly on the subclass.
         assert!(EscapeConsumingWebView::class().instance_methods().iter().any(|method| method.name() == sel!(cancelOperation:)));
+    }
+
+    #[test]
+    fn notification_hit_testing_uses_the_same_top_left_hole_on_both_appkit_axes() {
+        use super::{ClipView, NSPoint, NSRect, NSSize, page_hole_contains};
+
+        for class in [EscapeConsumingWebView::class(), ClipView::class()] {
+            assert!(class.instance_methods().iter().any(|method| method.name() == sel!(hitTest:)));
+        }
+        let bounds = NSRect::new(NSPoint::new(4., 7.), NSSize::new(500., 400.));
+        let hole = NSRect::new(NSPoint::new(100., 20.), NSSize::new(300., 50.));
+        for flipped in [true, false] {
+            let hit = |x, y| {
+                let local = NSPoint::new(x + 4., 7. + if flipped { y } else { 400. - y });
+                page_hole_contains(hole, bounds, flipped, local)
+            };
+            assert!(hit(100., 20.) && hit(399.5, 69.5));
+            assert!(!hit(99.5, 20.) && !hit(100., 19.5));
+            assert!(!hit(400., 20.) && !hit(100., 70.));
+            assert!(!hit(100., 380.), "the vertically mirrored point must still reach the page");
+        }
     }
 
     /// `<input type=file webkitdirectory>` picks folders only and a plain input files only, as Chromium's

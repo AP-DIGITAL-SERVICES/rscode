@@ -141,17 +141,24 @@ impl Host {
         self.menu_clip.update(open, frame, holes, |enabled| {
             // SAFETY: this live child belongs to the host on the window thread.
             let _ = unsafe { EnableWindow(self.hwnd, enabled) };
-        }, |holes| {
-            if holes.is_empty() {
-                // SAFETY: remove the system-owned region from this host's child.
-                return unsafe { SetWindowRgn(self.hwnd, None, true) } != 0;
-            }
-            let full = RECT { left: 0, top: 0, right: frame.right - frame.left, bottom: frame.bottom - frame.top };
-            set_region(self.hwnd, &[full], holes)
-        });
+        }, |holes| self.apply_region(frame, holes));
         if was_hidden != self.menu_clip.hidden.get() {
             self.sync_visibility();
         }
+    }
+
+    fn clip_notification(&self, hole: Option<RECT>) -> bool {
+        let Some(frame) = self.frame.get() else { return false };
+        self.menu_clip.update_notification(hole, |holes| self.apply_region(frame, holes))
+    }
+
+    fn apply_region(&self, frame: RECT, holes: &[RECT]) -> bool {
+        if holes.is_empty() {
+            // SAFETY: remove the system-owned region from this live host's child.
+            return unsafe { SetWindowRgn(self.hwnd, None, true) } != 0;
+        }
+        let full = RECT { left: 0, top: 0, right: frame.right - frame.left, bottom: frame.bottom - frame.top };
+        set_region(self.hwnd, &[full], holes)
     }
 
     /// A menu command can request focus before the next paint. Retry a transient clear
@@ -628,6 +635,77 @@ pub fn place(view: &View, window: &Window, bounds: Bounds<Pixels>, _cx: &mut gpu
     view.set_visible(true);
 }
 
+pub(super) type PhysicalRect = RECT;
+
+/// As for menus, round the absolute child and list independently before converting to child coordinates.
+pub(super) fn notification_cutout(scale: f32, frame: Bounds<Pixels>, list: Bounds<Pixels>) -> Option<PhysicalRect> {
+    // physical_at_scale gives a placed HWND at least one pixel even when there is no visible content.
+    if frame.is_empty() || list.is_empty() {
+        return None;
+    }
+    menu_cutout(physical_at_scale(scale, frame), physical_at_scale(scale, list))
+}
+
+/// Leave the WebView2 controller visible and focused. A window region excludes both painting and input.
+/// For a clipped page the parent HWND owns the input region, including the notebook find widget.
+pub(super) fn clip_overlay(view: &View, clip: Option<&ClipView>, hole: Option<PhysicalRect>) -> bool {
+    if view.closed.get() || view.hwnd.is_invalid() {
+        return true;
+    }
+    if let Some(clip) = clip {
+        clip.update_region(hole)
+    } else {
+        view.clip_notification(hole)
+    }
+}
+
+/// Each writer contributes holes to the same window region. A passive notification never disables
+/// the child or changes menu focus. Only successful writes become the other writer's starting point.
+fn with_notification(holes: &[RECT], notice: Option<RECT>, apply: impl FnOnce(&[RECT]) -> bool) -> bool {
+    let Some(notice) = notice else { return apply(holes) };
+    match holes {
+        [] => apply(&[notice]),
+        [one] => apply(&[*one, notice]),
+        _ => {
+            let mut combined = Vec::with_capacity(holes.len() + 1);
+            combined.extend_from_slice(holes);
+            combined.push(notice);
+            apply(&combined)
+        }
+    }
+}
+
+type ClipShape = (Vec<RECT>, Option<RECT>);
+
+#[derive(Default)]
+struct ClipRegion {
+    /// Hit rectangles and notebook find widget accepted by Windows, and the most recent request.
+    shape: Option<ClipShape>,
+    pending: Option<ClipShape>,
+    notification: Option<RECT>,
+}
+
+impl ClipRegion {
+    fn request(&mut self, shape: ClipShape) {
+        self.pending = (self.shape.as_ref() != Some(&shape)).then_some(shape);
+    }
+
+    fn update(&mut self, notice: Option<RECT>, apply: impl FnOnce(&[RECT], &[RECT]) -> bool) -> bool {
+        let Some((rects, find)) = self.pending.as_ref().or(self.shape.as_ref()) else { return false };
+        if self.pending.is_none() && self.notification == notice {
+            return true;
+        }
+        if !with_notification(find.as_slice(), notice, |holes| apply(rects, holes)) {
+            return false;
+        }
+        if let Some(shape) = self.pending.take() {
+            self.shape = Some(shape);
+        }
+        self.notification = notice;
+        true
+    }
+}
+
 /// The notebook's back layer webview (backLayerWebView.ts) lies behind the cells upstream; here it floats over GPUI's
 /// layer, so a clip window holds it: it shows the webview inside the notebook list only, and over its outputs and
 /// markdown previews only, where presses reach it; GPUI's cells show and take presses everywhere else. One window
@@ -637,17 +715,24 @@ pub struct ClipView {
     /// GPUI's window, which gets the webview's host back on `remove`.
     parent: HWND,
     host: Rc<Host>,
-    /// The region last set: the hit rects and the hole, in clip coordinates.
-    shape: RefCell<Option<(Vec<RECT>, Option<RECT>)>>,
+    region: RefCell<ClipRegion>,
+    visible: Cell<bool>,
+    removed: Cell<bool>,
 }
 
 impl ClipView {
+    pub(super) fn belongs_to(&self, window: &Window) -> bool {
+        !self.removed.get() && self.parent == gpui_hwnd(window)
+    }
+
     pub fn hide(&self) {
+        self.visible.set(false);
         // SAFETY: the clip window is this clip view's.
         let _ = unsafe { ShowWindow(self.hwnd, SW_HIDE) };
     }
 
     pub fn remove(&self) {
+        self.removed.set(true);
         // SAFETY: the host and clip windows are alive; the host goes back to GPUI's window so destroying the clip
         // leaves it to its webview's drop.
         unsafe {
@@ -666,25 +751,44 @@ impl ClipView {
         let _ = unsafe { SetParent(host.hwnd, Some(hwnd)) };
         host.frame.set(None);
         host.set_visible(true);
-        Rc::new(ClipView { hwnd, parent, host: host.clone(), shape: RefCell::default() })
+        Rc::new(ClipView { hwnd, parent, host: host.clone(), region: RefCell::default(), visible: Cell::new(false), removed: Cell::new(false) })
     }
 
     /// Shows the clip over `bounds` in GPUI window coordinates, its webview at `webview` (relative to the clip's
     /// origin, as `hit_rects` are).
     pub fn place(&self, webview: &View, window: &Window, bounds: Bounds<Pixels>, webview_frame: Bounds<Pixels>, hit_rects: Vec<Bounds<Pixels>>, hole: Option<Bounds<Pixels>>, _cx: &mut gpui::App) {
+        self.visible.set(true);
         let frame = physical(window, bounds);
         // SAFETY: the clip window is this clip view's.
         unsafe {
             let _ = SetWindowPos(self.hwnd, None, frame.left, frame.top, frame.right - frame.left, frame.bottom - frame.top, SWP_NOACTIVATE | SWP_NOZORDER);
-            let _ = ShowWindow(self.hwnd, SW_SHOWNA);
         }
         webview.move_to(physical(window, webview_frame));
         let rects: Vec<RECT> = hit_rects.into_iter().map(|rect| physical(window, rect)).collect();
         let hole = hole.map(|hole| physical(window, hole));
-        let changed = self.shape.borrow().as_ref() != Some(&(rects.clone(), hole));
-        if changed && set_region(self.hwnd, &rects, hole.as_slice()) {
-            *self.shape.borrow_mut() = Some((rects, hole));
+        // Placement::update_clip applies the list shape and the current notification together.
+        self.region.borrow_mut().request((rects, hole));
+        if !self.pending_region() {
+            // SAFETY: this clip still owns its child window and its accepted shape.
+            let _ = unsafe { ShowWindow(self.hwnd, SW_SHOWNA) };
         }
+    }
+
+    pub(super) fn pending_region(&self) -> bool {
+        !self.removed.get() && self.region.borrow().pending.is_some()
+    }
+
+    fn update_region(&self, notice: Option<RECT>) -> bool {
+        if self.removed.get() {
+            return true;
+        }
+        let pending = self.pending_region();
+        let accepted = self.region.borrow_mut().update(notice, |rects, holes| set_region(self.hwnd, rects, holes));
+        if pending && self.visible.get() {
+            // SAFETY: the clip has not been removed. A failed list shape must not cover unowned rows.
+            let _ = unsafe { ShowWindow(self.hwnd, if accepted { SW_SHOWNA } else { SW_HIDE }) };
+        }
+        accepted
     }
 }
 
@@ -702,6 +806,7 @@ struct MenuClip {
     menu_return: Cell<bool>,
     delayed_retry: Cell<bool>,
     region: RefCell<Option<(RECT, Vec<RECT>)>>,
+    notification: Cell<Option<RECT>>,
 }
 
 impl MenuClip {
@@ -753,13 +858,23 @@ impl MenuClip {
         matches!(self.failures.get(), 1..=3)
     }
 
+    fn update_notification(&self, notice: Option<RECT>, apply: impl FnOnce(&[RECT]) -> bool) -> bool {
+        let region = self.region.borrow();
+        let menus = region.as_ref().map_or(&[][..], |(_, holes)| holes.as_slice());
+        if !with_notification(menus, notice, apply) {
+            return false;
+        }
+        self.notification.set(notice);
+        true
+    }
+
     fn update(&self, open: bool, frame: RECT, holes: impl Iterator<Item = RECT>, enable: impl FnOnce(bool), apply: impl FnOnce(&[RECT]) -> bool) {
         if open {
             self.cancel_focus();
         }
         let next = open.then(|| (frame, holes.collect::<Vec<_>>())).filter(|(_, holes)| !holes.is_empty());
         let changed = *self.region.borrow() != next;
-        let failed = changed && !apply(next.as_ref().map_or(&[], |(_, holes)| holes.as_slice()));
+        let failed = changed && !with_notification(next.as_ref().map_or(&[], |(_, holes)| holes.as_slice()), self.notification.get(), apply);
         // A failed clear still leaves a native hole. Do not expose it or accept input through it.
         self.hidden.set(failed);
         let clearing = failed && next.is_none();
@@ -875,6 +990,127 @@ mod tests {
         };
         assert!(!fixture.region.is_invalid());
         fixture
+    }
+
+    #[gpui::test]
+    fn notifications_round_the_child_and_list_separately_at_fractional_scale(cx: &mut gpui::TestAppContext) {
+        use crate::webview::{Overlay, Placement};
+
+        let fixture = fixture();
+        let host = Rc::new(Host::new(fixture.parent));
+        let cx = cx.add_empty_window();
+        cx.simulate_scale_factor_change(1.25);
+        cx.run_until_parked();
+        let overlay = Rc::new(Overlay::default());
+        let page = Placement::recorded(&overlay);
+        // The same 2px logical offset yields 5 - 3 = 2, then 3 - 0 = 3 physical pixels.
+        for (origin, edge) in [(2., 2), (0., 3)] {
+            let frame = Bounds::new(point(px(origin), px(origin)), size(px(80.), px(80.)));
+            let list = Bounds::new(point(px(origin + 2.), px(origin + 2.)), size(px(8.), px(12.)));
+            let hole = cx.update(|window, cx| {
+                overlay.set(window, Some(list), cx);
+                page.place(window, frame, cx);
+                page.applied.get().unwrap().1.physical
+            });
+            assert_eq!(hole, RECT { left: edge, top: edge, right: edge + 10, bottom: edge + 15 });
+            host.move_to(physical_at_scale(1.25, frame));
+            assert!(clip_overlay(&host, None, Some(hole)));
+            // SAFETY: the fixture owns the live child and the region receiving the copy on this thread.
+            unsafe {
+                assert_eq!(GetWindowRgn(host.hwnd, fixture.region), COMPLEXREGION);
+                assert!(PtInRegion(fixture.region, edge - 1, edge).as_bool());
+                assert!(!PtInRegion(fixture.region, edge, edge).as_bool());
+                assert!(!PtInRegion(fixture.region, edge + 9, edge + 14).as_bool());
+                assert!(PtInRegion(fixture.region, edge + 10, edge).as_bool());
+            }
+        }
+    }
+
+    #[test]
+    fn menu_and_notification_share_one_child_region_in_either_dismissal_order() {
+        let fixture = fixture();
+        let host = Host::new(fixture.parent);
+        host.move_to(RECT { left: 40, top: 20, right: 240, bottom: 220 });
+        let notice = RECT { left: 100, top: 120, right: 150, bottom: 180 };
+        let menu = Bounds::new(point(px(30.), px(30.)), size(px(30.), px(30.)));
+        // SAFETY: the fixture owns the child and the region receiving the copy on this thread.
+        let check = |menu_open: bool, toast_visible: bool| unsafe {
+            assert_eq!(IsWindowEnabled(host.hwnd).as_bool(), !menu_open);
+            let region = GetWindowRgn(host.hwnd, fixture.region);
+            if menu_open || toast_visible {
+                assert_eq!(region, COMPLEXREGION);
+                assert!(PtInRegion(fixture.region, 0, 0).as_bool());
+                assert_eq!(PtInRegion(fixture.region, 20, 40).as_bool(), !menu_open);
+                assert_eq!(PtInRegion(fixture.region, 100, 120).as_bool(), !toast_visible);
+            } else {
+                assert_eq!(region, RGN_ERROR, "the native region was removed");
+            }
+        };
+        assert!(host.clip_notification(Some(notice)));
+        check(false, true);
+        host.clip_menus_for_hwnd(fixture.parent, 2., &[menu]);
+        check(true, true);
+        host.clear_menu_after_dismissal();
+        check(false, true);
+        assert!(host.clip_notification(None));
+        check(false, false);
+
+        host.clip_menus_for_hwnd(fixture.parent, 2., &[menu]);
+        assert!(host.clip_notification(Some(notice)));
+        check(true, true);
+        assert!(host.clip_notification(None));
+        check(true, false);
+        host.clear_menu_after_dismissal();
+        check(false, false);
+    }
+
+    #[test]
+    fn rejected_notification_changes_preserve_the_region_used_by_the_next_menu() {
+        let clip = MenuClip::default();
+        let frame = RECT { right: 300, bottom: 200, ..RECT::default() };
+        let menu = RECT { left: 10, top: 10, right: 100, bottom: 100 };
+        let notice = RECT { left: 50, top: 60, right: 180, bottom: 190 };
+        assert!(!clip.update_notification(Some(notice), |_| false));
+        assert_eq!(clip.notification.get(), None);
+        assert!(clip.update_notification(Some(notice), |_| true));
+        assert!(!clip.update_notification(None, |holes| {
+            assert!(holes.is_empty());
+            false
+        }));
+        clip.update(true, frame, [menu].into_iter(), |_| {}, |holes| holes == [menu, notice]);
+        assert!(!clip.hidden.get() && clip.blocked.get());
+        assert!(!clip.update_notification(None, |holes| {
+            assert_eq!(holes, [menu]);
+            false
+        }));
+        clip.update(false, frame, std::iter::empty(), |_| {}, |holes| holes == [notice]);
+        assert!(!clip.blocked.get() && !clip.hidden.get());
+        assert!(clip.update_notification(None, |holes| holes.is_empty()));
+        assert_eq!(clip.notification.get(), None);
+    }
+
+    #[test]
+    fn rejected_notebook_regions_keep_the_accepted_shape_and_retry_with_find_and_notification() {
+        let mut region = ClipRegion::default();
+        let output = RECT { right: 300, bottom: 200, ..RECT::default() };
+        let moved = RECT { top: 15, ..output };
+        let find = RECT { left: 10, top: 10, right: 100, bottom: 100 };
+        let notice = RECT { left: 50, top: 60, right: 180, bottom: 190 };
+        region.request((vec![output], None));
+        assert!(!region.update(None, |_, _| false));
+        assert!(region.shape.is_none());
+        assert!(region.update(None, |rects, holes| rects == [output] && holes.is_empty()));
+        region.request((vec![moved], Some(find)));
+        assert!(!region.update(Some(notice), |_, _| false));
+        assert_eq!(region.shape, Some((vec![output], None)));
+        assert_eq!(region.notification, None);
+        assert!(region.update(Some(notice), |rects, holes| rects == [moved] && holes == [find, notice]));
+        assert_eq!(region.shape, Some((vec![moved], Some(find))));
+        assert!(region.pending.is_none());
+        assert!(!region.update(None, |_, _| false));
+        assert_eq!(region.notification, Some(notice));
+        assert!(region.update(None, |rects, holes| rects == [moved] && holes == [find]));
+        assert_eq!(region.notification, None);
     }
 
     #[test]

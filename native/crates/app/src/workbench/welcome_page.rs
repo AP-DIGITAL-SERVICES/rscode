@@ -1350,12 +1350,12 @@ impl Workbench {
     /// The box the step media webview is placed over.
     fn welcome_media_area(&self) -> Div {
         // `place` unhides the view: a covered one stays hidden.
-        let view = self.welcome.media.as_ref().filter(|_| !self.webview_covered()).map(|media| media.webview.view());
+        let view = self.welcome.media.as_ref().filter(|_| !self.webview_covered()).map(|media| media.webview.placement(&self.notifications.overlay, None));
         div().size_full().child(
             canvas(
                 move |bounds, window, cx| {
                     if let Some(view) = &view {
-                        webview::place(view, window, bounds, cx);
+                        view.place(window, bounds, cx);
                     }
                 },
                 |_, _, _, _| {},

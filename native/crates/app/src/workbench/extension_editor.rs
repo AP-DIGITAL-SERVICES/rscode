@@ -81,11 +81,11 @@ enum MarkdownView {
 }
 
 #[cfg(test)]
-#[derive(Default)]
 struct RecordedView {
     id: String,
     keyboard: Cell<bool>,
     messages: Vec<(&'static str, Value)>,
+    placement: Rc<webview::Placement>,
 }
 
 impl MarkdownView {
@@ -426,7 +426,7 @@ impl Workbench {
             let mut view = match &events {
                 Some(events) => MarkdownView::Native(Webview::new(window, &id, &webview_origin(&editor.id), "", pre.clone(), Vec::new(), events.clone())),
                 #[cfg(test)]
-                None => MarkdownView::Recorded(RecordedView { id, ..Default::default() }),
+                None => MarkdownView::Recorded(RecordedView { id, keyboard: Cell::default(), messages: Vec::new(), placement: webview::Placement::recorded(&self.notifications.overlay) }),
                 #[cfg(not(test))]
                 None => return,
             };
@@ -749,13 +749,17 @@ impl Workbench {
         // `place` unhides the view: a covered one stays hidden.
         let shown = webview.filter(|_| !self.extension_editor_webview_covered());
         let area = div().flex_1().min_h_0().h_full().when_some(shown, |area, view| area.debug_selector(|| view.id().to_owned()));
-        let view = shown.and_then(MarkdownView::native).map(Webview::view);
+        let view = shown.map(|view| match view {
+            MarkdownView::Native(view) => view.placement(&self.notifications.overlay, None),
+            #[cfg(test)]
+            MarkdownView::Recorded(view) => view.placement.clone(),
+        });
         area.child(
             canvas(
                 move |bounds, window, cx| {
                     if let Some(view) = &view {
                         // `createWebviewAnchor`: over the part the page shows, which a scrolled page cuts at its bottom.
-                        webview::place(view, window, bounds.intersect(&window.content_mask().bounds), cx);
+                        view.place(window, bounds.intersect(&window.content_mask().bounds), cx);
                     }
                 },
                 |_, _, _, _| {},
@@ -1208,6 +1212,31 @@ mod tests {
             assert_eq!(mount.group, groups[index]);
             recorded(workbench, index).id.clone()
         })
+    }
+
+    #[gpui::test]
+    fn notifications_clip_only_the_visible_readme_webview_under_the_toast(cx: &mut gpui::TestAppContext) {
+        let (dir, workbench, cx) = two_extension_pages("notifications-readme", cx);
+        let ids = workbench.read_with(cx, |workbench, _| mounted_ids(workbench));
+        workbench.update(cx, |workbench, cx| {
+            workbench.notify_warning("Extension message");
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let toast = cx.debug_bounds("notification-toasts").unwrap();
+        let anchor = cx.all_debug_bounds().into_iter().find(|(id, _)| id == &ids[1]).unwrap().1;
+        workbench.read_with(cx, |workbench, _| {
+            let frame = anchor.intersect(&workbench.extension_editors[1].page_bounds.get());
+            assert!(toast.intersects(&frame));
+            assert_eq!(recorded(workbench, 0).placement.applied_hole(), None);
+            assert_eq!(recorded(workbench, 1).placement.applied_hole(), Some(toast.intersect(&frame) - frame.origin));
+        });
+        run(&workbench, "notifications.hideToasts", cx);
+        workbench.read_with(cx, |workbench, _| {
+            assert_eq!(mounted_ids(workbench), ids);
+            assert_eq!(recorded(workbench, 1).placement.applied_hole(), None);
+        });
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// editorPanes.ts `doInstantiateEditorPane`: each group's active extension keeps its own webview.
