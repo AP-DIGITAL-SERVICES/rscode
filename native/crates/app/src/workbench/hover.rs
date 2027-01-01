@@ -16,7 +16,6 @@ use serde_json::Value;
 
 use super::Workbench;
 use super::context_menu::{LayoutAnchorPosition, layout2d};
-use super::list_scroll::SCROLLBAR_SIZE;
 use super::markdown_view::{MarkdownActions, MarkdownStyle};
 use crate::markdown::{Block, MarkdownString, Span, parse};
 
@@ -809,7 +808,7 @@ impl Workbench {
         let max_height = f32::from(viewport.height) * hover.target.options.max_height_ratio;
         let height = content_height + 2. * PADDING_Y + HOVER_BORDER_WIDTH;
         let scrolls = is_markdown && !measuring && height > max_height;
-        let scrollbar = if scrolls { SCROLLBAR_SIZE } else { 0. };
+        let scrollbar = if scrolls { self.default_scrollbar_size() } else { 0. };
         let size = Size { width: (content_width + 2. * padding_x + scrollbar).min(MAX_WIDTH - HOVER_BORDER_WIDTH) + HOVER_BORDER_WIDTH, height: if scrolls { max_height } else { height } };
         // A tooltip shown by itself has no hovered target: it points at where the entry was laid out.
         let target = if update { self.update_entry_bounds()? } else { hover.target.bounds };

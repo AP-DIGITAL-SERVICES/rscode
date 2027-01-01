@@ -57,10 +57,19 @@ impl Workbench {
     }
 
     fn set_edge_track(&mut self, target: EdgeTarget, track: Option<(Bounds<Pixels>, Hitbox, Scrollbar)>, editor: Option<ScrollTarget>) {
+        if !self.modern_ui() {
+            return;
+        }
         match track {
             Some((track, probe, bar)) => drop(self.edge_scrollbars.tracks.insert(target, EdgeTrack { track, probe, bar, editor })),
             None => drop(self.edge_scrollbars.tracks.remove(&target)),
         }
+    }
+
+    /// Disabling the modern UI removes the gutter without a pointer-leave event (edgeScrollbar.ts disposal).
+    pub(super) fn clear_edge_scrollbars(&mut self, cx: &mut Context<Self>) {
+        self.set_edge_hover(None, cx);
+        self.edge_scrollbars.tracks.clear();
     }
 
     /// The window's right card margin and the cards' border beside the parts at the right edge.

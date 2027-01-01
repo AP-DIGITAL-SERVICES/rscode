@@ -411,7 +411,12 @@ fn the_close_animation_ends_after_150ms_and_reopening_discards_it(cx: &mut TestA
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Default High Contrast").unwrap();
-    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx));
+    // Pin both animation gates so the host's accessibility preferences cannot change the timer test.
+    let dir = std::env::temp_dir().join(format!("code-gpui-quick-close-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("User")).unwrap();
+    std::fs::write(dir.join("User/settings.json"), r#"{"workbench.experimental.modernUI":true,"workbench.reduceMotion":"off","workbench.modernUIFrostedGlass":false}"#).unwrap();
+    let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None);
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), Arc::new(Mutex::new(settings)), HostSync::new(std::sync::mpsc::channel().0), cx));
     let id = workbench.update_in(cx, |workbench, window, cx| {
         let id = workbench.quick_inputs.add(QuickInput::new(0, Kind::QuickPick), Owner::Session(1));
         workbench.show_quick_input(id, window, cx);
@@ -436,6 +441,13 @@ fn the_close_animation_ends_after_150ms_and_reopening_discards_it(cx: &mut TestA
     cx.executor().advance_clock(std::time::Duration::from_millis(150));
     cx.run_until_parked();
     assert_eq!(state(cx), (false, true), "the old close timer changes nothing");
+
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.update_setting("workbench.reduceMotion", serde_json::json!("on"));
+        workbench.hide_quick_input_by_id(id, window, cx);
+    });
+    assert_eq!(state(cx), (false, false), "reduced motion closes immediately");
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// A row hovered before the user types keeps its index while the list narrows under the pointer.

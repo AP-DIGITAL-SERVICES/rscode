@@ -159,7 +159,7 @@ fn terminal_mouse_cursor_follows_link_activation_and_mouse_tracking(cx: &mut gpu
 
     let (workbench, id, cx) = workbench_with_extension_terminal(cx);
     let cursor = |cx: &mut gpui::VisualTestContext| {
-        workbench.update(cx, |w, cx| w.terminal_pane(id, false, w.color("terminal.border"), cx).style().mouse_cursor)
+        workbench.update(cx, |w, cx| w.terminal_pane(id, false, w.color("terminal.border"), false, cx).style().mouse_cursor)
     };
     workbench.update_in(cx, |w, window, cx| {
         w.terminal_data(id, b"https://example.com/", window, cx);
@@ -961,6 +961,28 @@ fn each_panel_orientation_keeps_its_own_tabs_width(cx: &mut gpui::TestAppContext
     workbench.update(cx, |workbench, cx| workbench.drop_view_on_location(super::TERMINAL_VIEW_ID, crate::workbench::layout::Part::SideBar, None, cx));
     cx.run_until_parked();
     assert_eq!(tabs_width(cx), 146., "the moved view uses the vertical width even with the panel below");
+}
+
+#[gpui::test]
+fn modern_ui_only_pads_a_terminal_in_the_panel(cx: &mut gpui::TestAppContext) {
+    use crate::workbench::layout::Part;
+    let (workbench, cx) = workbench_with_terminals(1, cx);
+    let check = |cx: &mut gpui::VisualTestContext, padding: f32| workbench.read_with(cx, |w, _| {
+        let view = &w.terminal_view;
+        let id = view.active_instance_id().unwrap();
+        let size = view.pane_bounds[&id].size;
+        let instance = view.instance(id).unwrap();
+        let metrics = view.metrics.as_ref().unwrap();
+        let height = f32::from(size.height);
+        let rows = metrics.grid_size(f32::from(size.width), height - 2. * padding).1;
+        assert_eq!(instance.term.screen_lines(), rows as usize);
+        let top = if padding > 0. { padding } else { height - f32::from(rows) * metrics.cell_height };
+        assert_eq!(instance.grid_top, top);
+    });
+    check(cx, super::grid::PADDING_BLOCK);
+    workbench.update(cx, |w, cx| w.drop_view_on_location(super::TERMINAL_VIEW_ID, Part::SideBar, None, cx));
+    cx.run_until_parked();
+    check(cx, 0.);
 }
 
 /// terminalTabbedView.ts `layout` restores the profile width subject to the terminal's 120px minimum.

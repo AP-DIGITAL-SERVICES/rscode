@@ -938,7 +938,12 @@ impl Workbench {
         self.cancel_pointer_drags_for_group(group, cx);
         self.editors.remove_group(group);
         self.editor_groups.views.remove(&group);
-        self.remove_extension_page_scroll(group);
+        self.editor_groups.tab_wraps.get_mut().remove(&group);
+        let scrolls = self.editor_groups.tab_scrolls.get_mut();
+        scrolls.remove(&(group, false));
+        scrolls.remove(&(group, true));
+        self.editor_groups.tab_descriptions.get_mut().remove(&group);
+        self.remove_group_scrolls(group);
         self.remove_from_navigation(|entry| entry.group == group);
         let sizing = self.split_sizing();
         let Some(part) = part else { return };
@@ -1059,7 +1064,29 @@ impl Workbench {
         part_top + rect_top
     }
 
-    /// The editor part: one card holding every group at its place in the grid, the separators and sashes between them.
+    /// editorgroupview.css `.vs .part.editor::after`: light themes cast inset shadows along the classic
+    /// editor's sides and the edge facing a horizontal panel. GPUI takes half of the CSS blur radius.
+    fn classic_editor_shadow(&self) -> Option<Div> {
+        use super::layout::Position;
+
+        if self.editor_groups.part != MAIN_PART || self.modern_ui() || self.theme.kind != crate::theme::ThemeKind::Light || !self.workbench_shadows() {
+            return None;
+        }
+        let layout = self.part_grid.grid.as_ref()?.arrangement();
+        let right = layout.panel == Position::Right || (layout.panel == Position::Bottom && layout.side_bar == Position::Right);
+        let edge = |x, y, alpha| gpui::BoxShadow::new(px(x), px(y), gpui::hsla(0., 0., 0., alpha)).blur_radius(px(5.)).spread_radius(px(-4.)).inset();
+        let mut shadows = Vec::with_capacity(3);
+        shadows.push(edge(5., 0., if right { 0.04 } else { 0.05 }));
+        shadows.push(edge(-5., 0., if right { 0.05 } else { 0.04 }));
+        match layout.panel {
+            Position::Top => shadows.push(edge(0., 5., 0.04)),
+            Position::Bottom => shadows.push(edge(0., -5., 0.05)),
+            _ => {}
+        }
+        Some(div().absolute().inset_0().shadow(shadows))
+    }
+
+    /// The editor part holds every group at its place in the grid, the separators and sashes between them.
     pub(super) fn editor_groups_part(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let part_bounds = self.editor_groups.part_bounds.clone();
         // The centered layout's margins beside the groups (centeredViewLayout.ts), measured out of the groups' room.
@@ -1081,9 +1108,10 @@ impl Workbench {
         .left(px(left))
         .right(px(right));
         let centered_chrome = self.centered_layout_chrome(margins, cx);
-        // floatingPanels.css floats the main window's parts; an editor window's part fills it.
-        let floating = self.editor_groups.part == MAIN_PART;
+        // floatingPanels.css floats only the modern main window's parts.
+        let floating = self.editor_groups.part == MAIN_PART && self.modern_ui();
         let card = div()
+            .debug_selector(|| "editor-part".into())
             .flex_1()
             // A long breadcrumbs path must not widen the part past the window.
             .min_w_0()
@@ -1105,7 +1133,7 @@ impl Workbench {
             // The modal part's group draws in the modal; the part shows the group active before it.
             let group = self.part_groups(self.editor_groups.part)[0];
             if self.editors.group_tabs(group).0.is_empty() {
-                let strokes = self.compact_density().then(|| self.part_top_border());
+                let strokes = (floating && self.compact_density()).then(|| self.part_top_border());
                 // editorDropTarget.ts: the empty part takes drops too.
                 // A locked lone group's toolbar pushes the full-height watermark box down by its height.
                 // editorgroupview.css: .watermark-container is min(320px, 100% - 48px) wide, the letterpress 24px
@@ -1122,11 +1150,11 @@ impl Workbench {
                     .child(watermark)
                     .children(toolbar)
                     .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| workbench.show_empty_group_context_menu(group, event.position, window, cx)));
-                return card.flex().flex_col().child(self.group_drop_area(group, empty, cx)).children(strokes);
+                return card.flex().flex_col().child(self.group_drop_area(group, empty, cx)).children(strokes).children(self.classic_editor_shadow());
             }
             let body = if group == self.editors.id { self.editor_group_body(window, cx) } else { self.inactive_group_body(group, window, cx) };
             let area = self.group_drop_area(group, div().flex_1().min_h_0().relative().flex().flex_col().child(body), cx);
-            return card.flex().flex_col().child(area).when(floating, |card| card.child(self.part_top_border()));
+            return card.flex().flex_col().child(area).when(floating, |card| card.child(self.part_top_border())).children(self.classic_editor_shadow());
         };
         let size = self.editor_groups.part_bounds.get().size;
         grid.layout(size.width, size.height);
@@ -1174,7 +1202,7 @@ impl Workbench {
                 workbench.end_focus_scroll(part);
                 cx.notify();
             })));
-        card.when(scrolled > 0., |card| card.overflow_hidden()).child(groups_area).when(dragging, |card| card.child(self.group_sash_drag(cx))).when(floating, |card| card.child(self.part_top_border()))
+        card.when(scrolled > 0., |card| card.overflow_hidden()).child(groups_area).when(dragging, |card| card.child(self.group_sash_drag(cx))).when(floating, |card| card.child(self.part_top_border())).children(self.classic_editor_shadow())
     }
 
     /// A group's tabs and editor, or the watermark of an empty group (editorgroupview.css: at most 200px in a part of
@@ -1426,7 +1454,7 @@ impl Workbench {
         // editorDropTarget.ts `getDropAreaOffsetHeight`: below the tabs of a group with editors.
         let title_height = match self.editors.group_tabs(group).0.is_empty() {
             true => 0.,
-            false => self.wrapped_title_height(group).unwrap_or(32.),
+            false => self.tab_strip_height(group),
         };
         let target = self.editor_groups.drop_target.filter(|(over, _)| *over == group && cx.has_active_drag());
         let prefer_vertical = self.side_by_side_direction() == Direction::Right;
@@ -1695,7 +1723,7 @@ impl Workbench {
         // `--vscode-sash-hover-size`, centered in the sash.
         let (size, hover) = (self.sash_size(), self.sash_hover_size());
         // modernUI roundedCorners.css: the highlight's ends are rounded by half its size.
-        let highlight = div().absolute().rounded(px(hover / 2.));
+        let highlight = div().absolute().when(self.modern_ui(), |highlight| highlight.rounded(px(hover / 2.)));
         let highlight = match vertical {
             true => highlight.top_0().bottom_0().left(px((size - hover) / 2.)).w(px(hover)),
             false => highlight.left_0().right_0().top(px((size - hover) / 2.)).h(px(hover)),

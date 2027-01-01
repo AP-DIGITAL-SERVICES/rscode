@@ -311,7 +311,7 @@ impl Workbench {
     /// corners rounded where the editor card's are exposed (gettingStartedFocusOutline.ts, 1.150.0). The page fills its
     /// group below the tabs, so only the bottom corners can meet the card's.
     fn welcome_focus_outline(&self) -> Div {
-        let rounded = self.editor_groups.part == super::editor_groups::MAIN_PART && !self.compact_density();
+        let rounded = self.editor_groups.part == super::editor_groups::MAIN_PART && self.modern_ui() && !self.compact_density();
         let [_, _, inner_bottom_right, inner_bottom_left] = self.editor_groups.drawing_inner_corners;
         let radius = px(super::editor_view::PART_CONTENT_RADIUS);
         self.focus_outline().debug_selector(|| "welcome-focus-outline".into()).when(rounded && !inner_bottom_right, |outline| outline.rounded_br(radius)).when(rounded && !inner_bottom_left, |outline| outline.rounded_bl(radius))

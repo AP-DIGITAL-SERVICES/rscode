@@ -2584,12 +2584,14 @@ impl Workbench {
     /// The view below its title: the active group's panes and, at `terminal.integrated.tabs.location`, the tabs list.
     pub(super) fn terminal_body(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let view = &self.terminal_view;
+        // padding.css scopes block padding to .part.panel, even when the whole container moves.
+        let padded = self.modern_ui() && self.terminal_in_panel(window.current_view());
         let background = self.theme.color("terminal.background").unwrap_or(self.color("panel.background"));
         let border = self.color("terminal.border");
         let mut panes = div().relative().flex_1().min_w_0().h_full().flex();
         if let Some(group) = view.groups.get(view.active_group) {
             for (index, &id) in group.instances.iter().enumerate() {
-                panes = panes.child(self.terminal_pane(id, index > 0, border, cx));
+                panes = panes.child(self.terminal_pane(id, index > 0, border, padded, cx));
             }
         }
         if view.active_editor.is_none() {
@@ -2614,7 +2616,7 @@ impl Workbench {
             })
     }
 
-    pub(super) fn terminal_pane(&self, id: u32, border_left: bool, border: gpui::Rgba, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+    pub(super) fn terminal_pane(&self, id: u32, border_left: bool, border: gpui::Rgba, padded: bool, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let entity = cx.entity();
         // terminalInstance.ts `TerminalInstanceDragAndDropController` takes drops in the panel's terminals only: a terminal
         // editor's go to editorDropTarget.ts's overlay, and the Test Results output is a `DetachedTerminal`, which has none.
@@ -2648,7 +2650,7 @@ impl Workbench {
             .h_full()
             .relative()
             .when(border_left, |pane| pane.border_l_1().border_color(border))
-            .child(canvas(|_, _, _| {}, move |bounds, _, window, cx| entity.update(cx, |workbench, cx| workbench.paint_terminal_pane(id, bounds, window, cx))).size_full())
+            .child(canvas(|_, _, _| {}, move |bounds, _, window, cx| entity.update(cx, |workbench, cx| workbench.paint_terminal_pane(id, bounds, padded, window, cx))).size_full())
             .child(self.terminal_scrollbar(id, cx))
             .children(self.terminal_sticky_scroll_hit_area(id, cx))
             .children(self.terminal_resize_overlay(id))
@@ -2684,7 +2686,7 @@ impl Workbench {
     }
 
     /// Lays out and paints one pane: the instance takes the columns and rows its pane fits (`_evaluateColsAndRows`).
-    fn paint_terminal_pane(&mut self, id: u32, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    fn paint_terminal_pane(&mut self, id: u32, bounds: Bounds<Pixels>, padded: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.terminal_metrics(window);
         let metrics = self.terminal_view.pane_metrics(id).expect("measured above");
         let scrollbar_width = self.terminal_scrollbar_width();
@@ -2734,7 +2736,6 @@ impl Workbench {
         let fixed_cols = self.terminal_view.instance(id).and_then(|instance| instance.fixed_cols);
         // `_evaluateColsAndRows`: a fixed width leaves 5px for its horizontal scroll bar.
         let scroll_bar_height = if fixed_cols.is_some() { 5. } else { 0. };
-        let padded = self.setting("workbench.experimental.modernUI") == true && !self.terminal_view.editor_instances.contains(&id) && !detached;
         let padding_block = if padded { grid::PADDING_BLOCK } else { 0. };
         let pane_height = f32::from(bounds.size.height);
         let (fitted_cols, rows) = metrics.grid_size(f32::from(bounds.size.width) - GUTTER - scrollbar_width, pane_height - 2. * padding_block - scroll_bar_height);
@@ -2790,7 +2791,7 @@ impl Workbench {
     }
 
     pub(super) fn terminal_scrollbar_width(&self) -> f32 {
-        if self.setting("workbench.experimental.modernUI") == true { SCROLLBAR_WIDTH_MODERN } else { SCROLLBAR_WIDTH }
+        if self.modern_ui() { SCROLLBAR_WIDTH_MODERN } else { SCROLLBAR_WIDTH }
     }
 
     /// The xterm.js options the settings set: `scrollback`, `wordSeparator`, `vtExtensions.kittyKeyboard` and
@@ -3204,6 +3205,7 @@ impl Workbench {
     /// Split and Kill actions on hover once the list is wide enough, only the icons while it is narrow.
     fn terminal_tabs_list(&self, at_left: bool, width: f32, part: gpui::EntityId, cx: &mut Context<Self>) -> impl IntoElement {
         let view = &self.terminal_view;
+        let radius = if self.modern_ui() { 4. } else { 0. };
         let foreground = self.foreground_or("foreground");
         let active_id = view.group_active_instance_id();
         // terminal.css `.tabs-list-container`: `padding-top: var(--vscode-spacing-size40)`.
@@ -3229,14 +3231,14 @@ impl Workbench {
                     .flex()
                     .items_center()
                     .mx(px(self.pane_row_inset()))
-                    .rounded(px(4.))
+                    .rounded(px(radius))
                     .text_size(px(13.))
                     .cursor_pointer()
                     .text_color(foreground)
                     .when(active, |row| row.bg(self.color("list.inactiveSelectionBackground")).text_color(self.foreground_or("list.inactiveSelectionForeground")))
                     .when(!active, |row| row.hover(|row| row.bg(self.color("list.hoverBackground"))))
                     // `.is-active::before`, cut by the row's rounded corners.
-                    .when(active, |row| row.child(div().absolute().inset_0().rounded(px(4.)).border_l_1().border_color(self.color("terminal.tab.activeBorder"))))
+                    .when(active, |row| row.child(div().absolute().inset_0().rounded(px(radius)).border_l_1().border_color(self.color("terminal.tab.activeBorder"))))
                     // terminalTabsList.ts labels the tab `${prefix}$(icon) title`, one line of text: spaces, not a gap, around the icon.
                     .when(!prefix.is_empty(), |row| row.child(div().debug_selector(|| "terminal-tab-prefix".into()).flex_none().whitespace_nowrap().child(format!("{prefix} "))))
                     .map(|row| {
@@ -3250,7 +3252,7 @@ impl Workbench {
                         }
                         let description = self.terminal_description(instance);
                         // modernUI tabs.css: a .terminal-tabs-entry with text is padded 8px, not terminal.css's 10px.
-                        row.px(px(8.))
+                        row.px(px(if self.modern_ui() { 8. } else { 10. }))
                             .child(self.terminal_instance_icon(instance, foreground).debug_selector(|| "terminal-tab-icon".into()))
                             .child(
                                 // iconlabel.css `.label-description`: margin-left .5em, opacity .7, font-size .9em.

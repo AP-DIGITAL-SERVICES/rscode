@@ -24,11 +24,9 @@ use crate::list_tree::{SMOOTH_SCROLL_DURATION, paged_scroll_position, smooth_scr
 #[cfg(test)]
 mod tests;
 
-/// listView.ts and the DomScrollableElements leave `verticalScrollbarSize` and `horizontalScrollbarSize` at
-/// scrollableElement.ts's global default, which modernUI.contribution.ts sets to `MODERN_UI_SCROLLBAR_SIZE`.
-pub(super) const SCROLLBAR_SIZE: f32 = 8.;
-/// roundedCorners.css: cornerRadius.small on every `.scrollbar > .slider` under Modern UI.
-pub(super) const SLIDER_RADIUS: f32 = 4.;
+/// scrollableElement.ts `DEFAULT_SCROLLBAR_SIZE` and modernUI.contribution.ts `applyScrollbarSize`.
+const DEFAULT_SCROLLBAR_SIZE: f32 = 10.;
+const MODERN_UI_SCROLLBAR_SIZE: f32 = 8.;
 /// scrollableElement.ts `HIDE_TIMEOUT`.
 const HIDE_TIMEOUT: Duration = Duration::from_millis(500);
 /// listCommands.ts `list.scrollUp` and the others move by 10px.
@@ -223,8 +221,13 @@ impl Workbench {
             .child(self.list_scroll_layer(list, cx))
     }
 
-    pub(super) fn remove_extension_page_scroll(&mut self, group: u32) {
-        self.list_scrolls.lists.remove(&ListId::ExtensionPage(group));
+    /// Drop the group's tab animations and hide timers together with the page's scroll state.
+    pub(super) fn remove_group_scrolls(&mut self, group: u32) {
+        let lists = &mut self.list_scrolls.lists;
+        lists.remove(&ListId::ExtensionPage(group));
+        for upper in [false, true] {
+            lists.remove(&ListId::EditorTabs { group, upper });
+        }
     }
 
     #[cfg(test)]
@@ -302,6 +305,16 @@ impl Workbench {
         }
     }
 
+    /// listView.ts and DomScrollableElement inherit this size unless they specify their own.
+    pub(super) fn default_scrollbar_size(&self) -> f32 {
+        if self.modern_ui() { MODERN_UI_SCROLLBAR_SIZE } else { DEFAULT_SCROLLBAR_SIZE }
+    }
+
+    /// roundedCorners.css applies `cornerRadius.small` to the scrollbars and minimap only under Modern UI.
+    pub(super) fn scrollbar_slider_radius(&self) -> Pixels {
+        px(if self.modern_ui() { 4. } else { 0. })
+    }
+
     /// The (vertical, horizontal) scrollbar sizes, 0 for a bar the list does not have.
     fn scrollbar_sizes(&self, list: ListId) -> (f32, f32) {
         match list {
@@ -309,7 +322,10 @@ impl Workbench {
             ListId::EditorTabs { .. } => (0., if self.setting("workbench.editor.titleScrollbarSizing") == json!("large") { 10. } else { 3. }),
             ListId::MarkerMessage => (6., 6.),
             ListId::ContextMenu(_) => (7., 0.),
-            _ => (SCROLLBAR_SIZE, if self.horizontal_scrolling(list) { SCROLLBAR_SIZE } else { 0. }),
+            _ => {
+                let size = self.default_scrollbar_size();
+                (size, if self.horizontal_scrolling(list) { size } else { 0. })
+            }
         }
     }
 
@@ -509,12 +525,15 @@ impl Workbench {
         let scroller = self.drawn_list_scroller(list);
         let bounds = scroller.bounds();
         let (position, max) = (scroller.position(), scroller.max_position());
-        let horizontal = self.horizontal_scrolling(list);
         let (vertical_size, horizontal_size) = self.scrollbar_sizes(list);
         let (width, height) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
         let vertical_bar = (vertical_size > 0.).then(|| Scrollbar::new(horizontal_size, height, height + max.y, position.y));
-        let horizontal_bar = horizontal.then(|| Scrollbar::new(vertical_size, width, width + max.x, position.x));
+        let horizontal_bar = (horizontal_size > 0.).then(|| Scrollbar::new(vertical_size, width, width + max.x, position.x));
         let tabs = matches!(list, ListId::EditorTabs { .. });
+        // horizontalScrollbar.ts sets bottom: 0. Only tabs.css `.modern-ui-tabs` moves the track to
+        // the top and applies cornerRadius.circle to its slider.
+        let modern_tabs = tabs && self.modern_ui();
+        let slider_radius = if modern_tabs { px(horizontal_size / 2.) } else { self.scrollbar_slider_radius() };
         // review.css (#350780): a floating comment thread's scrollbar keeps 4px clear of the window's border.
         let bar_inset = if matches!(list, ListId::CommentThread { .. }) { 4. } else { 0. };
         let scroll_by_page = !tabs && self.setting("workbench.list.scrollByPage") == json!(true);
@@ -526,10 +545,12 @@ impl Workbench {
             None => (0., false, false, None, false),
         };
         // multiEditorTabsControl.ts `getTabsScrollbarVisibility`: `visible` and `hidden` override the fade.
-        match self.setting("workbench.editor.titleScrollbarVisibility").as_str().filter(|_| tabs) {
-            Some("visible") => (opacity, shown) = (1., true),
-            Some("hidden") => (opacity, shown) = (0., false),
-            _ => {}
+        if tabs {
+            match self.setting("workbench.editor.titleScrollbarVisibility").as_str() {
+                Some("visible") => (opacity, shown) = (1., true),
+                Some("hidden") => (opacity, shown) = (0., false),
+                _ => {}
+            }
         }
         if matches!(list, ListId::ContextMenu(_)) {
             (opacity, shown) = (1., true);
@@ -549,8 +570,7 @@ impl Workbench {
                     let Some(bar) = bar else { continue };
                     let track = match axis {
                         Axis::Vertical => Bounds::new(point(bounds.right() - px(vertical_size + bar_inset), bounds.top()), size(px(vertical_size), px(bar.track))),
-                        // tabs.css: the Modern UI tabs' scrollbar sits on the strip's top edge.
-                        Axis::Horizontal if tabs => Bounds::new(bounds.origin, size(px(bar.track), px(horizontal_size))),
+                        Axis::Horizontal if modern_tabs => Bounds::new(bounds.origin, size(px(bar.track), px(horizontal_size))),
                         Axis::Horizontal => Bounds::new(point(bounds.left(), bounds.bottom() - px(horizontal_size)), size(px(bar.track), px(horizontal_size))),
                     };
                     // An invisible scrollbar takes no pointer events (scrollbars.css `.invisible`).
@@ -589,9 +609,7 @@ impl Workbench {
                         _ if slider_hitbox.is_hovered(window) => colors[1],
                         _ => colors[0],
                     };
-                    // tabs.css: the tabs' slider is `cornerRadius-circle`; roundedCorners.css rounds the others 4px.
-                    let radius = if tabs { slider.size.height / 2. } else { px(SLIDER_RADIUS) };
-                    window.paint_quad(fill(slider, color).corner_radii(radius));
+                    window.paint_quad(fill(slider, color).corner_radii(slider_radius));
                     sliders.push(slider);
                 }
                 if animating {

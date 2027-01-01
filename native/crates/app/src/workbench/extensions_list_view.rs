@@ -240,19 +240,22 @@ impl Workbench {
         div().id(id).cursor_pointer().text_color(self.color("textLink.foreground")).hover(move |link| link.text_color(hover)).child(label.to_owned()).on_click(on_click)
     }
 
-    /// countBadge.ts under Modern UI (padding.css, roundedCorners.css, fontRamp.css): 19px circle, 10px text.
+    /// countBadge.css and extensionsViewlet.css set the classic size and trailing margin.
+    /// Modern UI's padding.css and fontRamp.css override both the box and its text.
     fn count_badge(&self, count: usize) -> Div {
+        let modern = self.modern_ui();
+        let size = px(if modern { 19. } else { 18. });
         div()
             .ml(px(4.))
-            .mr(px(6.))
-            .min_w(px(19.))
-            .h(px(19.))
-            .px(px(6.))
+            .mr(px(if modern { 6. } else { 12. }))
+            .min_w(size)
+            .h(size)
+            .px(px(if modern { 6. } else { 5. }))
             .rounded_full()
             .flex()
             .items_center()
             .justify_center()
-            .text_size(px(10.))
+            .text_size(px(if modern { 10. } else { 11. }))
             .bg(self.color("badge.background"))
             .text_color(self.color("badge.foreground"))
             .when_some(self.theme.color("contrastBorder"), |badge, border| badge.border_1().border_color(border))

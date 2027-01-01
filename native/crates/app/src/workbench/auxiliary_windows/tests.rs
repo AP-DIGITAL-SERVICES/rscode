@@ -118,6 +118,33 @@ fn observe_editor_window(handle: AnyWindowHandle, cx: &mut VisualTestContext) ->
     (notified, observer)
 }
 
+/// modernUI.contribution.ts `layout` refreshes every existing window without moving focus.
+#[gpui::test]
+fn modern_ui_switches_both_live_windows_only_for_boolean_true(cx: &mut TestAppContext) {
+    use serde_json::json;
+    let settings = r#"{ "window.density.editorTabHeight": "compact", "workbench.experimental.modernUI": "false" }"#;
+    let (dir, workbench, cx) = workbench_with_settings("toggle-modern", &["a.txt", "b.txt"], settings, cx);
+    run(&workbench, "workbench.action.moveEditorToNewWindow", cx);
+    let handle = editor_window(&workbench, cx);
+    let mut auxiliary = VisualTestContext::from_window(handle, cx);
+    let height = |cx: &mut VisualTestContext| cx.debug_bounds("editor-tab-strip").unwrap().size.height;
+    let focus = auxiliary.update(|window, cx| window.focused(cx));
+    let tabs = parts(&workbench, cx);
+    assert_eq!([height(cx), height(&mut auxiliary)], [px(22.); 2]);
+    for (enabled, expected) in [(true, 28.), (false, 22.), (true, 28.)] {
+        workbench.update(cx, |w, cx| {
+            w.update_setting("workbench.experimental.modernUI", json!(enabled));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!([height(cx), height(&mut auxiliary)], [px(expected); 2]);
+        assert!(auxiliary.update(|window, cx| window.focused(cx)) == focus);
+        assert_eq!(parts(&workbench, cx), tabs);
+        assert_eq!(editor_window(&workbench, cx), handle);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[gpui::test]
 fn move_editor_into_new_window_opens_a_part_with_the_editor(cx: &mut TestAppContext) {
     let (_dir, workbench, cx) = workbench_with("move", &["a.txt", "b.txt"], cx);

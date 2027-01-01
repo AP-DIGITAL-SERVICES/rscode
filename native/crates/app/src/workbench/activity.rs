@@ -195,18 +195,27 @@ impl Workbench {
         text
     }
 
-    pub(super) fn container_activity_badge(&self, container: &'static str, compact: bool) -> Option<Div> {
+    pub(super) fn container_activity_badge(&self, container: &'static str, horizontal: bool) -> Option<Div> {
         if !self.badges_enabled(container) {
             return None;
         }
         let content = visible_badge(&self.container_badges(container))?;
-        Some(self.activity_badge(content, compact).debug_selector(move || format!("badge-{container}")))
+        Some(self.activity_badge(content, horizontal).debug_selector(move || format!("badge-{container}")))
     }
 
-    /// paneCompositePart.css and modernUI/tabs.css use a smaller badge on horizontal activity items.
-    pub(super) fn activity_badge(&self, content: BadgeContent, compact: bool) -> Div {
+    /// paneCompositePart.css and activityaction.css give horizontal and compact vertical items smaller badges.
+    /// Only modernUI/tabs.css and modernUI/activityBar.css move them inward on the floating strips.
+    pub(super) fn activity_badge(&self, content: BadgeContent, horizontal: bool) -> Div {
         let foreground = self.color("activityBarBadge.foreground");
-        let (top, right, size) = if compact { (13., 2., 13.) } else { (18., 3., 16.) };
+        let compact = horizontal || self.activity_bar_compact();
+        let (top, right, size) = match (self.modern_ui(), horizontal, compact) {
+            (true, true, _) => (13., 2., 13.),
+            (false, true, _) => (17., 0., 13.),
+            (true, false, true) => (13., 3., 13.),
+            (false, false, true) => (13., 6., 13.),
+            (true, false, false) => (18., 3., 16.),
+            (false, false, false) => (24., 8., 16.),
+        };
         let badge = div()
             .absolute()
             .top(px(top))
@@ -218,13 +227,13 @@ impl Workbench {
             .justify_center()
             .bg(self.color("activityBarBadge.background"))
             .text_color(foreground)
-            .when_some(self.theme.color("contrastBorder"), |badge, border| badge.border_1().border_color(border));
+            .when_some(self.theme.color("contrastBorder").filter(|_| !compact), |badge, border| badge.border_1().border_color(border));
         match content {
             BadgeContent::Text(text) => {
                 // compositeBarActions.ts adds compact-content from three characters on.
-                let (font, padding) = match (compact, text.len()) {
+                let (font, padding) = match (horizontal, text.len()) {
                     (true, 3..) => (8., 3.),
-                    (true, _) => (9., 2.),
+                    _ if compact => (9., 2.),
                     _ => (9., 4.),
                 };
                 badge.min_w(px(size)).px(px(padding)).text_size(px(font)).font_weight(gpui::FontWeight::SEMIBOLD).line_height(px(size)).child(text)
@@ -362,6 +371,28 @@ impl Workbench {
 #[cfg(test)]
 mod tests {
     use super::{Badge, BadgeContent, visible_badge, visible_badge_descriptions};
+
+    #[gpui::test]
+    fn modern_ui_and_activity_bar_compact_place_badges_independently(cx: &mut gpui::TestAppContext) {
+        use gpui::{Styled, px};
+        use serde_json::json;
+        let (workbench, cx, ..) = crate::workbench::goto_symbol::tests::open(cx, "activity-badge-layout", "");
+        for (modern, compact, top, right, height) in [(true, false, 18., 3., 16.), (false, false, 24., 8., 16.), (false, true, 13., 6., 13.), (true, true, 13., 3., 13.)] {
+            workbench.update(cx, |workbench, cx| {
+                workbench.update_setting("workbench.experimental.modernUI", json!(modern));
+                workbench.update_setting("workbench.activityBar.compact", json!(compact));
+                cx.notify();
+            });
+            cx.update(|window, cx| drop(window.draw(cx)));
+            workbench.read_with(cx, |workbench, _| {
+                for (horizontal, y, x, size) in [(false, top, right, height), (true, if modern { 13. } else { 17. }, if modern { 2. } else { 0. }, 13.)] {
+                    let mut badge = workbench.activity_badge(BadgeContent::Text("5".into()), horizontal);
+                    let style = badge.style();
+                    assert_eq!((style.inset.top, style.inset.right, style.size.height), (Some(px(y).into()), Some(px(x).into()), Some(px(size).into())));
+                }
+            });
+        }
+    }
 
     #[test]
     fn scm_pending_change_counts_follow_the_same_activity_template() {

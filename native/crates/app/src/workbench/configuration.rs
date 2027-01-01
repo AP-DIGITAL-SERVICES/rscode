@@ -233,6 +233,7 @@ impl Workbench {
     /// `onDidChangeConfiguration` listeners of the workbench for a change already in the settings model.
     pub(super) fn configuration_changed(&mut self, change: &Change, before: Vec<CreationOptions>, cx: &mut Context<Self>) {
         self.surrounding_lines_changed(change);
+        self.part_grid.layout_settings_changed(change);
         self.host.send_configuration_change(&self.settings.lock().unwrap(), change);
         // `files.exclude`, `explorer.sortOrder`, `explorer.compactFolders`, `explorer.fileNesting.*`: the rows change.
         if let Some(tree) = &self.folder {
@@ -260,6 +261,10 @@ impl Workbench {
         }
         if ["window.glass.opacity", "window.glass.blur"].iter().any(|key| affects(change, key)) {
             self.customize_theme(cx);
+        }
+        if affects(change, "workbench.experimental.modernUI") {
+            self.theme.set_modern_ui(self.modern_ui());
+            self.sync_kwin_blur(cx);
         }
         if affects(change, crate::languages::PREFER_TREE_SITTER) {
             self.refresh_tokenizations(cx);

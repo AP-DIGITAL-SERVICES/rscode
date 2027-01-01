@@ -1205,7 +1205,7 @@ impl Workbench {
         }
         if let Some(output) = self.terminal_output() {
             let id = self.write_results_terminal(output);
-            let pane = self.terminal_pane(id, false, self.color("panel.border"), cx);
+            let pane = self.terminal_pane(id, false, self.color("panel.border"), false, cx);
             // callStackWidget.ts hosts the terminal in a list row, so the pane's list row inset applies.
             return div().id("test-results-output").flex_1().min_w_0().relative().flex().px(px(self.pane_row_inset())).child(pane).children(self.results_floating_button(window, cx));
         }

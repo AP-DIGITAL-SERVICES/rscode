@@ -475,6 +475,7 @@ impl Workbench {
         let mut settings = self.settings.lock().unwrap();
         match settings.update_value_derived_reporting(key, Some(&value)) {
             Ok(change) if !change.is_empty() => {
+                self.part_grid.layout_settings_changed(&change);
                 self.host.send_configuration_change(&settings, &change);
                 drop(settings);
                 self.surrounding_lines_changed(&change);

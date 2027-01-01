@@ -96,6 +96,7 @@ impl Render for AuxiliaryWindow {
         let workbench = self.workbench.upgrade();
         match workbench {
             Some(workbench) => workbench.update(cx, |workbench, cx| {
+                workbench.theme.set_modern_ui(workbench.modern_ui());
                 let glass = workbench.theme.glass();
                 if glass != self.window_glass {
                     self.window_glass = glass;
@@ -601,7 +602,7 @@ impl Workbench {
             .flex()
             .justify_end()
             .items_center()
-            .px(px(12.))
+            .px(px(if self.modern_ui() { 12. } else { 2. }))
             .bg(background)
             .text_color(foreground)
             .text_size(px(12.))

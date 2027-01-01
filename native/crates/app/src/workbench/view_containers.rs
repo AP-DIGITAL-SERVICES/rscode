@@ -517,9 +517,10 @@ impl Workbench {
                 (ContainerIcon::Codicon(name), true) => self.active_view_icon(name),
                 (ContainerIcon::Codicon(name), false) => self.inactive_view_icon(name, inactive),
                 (icon, _) => {
-                    let color = if active { self.color("modernActivityBarItem.activeForeground") } else { inactive };
+                    let color = if active { self.active_activity_color() } else { inactive };
                     let mask = icon.file_svg().expect("a file icon").mask();
-                    div().w(px(36.)).h(px(36.)).flex().items_center().justify_center().child(mask.size(px(24.)).text_color(color))
+                    let (_, _, size) = self.activity_item_dimensions();
+                    self.activity_icon_frame(active, mask.size(px(size)).text_color(color))
                 }
             };
             let title: &'static str = static_id(&container.title);
@@ -535,7 +536,7 @@ impl Workbench {
     /// A contributed container's side bar: its views as panes (`view_pane_container`).
     pub(super) fn contributed_side_bar(&self, id: &'static str, window: &Window, cx: &mut Context<Self>) -> Div {
         let title = self.tree_views.containers.iter().find(|container| container.id == id).expect("a contributed container").title.clone();
-        self.view_pane_container(PaneContainer::Contributed(id), &title, Vec::new(), window, cx).child(div().h(px(5.)).flex_none())
+        self.view_pane_container(PaneContainer::Contributed(id), &title, Vec::new(), window, cx).children(self.modern_ui().then(|| div().h(px(5.)).flex_none()))
     }
 
     /// The shown views of a `contributes.views` key, each with whether it starts collapsed (`"visibility": "collapsed"`).

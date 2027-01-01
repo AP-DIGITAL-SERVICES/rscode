@@ -2,7 +2,7 @@
 //! the terminal, its slider dragged and its track pressed (abstractScrollbar.ts `_handlePointerDown`, no
 //! `scrollByPage`), and reached from the window's edge (modernUI edgeScrollbar.ts).
 
-use gpui::{App, Bounds, Context, Entity, CursorStyle, DispatchPhase, Hitbox, HitboxBehavior, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Window, canvas, fill, prelude::*, px};
+use gpui::{App, Bounds, Context, Entity, CursorStyle, DispatchPhase, Hitbox, HitboxBehavior, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Window, canvas, fill, prelude::*};
 
 use super::Workbench;
 use super::edge_scrollbar::{EdgeTarget, at_window_edge};
@@ -182,7 +182,7 @@ fn paint_terminal_scrollbar(workbench: Entity<Workbench>, id: u32, bounds: Bound
         (false, false) => colors[0],
     };
     // roundedCorners.css: Modern UI rounds the xterm slider 4px too.
-    window.paint_quad(fill(slider, color).corner_radii(px(4.)));
+    window.paint_quad(fill(slider, color).corner_radii(read.scrollbar_slider_radius()));
 
     // The view this paints in draws the slider's hover again, not the whole window.
     let painted_in = window.current_view();
