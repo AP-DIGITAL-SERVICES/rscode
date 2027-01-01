@@ -3,6 +3,8 @@
 //! WebView2 on Windows (`windows.rs`). Each `Native` creates, places and focuses its view and hands requests and
 //! messages to `Resources`; everything else is here.
 
+#[cfg(any(target_os = "macos", test))]
+use std::cell::Cell;
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -94,6 +96,98 @@ pub struct WebviewEvent {
     pub read: Option<ResourceRead>,
 }
 
+/// The script echoes the generation of its visible page. The native event carries a separate request id because
+/// another GPUI focus request can supersede the first one without changing the document or even the focused handle.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) struct PageFocus {
+    generation: Cell<u64>,
+    hidden: Cell<bool>,
+    read_focus: RefCell<Box<dyn Fn() -> u64>>,
+    queued: Cell<Option<PageFocusRequest>>,
+}
+
+#[cfg(any(target_os = "macos", test))]
+#[derive(Clone, Copy)]
+struct PageFocusRequest {
+    id: u64,
+    focus_generation: u64,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl PageFocus {
+    pub(crate) fn new(read_focus: impl Fn() -> u64 + 'static) -> Self {
+        Self { generation: Cell::new(0), hidden: Cell::new(false), read_focus: RefCell::new(Box::new(read_focus)), queued: Cell::new(None) }
+    }
+
+    fn set_focus_reader(&self, read_focus: impl Fn() -> u64 + 'static) {
+        *self.read_focus.borrow_mut() = Box::new(read_focus);
+    }
+
+    fn next_id() -> u64 {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        // A newly created webview must not reuse the ids of a disposed one, even for the same panel.
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    }
+
+    fn renew(&self) -> u64 {
+        let generation = Self::next_id();
+        self.generation.set(generation);
+        self.cancel();
+        generation
+    }
+
+    pub(crate) fn hide(&self) {
+        self.hidden.set(true);
+        self.cancel();
+    }
+
+    pub(crate) fn show(&self) -> Option<u64> {
+        self.hidden.replace(false).then(|| self.renew())
+    }
+
+    fn current(&self, generation: u64) -> bool {
+        generation != 0 && !self.hidden.get() && self.generation.get() == generation
+    }
+
+    /// Sample the owning window at the WebKit callback. Coalesce only until GPUI requests focus again.
+    fn queue(&self, generation: u64) -> Option<u64> {
+        if !self.current(generation) {
+            return None;
+        }
+        let focus_generation = (self.read_focus.borrow())();
+        if self.queued.get().is_some_and(|request| request.focus_generation == focus_generation) {
+            return None;
+        }
+        let id = Self::next_id();
+        self.queued.set(Some(PageFocusRequest { id, focus_generation }));
+        Some(id)
+    }
+
+    fn pending(&self, id: u64) -> bool {
+        self.queued.get().is_some_and(|request| request.id == id)
+    }
+
+    pub(crate) fn cancel(&self) {
+        self.queued.set(None);
+    }
+
+    pub(crate) fn take(&self, id: u64, focus_generation: u64) -> bool {
+        // A stale event (including a deferred one) cannot consume a newer request from the same document.
+        self.pending(id) && self.queued.take().is_some_and(|request| request.focus_generation == focus_generation)
+    }
+
+    /// The WKScriptMessageHandler's queue step in a GPUI test without WebKit.
+    #[cfg(test)]
+    pub(crate) fn queue_for_test(&self) -> u64 {
+        let generation = match self.generation.get() {
+            0 => self.renew(),
+            current => current,
+        };
+        self.queue(generation).expect("a new request from a visible page")
+    }
+}
+
 /// webviewElement.ts `loadResource` of an extension file system provider's resource: `respond` gets its bytes, or
 /// `None` when the read failed.
 pub struct ResourceRead {
@@ -174,7 +268,13 @@ impl Webview {
     /// window it moved to instead of going blank. A no-op off macOS, where webviews are placed views.
     pub fn reattach(&mut self, window: &mut gpui::Window, cx: &mut gpui::App) -> bool {
         #[cfg(target_os = "macos")]
-        return self.native.reattach(window, cx);
+        {
+            let attached = self.native.reattach(window, cx);
+            if attached {
+                self.show_page();
+            }
+            attached
+        }
         #[cfg(not(target_os = "macos"))]
         {
             let _ = (window, cx);
@@ -201,7 +301,21 @@ impl Webview {
         if channel == "content" {
             self.native.cancel_open_panel();
         }
-        let script = format!("globalThis.__vscodeWebviewHost.post({}, {})", json!(channel), data);
+        #[cfg(target_os = "macos")]
+        if channel == "content"
+            && let Some(generation) = self.native.replace_page()
+        {
+            return self.post_script(format!("globalThis.__vscodeWebviewHost.post('content', globalThis.__vscodeSetPageFocus('{generation}', {data}))"));
+        }
+        self.post_script(format!("globalThis.__vscodeWebviewHost.post({}, {})", json!(channel), data));
+    }
+
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn set_page_focus_generation(&mut self, generation: u64) {
+        self.post_script(format!("globalThis.__vscodeSetPageFocus('{generation}')"));
+    }
+
+    fn post_script(&mut self, script: String) {
         match &mut self.pending {
             Some(pending) => pending.push(script),
             None => self.native.evaluate(&script),
@@ -624,6 +738,10 @@ fn host_page_url(id: &str, origin: &str, extension_id: &str) -> url::Url {
 fn host_message(id: &str, text: &str) -> Option<WebviewEvent> {
     let Ok(Value::Object(mut message)) = serde_json::from_str(text) else { return None };
     let channel = message.remove("channel").and_then(|channel| channel.as_str().map(str::to_string)).unwrap_or_default();
+    // Only the macOS element's separate, main-frame-only focus handler can originate this event.
+    if channel == "request-focus" {
+        return None;
+    }
     let data = message.remove("data").unwrap_or(Value::Null);
     Some(WebviewEvent { id: id.to_string(), channel, data, read: None })
 }
@@ -1027,6 +1145,54 @@ const FIND_SCRIPT: &str = r#"(theme, icons, labels) => {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_host_message_channel_cannot_request_webview_focus() {
+        assert!(host_message("panel", r#"{"channel":"request-focus","data":1}"#).is_none());
+        let message = host_message("panel", r#"{"channel":"onmessage","data":{"channel":"request-focus"}}"#).unwrap();
+        assert_eq!(message.channel, "onmessage");
+    }
+
+    #[test]
+    fn a_webview_focus_request_belongs_to_one_visible_page() {
+        let page = PageFocus::new(|| 0);
+        assert!(page.queue(0).is_none());
+        let first = page.renew();
+        let original = page.queue(first).unwrap();
+        assert!(!page.take(first, 0), "a generation alone is not a request");
+        assert!(page.queue(first).is_none(), "coalesce repeated focus calls");
+        assert_eq!(page.show(), None, "another frame of the same page");
+        assert!(page.pending(original), "routing to another window leaves the request pending");
+        page.hide();
+        assert!(!page.pending(original));
+        assert!(page.queue(first).is_none());
+        let hidden = page.renew();
+        assert!(page.queue(hidden).is_none(), "receiving content leaves a hidden page hidden");
+        let shown = page.show().unwrap();
+        assert!(page.queue(hidden).is_none(), "a message sent before the reveal");
+        let current = page.queue(shown).unwrap();
+        assert!(!page.take(original, 0), "hiding even a retained page invalidates the request");
+        assert!(page.take(current, 0), "the stale request did not consume the new one");
+        assert!(!page.take(current, 0));
+        let before_replacement = page.queue(shown).unwrap();
+        let content = page.renew();
+        assert!(!page.take(before_replacement, 0), "replacement content");
+        assert!(page.queue(shown).is_none(), "a late message from the old script");
+        let deferred = page.queue(content).unwrap();
+        assert!(page.pending(deferred));
+        page.hide();
+        page.set_focus_reader(|| 42);
+        let attached = page.show().unwrap();
+        assert!(!page.take(deferred, 0), "reattached before deferred focus");
+        let moved = page.queue(attached).unwrap();
+        assert!(page.take(moved, 42), "the callback reads the new window's focus counter");
+        let disposed = page.queue(attached).unwrap();
+        let recreated = PageFocus::new(|| 42);
+        let fresh = recreated.renew();
+        let request = recreated.queue(fresh).unwrap();
+        assert!(!recreated.take(disposed, 42), "the panel id was reused");
+        assert!(recreated.take(request, 42));
+    }
 
     #[test]
     fn host_messages_require_the_page_assigned_to_the_view() {

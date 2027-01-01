@@ -423,6 +423,9 @@ impl Workbench {
                     true => grid.restore(),
                     false => grid.maximize(active),
                 }
+                // Only the maximized group stays visible across both edges of the toggle.
+                #[cfg(any(target_os = "macos", test))]
+                workbench.cancel_editor_webview_focus(workbench.editor_groups.part, Some(active));
                 if restored && workbench.editor_groups.part == MAIN_PART {
                     workbench.named_layout_group_restored();
                 }

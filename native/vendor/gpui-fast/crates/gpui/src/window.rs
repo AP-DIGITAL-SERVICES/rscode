@@ -1666,7 +1666,7 @@ pub struct Window {
     /// Incremented every time focus moves. Used to invalidate a
     /// pending keyboard activation state when focus changes.
     pub(crate) focus_generation: u64,
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "macos", feature = "test-support"))]
     focus_requests: std::rc::Rc<std::cell::Cell<u64>>,
     pending_input: Option<PendingInput>,
     pending_modifier: ModifierState,
@@ -2886,7 +2886,7 @@ impl Window {
             focus: None,
             focus_enabled: true,
             focus_generation: 0,
-            #[cfg(target_os = "windows")]
+            #[cfg(any(target_os = "windows", target_os = "macos", feature = "test-support"))]
             focus_requests: Default::default(),
             pending_input: None,
             pending_modifier: ModifierState::default(),
@@ -3163,13 +3163,13 @@ impl Window {
     }
 
     /// The current focus request generation, including requests for the already focused handle.
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "macos", feature = "test-support"))]
     pub fn focus_request_generation(&self) -> u64 {
         self.focus_requests.get()
     }
 
     /// Read the focus request generation from a native callback without borrowing the window.
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "macos", feature = "test-support"))]
     pub fn focus_request_generation_reader(&self) -> impl Fn() -> u64 + use<> {
         let requests = self.focus_requests.clone();
         move || requests.get()
@@ -3180,7 +3180,7 @@ impl Window {
         if !self.focus_enabled {
             return;
         }
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "windows", target_os = "macos", feature = "test-support"))]
         self.focus_requests.set(self.focus_requests.get().wrapping_add(1));
         if self.focus == Some(handle.id) {
             return;

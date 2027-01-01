@@ -22,12 +22,17 @@ use objc2_foundation::{NSArray, NSData, NSDictionary, NSError, NSHTTPURLResponse
 use objc2_web_kit::{WKContentRuleList, WKContentRuleListStore, WKContentWorld, WKFrameInfo, WKFullscreenState, WKNavigation, WKNavigationDelegate, WKOpenPanelParameters, WKScriptMessage, WKScriptMessageHandler, WKUIDelegate, WKURLSchemeHandler, WKURLSchemeTask, WKUserContentController, WKUserScript, WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-use super::{BRIDGE_SCRIPT, HOST_SCHEME, HTTP_LOOPBACK_ONLY_RULES, MESSAGE_HANDLER, Resources, Response, Webview, is_host_page};
+use super::{BRIDGE_SCRIPT, HOST_SCHEME, HTTP_LOOPBACK_ONLY_RULES, MESSAGE_HANDLER, PageFocus, Resources, Response, Webview, WebviewEvent, is_host_page};
 
 /// The dark `color-scheme` of the extension frames' text fields under a dark theme, so that WebKit keeps an opaque
 /// `::selection` color as Chromium does instead of blending it for a white field (rscode#1273). WebKitGTK has no dark
 /// selection path (RenderThemeAdwaita keeps `blendWithWhite`), so Linux does not take it.
 const INPUT_COLOR_SCHEME_SCRIPT: &str = include_str!("input_color_scheme.js");
+
+/// Posts to a separate handler when the page focuses itself without the keyboard (rscode#2099).
+/// shortcut: page-initiated focus on Linux and Windows has not been checked against the reference.
+const PAGE_FOCUS_SCRIPT: &str = include_str!("page_focus.js");
+const PAGE_FOCUS_HANDLER: &str = "request-focus";
 
 /// The native view of a webview, which `place` shows.
 pub type View = Retained<WKWebView>;
@@ -42,6 +47,8 @@ pub(super) struct Native {
     window: Option<gpui::AnyWindowHandle>,
     /// WebKit's UI and navigation delegate properties are weak.
     ui: Retained<UIDelegate>,
+    /// Only a panel drawn as a GPUI element can request focus on behalf of its page.
+    page_focus: Option<Rc<PageFocus>>,
 }
 
 /// WebKit needs AppKit's main thread, which unit tests do not run on.
@@ -49,29 +56,71 @@ pub fn supported() -> bool {
     MainThreadMarker::new().is_some()
 }
 
+impl Webview {
+    pub(crate) fn page_focus(&self) -> Option<&PageFocus> {
+        self.native.page_focus.as_deref().filter(|_| self.native.element.is_some())
+    }
+
+    pub(crate) fn show_page(&mut self) {
+        let Some(page) = self.page_focus() else { return };
+        // A maximized group can leave other groups' tabs active while GPUI hides their elements. Invalidate any
+        // request still in flight before the next paint shows such an element again.
+        if page.queued.get().is_some() && self.native.view.isHiddenOrHasHiddenAncestor() {
+            page.hide();
+        }
+        if let Some(generation) = page.show() {
+            self.set_page_focus_generation(generation);
+        }
+    }
+
+    /// Route to the window that actually owns the element. A move can leave it unattached for a frame.
+    pub(crate) fn page_focus_window(&self, request: u64) -> Option<gpui::AnyWindowHandle> {
+        let page = self.native.page_focus.as_ref()?;
+        self.native.window.filter(|_| page.pending(request))
+    }
+
+    /// Resolve the handle only at dispatch, after the target window and the page have been checked again.
+    pub(crate) fn page_focus_handle(&self, window: &Window, cx: &App) -> Option<FocusHandle> {
+        if self.native.window != Some(Window::window_handle(window)) || !can_focus_page(&self.native.view) {
+            return None;
+        }
+        self.focus_handle(cx).filter(|focus| focus.is_rendered(window))
+    }
+}
+
+fn can_focus_page(view: &WKWebView) -> bool {
+    !view.isHiddenOrHasHiddenAncestor() && view.window().is_some_and(|window| window.isKeyWindow())
+}
+
 impl Native {
+    /// Invalidate the previous document before the new `content` message, including while waiting for webview-ready.
+    pub(super) fn replace_page(&self) -> Option<u64> {
+        self.page_focus.as_ref().map(|page| page.renew())
+    }
+
     pub(super) fn new(window: &Window, resources: Rc<Resources>, url: String) -> Self {
-        let (view, ui) = web_view(window, resources, url);
+        let (view, ui) = web_view(window, resources, url, None);
         view.setHidden(true);
         gpui_view(window).addSubview(&view);
-        Native { view, element: None, window: None, ui }
+        Native { view, ui, element: None, window: None, page_focus: None }
     }
 
     /// A webview GPUI draws as an element of the window's content, where elements painted after it cover it and the
     /// cursor is the page's while the pointer is over it. A child view of GPUI's view, as `new` makes, shows GPUI's
     /// arrow there: GPUI's cursor rect covers the whole window.
     pub(super) fn element(window: &mut Window, cx: &mut App, resources: Rc<Resources>, url: String) -> Self {
-        let (view, ui) = web_view(window, resources, url);
+        let page_focus = Rc::new(PageFocus::new(window.focus_request_generation_reader()));
+        let (view, ui) = web_view(window, resources, url, Some(Rc::downgrade(&page_focus)));
         let handle = Window::window_handle(window);
         // SAFETY: `view` is a live WKWebView, an NSView, made above and in no view hierarchy. GPUI retains it until the
         // last clone of the element drops; this file leaves its frame, hidden state and superview to GPUI then (`hide`,
         // `release_keyboard`, `Drop`).
         match unsafe { NativeView::new(NonNull::from(&*view).cast(), window, cx) } {
-            Ok(element) => Native { view, element: Some(element), window: Some(handle), ui },
+            Ok(element) => Native { view, ui, element: Some(element), window: Some(handle), page_focus: Some(page_focus) },
             Err(_) => {
                 view.setHidden(true);
                 gpui_view(window).addSubview(&view);
-                Native { view, element: None, window: None, ui }
+                Native { view, ui, element: None, window: None, page_focus: None }
             }
         }
     }
@@ -92,6 +141,9 @@ impl Native {
         self.ui.detach();
         // An old frame can still hold an element clone. Keep the window recorded until GPUI detaches
         // the view so hide, release_keyboard and Drop leave it alone while another frame owns it.
+        if let Some(page) = &self.page_focus {
+            page.hide();
+        }
         self.element = None;
         // SAFETY: self retains the WKWebView and this call runs on the AppKit main thread.
         if unsafe { self.view.superview() }.is_some() {
@@ -103,6 +155,9 @@ impl Native {
         // the main thread. GPUI controls its frame, visibility and superview until the last clone drops.
         match unsafe { NativeView::new(NonNull::from(&*self.view).cast(), window, cx) } {
             Ok(element) => {
+                if let Some(page) = &self.page_focus {
+                    page.set_focus_reader(window.focus_request_generation_reader());
+                }
                 self.element = Some(element);
                 self.window = Some(handle);
             }
@@ -111,6 +166,7 @@ impl Native {
                 self.view.setHidden(true);
                 gpui_view(window).addSubview(&self.view);
                 self.window = None;
+                self.page_focus = None;
             }
         }
         true
@@ -131,6 +187,9 @@ impl Native {
 
     pub(super) fn hide(&self) {
         self.cancel_open_panel();
+        if let Some(page) = &self.page_focus {
+            page.hide();
+        }
         // GPUI hides an element's view in a frame that does not paint it.
         if self.window.is_some() || self.view.isHidden() {
             return;
@@ -256,7 +315,7 @@ fn forward_element_escape(fullscreen: WKFullscreenState, forward: impl FnOnce())
 
 /// A WKWebView loading `url`, with the scheme and message handlers that answer it, and its UI delegate, which the
 /// caller keeps alive as long as the view.
-fn web_view(window: &Window, resources: Rc<Resources>, url: String) -> (View, Retained<UIDelegate>) {
+fn web_view(window: &Window, resources: Rc<Resources>, url: String, page_focus: Option<std::rc::Weak<PageFocus>>) -> (View, Retained<UIDelegate>) {
     let mtm = MainThreadMarker::new().expect("webviews live on the main thread");
     allow_https_scheme_handler();
     // SAFETY: `mtm` proves the main thread, where WebKit objects are made.
@@ -282,14 +341,20 @@ fn web_view(window: &Window, resources: Rc<Resources>, url: String) -> (View, Re
     // SAFETY: a getter on the configuration made above, on the main thread.
     let content = unsafe { configuration.userContentController() };
     let origin = Rc::new(resources.host_url.clone());
-    let bridge = MessageHandler::new(mtm, resources);
-    // SAFETY: main thread; the controller retains `bridge` and the script, and MESSAGE_HANDLER is added once per configuration.
+    let bridge = MessageHandler::new(mtm, resources.clone(), None);
+    // SAFETY: main thread; the controller retains the handlers and scripts. Each name is added once per configuration.
     unsafe {
         content.addScriptMessageHandler_name(ProtocolObject::from_ref(&*bridge), &NSString::from_str(MESSAGE_HANDLER));
         let script = WKUserScript::initWithSource_injectionTime_forMainFrameOnly(WKUserScript::alloc(mtm), &NSString::from_str(BRIDGE_SCRIPT), WKUserScriptInjectionTime::AtDocumentStart, true);
         content.addUserScript(&script);
         let script = WKUserScript::initWithSource_injectionTime_forMainFrameOnly(WKUserScript::alloc(mtm), &NSString::from_str(INPUT_COLOR_SCHEME_SCRIPT), WKUserScriptInjectionTime::AtDocumentStart, true);
         content.addUserScript(&script);
+        if let Some(page_focus) = page_focus {
+            let focus = MessageHandler::new(mtm, resources, Some(page_focus));
+            content.addScriptMessageHandler_name(ProtocolObject::from_ref(&*focus), &NSString::from_str(PAGE_FOCUS_HANDLER));
+            let script = WKUserScript::initWithSource_injectionTime_forMainFrameOnly(WKUserScript::alloc(mtm), &NSString::from_str(PAGE_FOCUS_SCRIPT), WKUserScriptInjectionTime::AtDocumentStart, true);
+            content.addUserScript(&script);
+        }
     }
     let view = EscapeConsumingWebView::alloc(mtm).set_ivars(());
     // SAFETY: `initWithFrame:configuration:` is WKWebView's designated initializer, on the main thread (`mtm`); the view copies `configuration`.
@@ -355,6 +420,7 @@ impl Drop for Native {
             let content = self.view.configuration().userContentController();
             content.removeScriptMessageHandlerForName(&NSString::from_str(MESSAGE_HANDLER));
             content.removeScriptMessageHandlerForName_contentWorld(&NSString::from_str(PANEL_CLOSED), &WKContentWorld::defaultClientWorld(self.view.mtm()));
+            content.removeScriptMessageHandlerForName(&NSString::from_str(PAGE_FOCUS_HANDLER));
         }
         // GPUI detaches an element's view as the element drops, after this.
         if self.window.is_none() {
@@ -548,18 +614,31 @@ define_class!(
             // SAFETY: WebKit passes a valid message; `body` returns a retained object.
             let body = unsafe { message.body() };
             let Ok(text) = body.downcast::<NSString>() else { return };
-            self.ivars().resources.receive(&text.to_string());
+            let state = self.ivars();
+            if let Some(page) = &state.page_focus {
+                let Some(page) = page.upgrade() else { return };
+                let Ok(generation) = text.to_string().parse::<u64>() else { return };
+                // SAFETY: WebKit supplies a live message on the main thread. The sending WKWebView may have gone away.
+                let view = unsafe { message.webView() };
+                if view.as_deref().is_some_and(can_focus_page) && let Some(request) = page.queue(generation) {
+                    let event = WebviewEvent { id: state.resources.id.clone(), channel: PAGE_FOCUS_HANDLER.into(), data: request.into(), read: None };
+                    let _ = state.resources.events.unbounded_send(event);
+                }
+                return;
+            }
+            state.resources.receive(&text.to_string());
         }
     }
 );
 
 struct MessageState {
     resources: Rc<Resources>,
+    page_focus: Option<std::rc::Weak<PageFocus>>,
 }
 
 impl MessageHandler {
-    fn new(mtm: MainThreadMarker, resources: Rc<Resources>) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(MessageState { resources });
+    fn new(mtm: MainThreadMarker, resources: Rc<Resources>, page_focus: Option<std::rc::Weak<PageFocus>>) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(MessageState { resources, page_focus });
         // SAFETY: `init` of NSObject on the object allocated above, whose ivars are set.
         unsafe { msg_send![super(this), init] }
     }
