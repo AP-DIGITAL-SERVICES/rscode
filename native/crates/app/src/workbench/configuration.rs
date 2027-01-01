@@ -335,6 +335,9 @@ impl Workbench {
         if affects(change, "editor.stickyScroll") {
             self.sticky_outline_providers_changed(cx);
         }
+        if affects(change, "editor.occurrencesHighlight") || change.overrides.iter().any(|(_, keys)| keys.iter().any(|key| key == "editor.occurrencesHighlight")) {
+            self.occurrences_highlight_setting_changed();
+        }
         if affects(change, "editor.semanticHighlighting.enabled") {
             self.semantic_tokens_settings_changed(false, cx);
         }

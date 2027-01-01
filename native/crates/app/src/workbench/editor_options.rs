@@ -147,6 +147,7 @@ pub(super) const MOUSE_MIDDLE_CLICK_ACTION: EditorOption<&str> = EditorOption { 
 pub(super) const MOUSE_WHEEL_SCROLL_SENSITIVITY: EditorOption<f32> = EditorOption { key: "editor.mouseWheelScrollSensitivity", validate: |value| match float(value, 1.) { 0. => 1., sensitivity => sensitivity as f32 } };
 pub(super) const MOUSE_WHEEL_ZOOM: EditorOption<bool> = EditorOption { key: "editor.mouseWheelZoom", validate: |value| boolean(value, false) };
 pub(super) const MULTI_CURSOR_MODIFIER: EditorOption<&str> = EditorOption { key: "editor.multiCursorModifier", validate: |value| string_set(value, "alt", &["ctrlCmd", "alt"]) };
+pub(super) const OCCURRENCES_HIGHLIGHT: EditorOption<&str> = EditorOption { key: "editor.occurrencesHighlight", validate: |value| string_set(value, "singleFile", &["off", "singleFile", "multiFile"]) };
 pub(super) const OCCURRENCES_HIGHLIGHT_FROM_ALL_PROVIDERS: EditorOption<bool> = EditorOption { key: "editor.occurrencesHighlightFromAllProviders", validate: |value| boolean(value, false) };
 pub(super) const OVERTYPE_CURSOR_STYLE: EditorOption<&str> = EditorOption { key: "editor.overtypeCursorStyle", validate: |value| string_set(value, "block", CURSOR_STYLES) };
 /// rename.ts, not an editor option: the schema's default.

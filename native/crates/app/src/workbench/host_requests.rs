@@ -166,11 +166,13 @@ impl Workbench {
         let id = args.first().and_then(Value::as_str).unwrap_or_default();
         let group = self.host_editor_group(id);
         let peek = self.editors.peek_editors.iter().map(|peek| &peek.editor).find(|editor| snapshot_id(editor) == id).map(|editor| editor.model_id);
-        match (group, peek) {
+        let result = match (group, peek) {
             (Some(group), _) => self.with_group(group, run),
             (None, Some(peek)) => self.with_code_editor(peek, run),
             (None, None) => Err(serialized_error(&format!("Illegal argument: TextEditor({id})"))),
-        }
+        };
+        self.invalidate_shared_highlights();
+        result
     }
 
     pub(crate) fn set_host_decorations(&mut self, key: &str, mut decorations: Vec<TextDecoration>, cx: &mut Context<Self>) -> HostResult {

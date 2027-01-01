@@ -2123,13 +2123,17 @@ impl Workbench {
         });
         let text_focus = cx.on_focus(&focus, window, move |workbench, window, cx| {
             workbench.empty_editor_hint_text_focused(window, cx);
-            let Some(editor) = workbench.editors.active_mut() else { return };
+            let Some(editor) = workbench.editors.active() else { return };
             // A picked command runs before GPUI reports the restored focus; upstream's delayed query, started on
             // focus, is cancelled by that command's edit (`onDidChangeModelContent` stops it).
             let returned = blurred_at.take().is_none_or(|(model, version)| model != editor.model_id || version == editor.text_model().version_id);
             let reactivated = deactivated.take();
             if returned && !reactivated {
-                editor.refresh_highlights();
+                if workbench.occurrences_highlight_focus_returned()
+                    && let Some(editor) = workbench.editors.active_mut()
+                {
+                    editor.refresh_highlights();
+                }
             }
             if !reactivated {
                 workbench.multicursor_text_focus_changed(true, window, cx);
@@ -2155,12 +2159,24 @@ impl Workbench {
     pub(super) fn editor_text_focus_returned(&mut self, cx: &mut Context<Self>) {
         let Some(editor) = self.editors.active() else { return };
         let at = (editor.model_id, editor.text_model().version_id);
+        let model = Rc::downgrade(&editor.model);
+        // The focus listener reports the same return at once when GPUI gives the editor the focus: the
+        // generation captured here tells the delayed callback that report already ran the query, settled
+        // or not, so it repeats nothing.
+        let generation = self.occurrences_highlight_return_generation();
         cx.spawn(async move |workbench, cx| {
             cx.background_executor().timer(Duration::from_millis(50)).await;
             let _ = workbench.update(cx, |workbench, cx| {
-                let Some(editor) = workbench.editors.active_mut().filter(|editor| (editor.model_id, editor.text_model().version_id) == at) else { return };
-                editor.refresh_highlights();
-                cx.notify();
+                let Some(editor) = workbench.editors.active() else { return };
+                if (editor.model_id, editor.text_model().version_id) != at || !model.upgrade().is_some_and(|model| Rc::ptr_eq(&model, &editor.model)) {
+                    return;
+                }
+                if workbench.occurrences_highlight_delayed_focus_returned(generation)
+                    && let Some(editor) = workbench.editors.active_mut()
+                {
+                    editor.refresh_highlights();
+                    cx.notify();
+                }
             });
         })
         .detach();
@@ -2168,8 +2184,9 @@ impl Workbench {
 
     fn editor_widget_blurred(&mut self, blurred_at: &Cell<Option<(u32, u32)>>, cx: &mut Context<Self>) {
         self.text_drag = None;
+        self.occurrences_highlight_blurred();
         if let Some(editor) = self.editors.active_mut() {
-            editor.highlights.clear();
+            editor.clear_highlights();
             blurred_at.set(Some((editor.model_id, editor.text_model().version_id)));
         }
         self.editor_blurred_auto_save(cx);
@@ -4657,7 +4674,7 @@ fn schedule_background_tokenization(model: &crate::editor::SharedModel, tab: Opt
 /// CPU allows; GPUI's Windows loop takes paint and input messages after 10 ms of queued tasks
 /// (`run_foreground_task`), so a step that queues the next stays responsive (port/notes.md, "Background
 /// tokenization on Windows").
-async fn between_background_steps(cx: &mut gpui::AsyncApp) {
+pub(super) async fn between_background_steps(cx: &mut gpui::AsyncApp) {
     if cfg!(windows) {
         let mut yielded = false;
         futures::future::poll_fn(|context| match std::mem::replace(&mut yielded, true) {

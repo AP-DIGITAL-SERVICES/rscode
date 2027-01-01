@@ -821,7 +821,7 @@ impl Workbench {
                 let editor = workbench.editors.active_mut().expect("just opened");
                 editor.text_decorations = testing_message_colorizer::colorize_test_message(message_text(&value));
                 // wordHighlighter.ts runs on an explicit cursor move or the text focus, which a model set here is not.
-                editor.highlights.clear();
+                editor.clear_highlights();
             }
             if let Some(replaced) = replaced {
                 let index = workbench.editors.editors.iter().position(|editor| editor.model_id == replaced).expect("not closed yet");

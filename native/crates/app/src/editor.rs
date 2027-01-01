@@ -610,31 +610,83 @@ thread_local! {
 pub fn word_occurrences(lines: &[String], word: &str) -> Vec<(usize, Range<usize>)> {
     #[cfg(test)]
     OCCURRENCE_SCANS.with(|scans| scans.set(scans.get() + 1));
-    let mut found = Vec::new();
-    if word.is_empty() {
-        return found;
+    let mut scan = WordOccurrences::new(word);
+    for line in lines {
+        if scan.done() {
+            break;
+        }
+        scan.scan_line(line, true);
     }
-    let word_chars = word.chars().count();
-    for (line_index, line) in lines.iter().enumerate() {
-        // The byte the char columns are counted to, and its char column.
-        let (mut counted, mut column) = (0, 0);
+    scan.found
+}
+
+/// The same literal search over borrowed lines and background snapshots. A snapshot can end
+/// inside a line, so the next fragment needs the char column and the left word boundary.
+pub(crate) struct WordOccurrences<W> {
+    pub(crate) word: W,
+    word_chars: usize,
+    pub(crate) line: usize,
+    column: usize,
+    after_word_char: bool,
+    pub(crate) found: Vec<(usize, Range<usize>)>,
+}
+
+impl<W: AsRef<str>> WordOccurrences<W> {
+    pub(crate) fn new(word: W) -> Self {
+        let word_chars = word.as_ref().chars().count();
+        Self { word, word_chars, line: 0, column: 0, after_word_char: false, found: Vec::new() }
+    }
+
+    pub(crate) fn done(&self) -> bool {
+        // textualHighlightProvider.ts calls TextModel.findMatches with its default limit.
+        const LIMIT_FIND_COUNT: usize = 999;
+        self.word_chars == 0 || self.found.len() == LIMIT_FIND_COUNT
+    }
+
+    /// Returns how many bytes to advance. On a partial line leave any possible match at the
+    /// end for the next fragment, including a complete match that needs its right neighbour.
+    pub(crate) fn scan_line(&mut self, line: &str, complete: bool) -> usize {
+        if self.done() {
+            return line.len();
+        }
+        let word = self.word.as_ref();
+        let mut counted = 0;
         let mut from = 0;
         while let Some(offset) = line[from..].find(word) {
+            let start = from + offset;
+            let end = start + word.len();
+            if !complete && end == line.len() {
+                break;
+            }
             #[cfg(test)]
             OCCURRENCE_VISITS.with(|visits| visits.set(visits.get() + 1));
-            let start = from + offset;
             // textModelSearch.ts `Searcher.next`: the next search starts where this match ends, also when the match
             // is rejected, so a long run of the word's chars is read once.
-            from = start + word.len();
-            let bounded = line[..start].chars().next_back().is_none_or(|c| !is_word_char(c)) && line[from..].chars().next().is_none_or(|c| !is_word_char(c));
-            if bounded {
-                column += line[counted..start].chars().count();
+            from = end;
+            let left = line[..start].chars().next_back().map_or(self.after_word_char, is_word_char);
+            if !left && line[end..].chars().next().is_none_or(|c| !is_word_char(c)) {
+                self.column += line[counted..start].chars().count();
                 counted = start;
-                found.push((line_index, column..column + word_chars));
+                self.found.push((self.line, self.column..self.column + self.word_chars));
+                if self.done() {
+                    return line.len();
+                }
             }
         }
+        if complete {
+            self.line += 1;
+            self.column = 0;
+            self.after_word_char = false;
+            return line.len();
+        }
+        // Never restart inside a match we already consumed, even a rejected one.
+        let consumed = from.max(line.ceil_char_boundary(line.len().saturating_sub(word.len())));
+        if consumed > 0 {
+            self.column += line[counted..consumed].chars().count();
+            self.after_word_char = line[..consumed].chars().next_back().is_some_and(is_word_char);
+        }
+        consumed
     }
-    found
 }
 
 /// viewLineRenderer.ts: a line longer than `stopRenderingLineAfter` chars draws that many, then a "Show more"
@@ -897,6 +949,14 @@ pub struct OpenEditor {
     cursor_states: cursor_undo::CursorStates,
     /// Occurrences of the word at the cursor, by line and char range.
     pub highlights: Vec<(usize, Range<usize>)>,
+    /// Bumped whenever `highlights` changes through `set_highlights` or `clear_highlights`,
+    /// so a per-frame reader can tell an unchanged list from a new one without comparing every occurrence.
+    pub highlights_generation: u64,
+    /// `editor.occurrencesHighlight` is `off` for this editor (wordHighlighter.ts
+    /// `createWordHighlighterIfPossible` makes no highlighter then), as the workbench last read it. It starts
+    /// `true`, before the workbench has read the setting for this editor, so opening or splitting a file never
+    /// scans it for occurrences first; the first render applies the setting and refreshes when it is on.
+    pub occurrences_highlight_off: bool,
     /// The last textual query of `refresh_highlights`: the model version, the word and its occurrences, which another
     /// selection on the same word and version shows again without scanning the document.
     word_query: Option<(u32, String, Vec<(usize, Range<usize>)>)>,
@@ -992,6 +1052,22 @@ impl TextModel {
 }
 
 impl OpenEditor {
+    /// Replaces the word highlights, bumping `highlights_generation` when they actually change.
+    pub fn set_highlights(&mut self, highlights: Vec<(usize, Range<usize>)>) {
+        if self.highlights != highlights {
+            self.highlights = highlights;
+            self.highlights_generation = self.highlights_generation.wrapping_add(1);
+        }
+    }
+
+    /// Clears the word highlights, bumping `highlights_generation` when there were any.
+    pub fn clear_highlights(&mut self) {
+        if !self.highlights.is_empty() {
+            self.highlights.clear();
+            self.highlights_generation = self.highlights_generation.wrapping_add(1);
+        }
+    }
+
     fn new(document: TextDocument, preview: bool, model_id: u32, undo_redo: edit_stack::UndoService) -> Self {
         let indentation = document.indentation;
         let guides = indent_guides(&document.lines, indentation.tab_size, indentation.indent_size(), document.off_side);
@@ -1006,7 +1082,7 @@ impl OpenEditor {
             let model = model.borrow();
             (model.version_id, word_wrap::WordWrap::new(&model.document.lines, model.document.too_large_for_tokenization))
         };
-        let mut editor = OpenEditor { seen_version, model, preview, sticky: false, model_id, last_active: 0, selections: vec![Selection::default()], cursor_changed: false, last_added: 0, leftovers: Vec::new(), past_injections: None, column_select: None, selection_start: None, smart_select: None, cursor_states: Default::default(), highlights: Vec::new(), word_query: None, value_set_replacement: None, selection_anchor: None, folding: FoldingModel::default(), syntax_folding: false, folded_imports: false, folding_stale: false, sticky_model: Default::default(), folding_limit: folding::MAX_FOLDING_REGIONS_FOR_INDENT, folding_limited: None, sticky_outline: None, scroll: Scroll::default(), reveal_after_layout: None, max_line_width: 0., view_zones: Vec::new(), max_zone_columns: 0., snippet_session: None, auto_closed: Vec::new(), word_wrap, shaped_lines: RefCell::default(), text_decorations: Vec::new(), injected_text: Vec::new(), hidden_text: Vec::new(), cursor_style_override: None, line_numbers_override: None, peek_preview: None };
+        let mut editor = OpenEditor { seen_version, model, preview, sticky: false, model_id, last_active: 0, selections: vec![Selection::default()], cursor_changed: false, last_added: 0, leftovers: Vec::new(), past_injections: None, column_select: None, selection_start: None, smart_select: None, cursor_states: Default::default(), highlights: Vec::new(), highlights_generation: 0, occurrences_highlight_off: true, word_query: None, value_set_replacement: None, selection_anchor: None, folding: FoldingModel::default(), syntax_folding: false, folded_imports: false, folding_stale: false, sticky_model: Default::default(), folding_limit: folding::MAX_FOLDING_REGIONS_FOR_INDENT, folding_limited: None, sticky_outline: None, scroll: Scroll::default(), reveal_after_layout: None, max_line_width: 0., view_zones: Vec::new(), max_zone_columns: 0., snippet_session: None, auto_closed: Vec::new(), word_wrap, shaped_lines: RefCell::default(), text_decorations: Vec::new(), injected_text: Vec::new(), hidden_text: Vec::new(), cursor_style_override: None, line_numbers_override: None, peek_preview: None };
         editor.refresh_highlights();
         editor.refresh_folding_ranges();
         editor
@@ -1419,7 +1495,7 @@ impl EditorGroup {
             None => OpenEditor::new(missing(), false, model_id, self.undo_redo.clone()),
         };
         // wordHighlighter.ts runs on an explicit cursor move or the text focus, which a model set in a peek is not.
-        editor.highlights.clear();
+        editor.clear_highlights();
         self.next_model_id += 1;
         editor.peek_preview = Some(self.next_model_id);
         match shown {
@@ -2456,6 +2532,15 @@ mod tests {
         assert_eq!(word_occurrences(&text, "Port"), [(0, 0..4), (0, 10..14), (1, 7..11)]);
     }
 
+    #[test]
+    fn word_occurrences_stop_searching_at_the_model_limit() {
+        let text = vec!["xfoo".to_string(), "foo ".repeat(1200)];
+        let before = OCCURRENCE_VISITS.get();
+        let found = word_occurrences(&text, "foo");
+        assert_eq!(found.len(), 999);
+        assert_eq!(OCCURRENCE_VISITS.get() - before, 1000, "one rejected match and 999 whole words");
+    }
+
     /// The occurrences are char ranges: multi-byte chars before and inside a match count once, and a match touching a
     /// word char on either side is skipped.
     #[test]
@@ -2672,6 +2757,9 @@ mod tests {
         };
         group.open(document, false);
         let editor = group.active_mut().unwrap();
+        assert!(editor.highlights.is_empty(), "no scan before the workbench applies the setting");
+        editor.occurrences_highlight_off = false;
+        editor.refresh_highlights();
         assert_eq!(editor.highlights, [(0, 0..4), (1, 5..9)]);
         editor.move_to(Position::new(0, 4), false);
         assert_eq!(editor.highlights.len(), 2);
@@ -2700,6 +2788,7 @@ mod tests {
         let mut group = EditorGroup::default();
         group.open(document, false);
         let editor = group.active_mut().unwrap();
+        editor.occurrences_highlight_off = false;
         let scans = || OCCURRENCE_SCANS.with(std::cell::Cell::get);
         editor.move_to(Position::new(0, 1), false);
         let (before, highlights) = (scans(), editor.highlights.clone());
@@ -2731,6 +2820,7 @@ mod tests {
         let mut group = EditorGroup::default();
         group.open(document, false);
         let editor = group.active_mut().unwrap();
+        editor.occurrences_highlight_off = false;
         editor.move_to(Position::new(0, 4), false);
         assert_eq!(editor.highlights, [(0, 4..6), (0, 9..11)]);
     }
