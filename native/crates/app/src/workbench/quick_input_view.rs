@@ -156,10 +156,15 @@ impl Workbench {
     /// quickInputController.ts previousFocusElement tracks the control that yielded focus on
     /// entry. A picker kept open on blur may have lost focus to several controls since then.
     pub(super) fn focus_quick_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.quick_inputs.focus.contains_focused(window, cx)
-            && let Some(previous) = window.focused(cx)
-        {
-            self.quick_inputs.previous_focus = Some(previous);
+        if !self.quick_inputs.focus.contains_focused(window, cx) {
+            if let Some(previous) = window.focused(cx) {
+                self.quick_inputs.previous_focus = Some(previous);
+            }
+            // With no focus target the workbench can miss a modifier release. A fresh
+            // baseline prevents the next unrelated key from accepting a retained picker.
+            if let Some(input) = self.quick_inputs.current_mut() {
+                input.held_modifiers = window.modifiers();
+            }
         }
         window.focus(&self.quick_inputs.focus, cx);
     }
@@ -289,6 +294,20 @@ impl Workbench {
         } else if self.quick_inputs.input.marked.take().is_some() {
             // Keep the text, but a blurred input's IME no longer owns keyboard events.
             cx.notify();
+        }
+    }
+
+    /// QuickPick.registerQuickNavigation listens for keyup on the picker itself. A focus snapshot
+    /// or a transition in a different control only updates the baseline for the next keyup.
+    pub(super) fn quick_input_modifiers_changed(&mut self, event: &gpui::ModifiersChangedEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let focused = window.is_window_active() && self.quick_inputs.focus.contains_focused(window, cx);
+        if let Some(input) = self.quick_inputs.current_mut() {
+            if event.is_snapshot || !focused {
+                input.held_modifiers = event.modifiers;
+            } else {
+                input.modifiers_changed(event.modifiers);
+                self.flush_quick_input_events(window, cx);
+            }
         }
     }
 

@@ -289,6 +289,9 @@ fn the_view_picker_groups_views_by_container_and_opens_the_pick(cx: &mut TestApp
     if crate::keybindings::OS == crate::keybindings::Os::Linux {
         return;
     }
+    // Only the active window receives a key release that can accept Quick Navigation.
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
     cx.simulate_modifiers_change(gpui::Modifiers::control());
     cx.simulate_keystrokes("ctrl-q ctrl-q");
     assert!(workbench.read_with(cx, |workbench, _| workbench.quick_inputs.current().is_some()));

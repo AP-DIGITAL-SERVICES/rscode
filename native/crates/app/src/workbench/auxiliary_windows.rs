@@ -546,7 +546,10 @@ impl Workbench {
                 workbench.cancel_keybinding_repeat();
                 workbench.cancel_terminal_selection_on_press(event.button);
             }))
-            .on_modifiers_changed(cx.listener(|workbench, event: &gpui::ModifiersChangedEvent, _, cx| workbench.keybinding_modifiers_changed(event.modifiers, cx)))
+            .on_modifiers_changed(cx.listener(|workbench, event: &gpui::ModifiersChangedEvent, window, cx| {
+                workbench.keybinding_modifiers_changed(event.modifiers, cx);
+                workbench.quick_input_modifiers_changed(event, window, cx);
+            }))
             .capture_key_up(cx.listener(|workbench, event: &gpui::KeyUpEvent, window, cx| workbench.key_up(event, window, cx)))
             .on_key_down(cx.listener(Self::tab_key_down))
             .child(self.pointer_drag_listener(cx).absolute().inset_0())

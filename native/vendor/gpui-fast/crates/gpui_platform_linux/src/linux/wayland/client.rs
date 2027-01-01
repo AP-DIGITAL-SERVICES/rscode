@@ -423,6 +423,7 @@ pub(crate) struct WaylandClientState {
     pressed_buttons: Vec<MouseButton>,
     mouse_focused_window: Option<WaylandWindowStatePtr>,
     keyboard_focused_window: Option<WaylandWindowStatePtr>,
+    pending_modifiers_snapshot: bool,
     loop_handle: LoopHandle<'static, ()>,
     cursor_style: Option<CursorStyle>,
     cursor_hidden_window: Option<WaylandWindowStatePtr>,
@@ -1158,6 +1159,7 @@ impl WaylandConnection {
             pressed_buttons: Vec::new(),
             mouse_focused_window: None,
             keyboard_focused_window: None,
+            pending_modifiers_snapshot: false,
             loop_handle: handle.clone(),
             enter_token: None,
             cursor_style: None,
@@ -2339,6 +2341,19 @@ impl Dispatch<wl_touch::WlTouch, ()> for WaylandClientStatePtr {
     }
 }
 
+// wl_keyboard.enter is followed by the modifiers already held. A real key before
+// that report makes the next change a key transition. Pointer events independently
+// consume enter_token to identify a focusing click.
+fn is_modifiers_snapshot(pending: &mut bool, event: &wl_keyboard::Event) -> bool {
+    match event {
+        wl_keyboard::Event::Enter { .. } => *pending = true,
+        wl_keyboard::Event::Leave { .. } | wl_keyboard::Event::Key { .. } => *pending = false,
+        wl_keyboard::Event::Modifiers { .. } => return std::mem::take(pending),
+        _ => {}
+    }
+    false
+}
+
 impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
     fn event(
         this: &mut Self,
@@ -2350,6 +2365,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
     ) {
         let client = this.get_client();
         let mut state = client.borrow_mut();
+        let is_snapshot = is_modifiers_snapshot(&mut state.pending_modifiers_snapshot, &event);
         match event {
             wl_keyboard::Event::RepeatInfo { rate, delay } => {
                 state.repeat.characters_per_second = rate as u32;
@@ -2428,6 +2444,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                 let input = PlatformInput::ModifiersChanged(ModifiersChangedEvent {
                     modifiers: state.modifiers,
                     capslock: state.capslock,
+                    is_snapshot,
                 });
                 drop(state);
 
@@ -3597,6 +3614,55 @@ mod tests {
     use std::{cell::Cell, fs::OpenOptions, io::Write as _};
 
     use super::*;
+
+    #[test]
+    fn keyboard_enter_marks_only_the_next_modifiers_as_a_focus_snapshot() {
+        use wl_keyboard::Event;
+
+        let (socket, _server) = UnixStream::pair().unwrap();
+        let connection = Connection::from_socket(socket).unwrap();
+        let surface = wl_surface::WlSurface::inert(connection.backend().downgrade());
+        let enter = Event::Enter {
+            serial: 1,
+            surface: surface.clone(),
+            keys: Vec::new(),
+        };
+        let modifiers = Event::Modifiers {
+            serial: 2,
+            mods_depressed: 8,
+            mods_latched: 0,
+            mods_locked: 0,
+            group: 0,
+        };
+        let mut pending = false;
+        let mut snapshot = |event: &Event| is_modifiers_snapshot(&mut pending, event);
+        assert!(!snapshot(&modifiers));
+        snapshot(&enter);
+        snapshot(&Event::RepeatInfo {
+            rate: 25,
+            delay: 500,
+        });
+        assert!(snapshot(&modifiers));
+        assert!(!snapshot(&modifiers));
+
+        snapshot(&enter);
+        snapshot(&Event::Leave { serial: 3, surface });
+        assert!(!snapshot(&modifiers));
+
+        for state in [
+            wl_keyboard::KeyState::Pressed,
+            wl_keyboard::KeyState::Released,
+        ] {
+            snapshot(&enter);
+            snapshot(&Event::Key {
+                serial: 4,
+                time: 0,
+                key: 56, // KEY_LEFTALT
+                state: WEnum::Value(state),
+            });
+            assert!(!snapshot(&modifiers));
+        }
+    }
 
     #[test]
     fn touch_burst_retains_compositor_intervals_after_dispatch_clamping() {

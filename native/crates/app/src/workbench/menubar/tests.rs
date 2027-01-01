@@ -508,6 +508,51 @@ fn alt_arrows_and_mnemonics_drive_the_custom_menu_bar(cx: &mut TestAppContext) {
     assert_eq!(menubar_state(&workbench, cx).0, MenubarState::Visible, "a hidden menu leaves the bar");
 }
 
+/// Returning from Alt+Tab or the taskbar keeps the editor focused (rscode#1466).
+/// A fresh Alt tap still focuses the menu bar.
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn alt_tab_keeps_the_editor_focused_and_alt_still_focuses_the_menu_bar(cx: &mut TestAppContext) {
+    let (workbench, cx) = workbench(None, cx);
+    cx.update(|window, _| window.activate_window());
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_untitled(None, window, cx));
+    cx.run_until_parked();
+    let editor_focused = |cx: &mut gpui::VisualTestContext| cx.update(|window, cx| workbench.read(cx).editor_focus.is_focused(window));
+    assert!(editor_focused(cx));
+
+    // Alt+Tab away with Alt held, then return through the taskbar after Alt was released.
+    cx.simulate_modifiers_change(gpui::Modifiers::alt());
+    cx.deactivate_window();
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    cx.simulate_modifiers_snapshot(gpui::Modifiers::none());
+    assert_eq!(menubar_state(&workbench, cx), (MenubarState::Visible, None, false));
+    assert!(editor_focused(cx));
+
+    // Leave with nothing held. Press Alt in the other application and release it after returning.
+    cx.deactivate_window();
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    cx.simulate_modifiers_snapshot(gpui::Modifiers::alt());
+    cx.simulate_modifiers_change(gpui::Modifiers::none());
+    assert_eq!(menubar_state(&workbench, cx), (MenubarState::Visible, None, false));
+    assert!(editor_focused(cx));
+
+    // A standalone Alt still focuses the bar and its first title.
+    press_alt(cx);
+    assert_eq!(menubar_state(&workbench, cx), (MenubarState::Focused, Some(0), true));
+
+    // A snapshot must not act like Alt down on a focused title either.
+    cx.simulate_modifiers_snapshot(gpui::Modifiers::alt());
+    cx.simulate_modifiers_change(gpui::Modifiers::alt());
+    cx.simulate_modifiers_change(gpui::Modifiers::none());
+    assert_eq!(menubar_state(&workbench, cx), (MenubarState::Focused, Some(0), true));
+    cx.simulate_modifiers_snapshot(gpui::Modifiers { alt: true, shift: true, ..Default::default() });
+    cx.simulate_modifiers_change(gpui::Modifiers::alt());
+    cx.simulate_modifiers_change(gpui::Modifiers::none());
+    assert_eq!(menubar_state(&workbench, cx), (MenubarState::Focused, Some(0), true));
+}
+
 /// menubar.ts `MOUSE_ENTER`: with a menu open the pointer over another title opens that one, nothing focused.
 #[cfg(not(target_os = "macos"))]
 #[gpui::test]

@@ -223,10 +223,8 @@ pub(crate) struct X11ClientState {
     pub(crate) xim_handler: Option<XimHandler>,
     pub(super) modifiers: Modifiers,
     pub(super) capslock: Capslock,
-    // TODO: Can the other updates to `modifiers` be removed so that this is unnecessary?
-    // capslock logic was done analog to modifiers
-    last_modifiers_changed_event: Modifiers,
-    last_capslock_changed_event: Capslock,
+    // Pointer and key events also write `modifiers`. Only XKB reports count for deduplication.
+    last_xkb_modifiers: (Modifiers, Capslock),
 
     pub(crate) compose_state: Option<xkbc::compose::State>,
     pub(crate) pre_edit_text: Option<String>,
@@ -516,8 +514,7 @@ impl X11Connection {
                 },
                 modifiers: Modifiers::default(),
                 capslock: Capslock::default(),
-                last_modifiers_changed_event: Modifiers::default(),
-                last_capslock_changed_event: Capslock::default(),
+                last_xkb_modifiers: Default::default(),
                 loop_handle: handle.clone(),
                 common,
                 last_click: Instant::now(),
@@ -1083,14 +1080,19 @@ impl X11Client {
                 if crate::fast::x11_focus::is_inferior(event.detail) => {}
             Event::FocusIn(event) => {
                 let window = self.get_window(event.event)?;
+                let modifiers_event = {
+                    let mut state = self.0.borrow_mut();
+                    state.keyboard_focused_window = Some(event.event);
+                    if let Some(handler) = state.xim_handler.as_mut() {
+                        handler.window = event.event;
+                    }
+                    state.sync_xkb_modifiers(true)
+                };
                 window.set_active(true);
-                let mut state = self.0.borrow_mut();
-                state.keyboard_focused_window = Some(event.event);
-                if let Some(handler) = state.xim_handler.as_mut() {
-                    handler.window = event.event;
-                }
-                drop(state);
                 self.enable_ime();
+                if let Some(snapshot) = modifiers_event {
+                    window.handle_input(PlatformInput::ModifiersChanged(snapshot));
+                }
             }
             Event::FocusOut(event) => {
                 let window = self.get_window(event.event)?;
@@ -1139,27 +1141,14 @@ impl X11Client {
                     event.latched_group as u32,
                     event.locked_group.into(),
                 );
-                let modifiers = modifiers_from_xkb(&state.xkb);
-                let capslock = capslock_from_xkb(&state.xkb);
-                if state.last_modifiers_changed_event == modifiers
-                    && state.last_capslock_changed_event == capslock
-                {
-                    drop(state);
-                } else {
-                    let focused_window_id = state.keyboard_focused_window?;
-                    state.modifiers = modifiers;
-                    state.last_modifiers_changed_event = modifiers;
-                    state.capslock = capslock;
-                    state.last_capslock_changed_event = capslock;
-                    drop(state);
+                // The server keeps reporting changes even while another application has focus.
+                let event = state.sync_xkb_modifiers(false);
+                let focused_window_id = state.keyboard_focused_window;
+                drop(state);
 
-                    let focused_window = self.get_window(focused_window_id)?;
-                    focused_window.handle_input(PlatformInput::ModifiersChanged(
-                        ModifiersChangedEvent {
-                            modifiers,
-                            capslock,
-                        },
-                    ));
+                if let (Some(event), Some(id)) = (event, focused_window_id) {
+                    self.get_window(id)?
+                        .handle_input(PlatformInput::ModifiersChanged(event));
                 }
 
                 if new_layout != old_layout {
@@ -2028,6 +2017,12 @@ impl X11Client {
 }
 
 impl X11ClientState {
+    fn sync_xkb_modifiers(&mut self, is_snapshot: bool) -> Option<ModifiersChangedEvent> {
+        let event = xkb_modifier_event(&self.xkb, &mut self.last_xkb_modifiers, is_snapshot);
+        (self.modifiers, self.capslock) = self.last_xkb_modifiers;
+        event
+    }
+
     fn has_xim(&self) -> bool {
         self.ximc.is_some() && self.xim_handler.is_some()
     }
@@ -3046,6 +3041,25 @@ fn xkb_state_for_key_event(xkb: &xkbc::State, event_state: xproto::KeyButMask) -
     key_event_state
 }
 
+fn xkb_modifier_event(
+    xkb: &xkbc::State,
+    last: &mut (Modifiers, Capslock),
+    is_snapshot: bool,
+) -> Option<ModifiersChangedEvent> {
+    let modifiers = modifiers_from_xkb(xkb);
+    let capslock = capslock_from_xkb(xkb);
+    // FocusIn must reach the new window even when XkbStateNotify already updated this client.
+    if !is_snapshot && *last == (modifiers, capslock) {
+        return None;
+    }
+    *last = (modifiers, capslock);
+    Some(ModifiersChangedEvent {
+        modifiers,
+        capslock,
+        is_snapshot,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3097,6 +3111,36 @@ mod tests {
             let key = keystroke_from_xkb(&state, modifiers, keycode);
             assert_eq!((key.key.as_str(), key.key_char), ("dead_acute", None));
         }
+    }
+
+    #[test]
+    fn focus_snapshot_resyncs_xkb_modifiers_changed_in_another_window() {
+        let keymap = test_keymap("us");
+        let mut xkb = xkbc::State::new(&keymap);
+        let alt = 1 << keymap.mod_get_index(xkbc::MOD_NAME_ALT);
+        let caps = 1 << keymap.mod_get_index(xkbc::MOD_NAME_CAPS);
+        let mut last = Default::default();
+
+        // Alt goes down elsewhere. FocusIn must send a snapshot despite the identical XKB report.
+        xkb.update_mask(alt, 0, caps, 0, 0, 0);
+        let press = xkb_modifier_event(&xkb, &mut last, false).unwrap();
+        assert!(!press.is_snapshot);
+        assert!(xkb_modifier_event(&xkb, &mut last, false).is_none());
+        let held = xkb_modifier_event(&xkb, &mut last, true).unwrap();
+        assert!(held.is_snapshot && held.modifiers.alt && held.capslock.on);
+        assert!(xkb_modifier_event(&xkb, &mut last, false).is_none());
+
+        // A release missed by the window must not swallow the first fresh Alt press.
+        xkb.update_mask(0, 0, 0, 0, 0, 0);
+        let neutral = xkb_modifier_event(&xkb, &mut last, true).unwrap();
+        assert!(neutral.is_snapshot && !neutral.capslock.on);
+        assert_eq!(neutral.modifiers, Modifiers::none());
+        xkb.update_mask(alt, 0, 0, 0, 0, 0);
+        let fresh = xkb_modifier_event(&xkb, &mut last, false).unwrap();
+        assert!(fresh.modifiers.alt && !fresh.is_snapshot);
+        xkb.update_mask(0, 0, 0, 0, 0, 0);
+        let release = xkb_modifier_event(&xkb, &mut last, false).unwrap();
+        assert!(!release.modifiers.alt && !release.is_snapshot);
     }
 
     #[test]

@@ -7377,7 +7377,10 @@ impl Window {
         let mut keystroke: Option<Keystroke> = None;
 
         if let Some(event) = event.downcast_ref::<ModifiersChangedEvent>() {
-            if event.modifiers.number_of_modifiers() == 0
+            if event.is_snapshot {
+                // A modifier pressed in another window must not become a tap on release here.
+                self.pending_modifier.saw_other_input = true;
+            } else if event.modifiers.number_of_modifiers() == 0
                 && self.pending_modifier.modifiers.number_of_modifiers() == 1
                 && !self.pending_modifier.saw_other_input
             {
@@ -7396,16 +7399,14 @@ impl Window {
                         modifiers: Modifiers::default(),
                     });
                 }
-            }
-
-            if self.pending_modifier.modifiers.number_of_modifiers() == 0
+            } else if self.pending_modifier.modifiers.number_of_modifiers() == 0
                 && event.modifiers.number_of_modifiers() == 1
             {
-                self.pending_modifier.saw_other_input = false
+                self.pending_modifier.saw_other_input = false;
             } else if event.modifiers.number_of_modifiers() > 1 {
-                self.pending_modifier.saw_other_input = true
+                self.pending_modifier.saw_other_input = true;
             }
-            self.pending_modifier.modifiers = event.modifiers
+            self.pending_modifier.modifiers = event.modifiers;
         } else if let Some(key_down_event) = event.downcast_ref::<KeyDownEvent>() {
             self.pending_modifier.saw_other_input = true;
             keystroke = Some(key_down_event.keystroke.clone());

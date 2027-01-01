@@ -201,6 +201,82 @@ fn a_quick_input_focused_again_returns_the_focus_to_the_last_control(cx: &mut Te
 }
 
 #[gpui::test]
+fn quick_navigate_waits_for_a_real_release_after_a_focus_snapshot(cx: &mut TestAppContext) {
+    use crate::main_thread_quick_open::Owner;
+    use crate::quick_input::{Entry, Item, Kind, QuickInput};
+
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let (sender, host) = std::sync::mpsc::channel();
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root, None, Languages::new(&[]), crate::default_settings(), HostSync::new(sender), cx));
+    cx.update(|window, _| window.activate_window());
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.open_untitled(None, window, cx);
+        let id = workbench.quick_inputs.add(QuickInput::new(0, Kind::QuickPick), Owner::Session(1));
+        workbench.show_quick_input(id, window, cx);
+        let input = workbench.quick_inputs.get_mut(id).unwrap();
+        input.set_items(vec![Entry::Item(Item { handle: 1, label: "One".into(), ..Item::default() })]);
+        input.set_active_items(&[1]);
+        input.quick_navigate = crate::keybindings::parse_keybinding("ctrl+q");
+    });
+    cx.run_until_parked();
+    let accepts = || host.try_iter().filter(|message| message.method == "$onDidAccept").count();
+
+    // Ctrl was released in another window. Keep the picker and its one-shot binding.
+    cx.simulate_modifiers_change(Modifiers::control());
+    cx.deactivate_window();
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    cx.simulate_modifiers_snapshot(Modifiers::none());
+    assert_eq!(accepts(), 0);
+    workbench.read_with(cx, |workbench, _| {
+        let input = workbench.quick_inputs.current().unwrap();
+        assert_eq!(input.held_modifiers, Modifiers::none());
+        assert!(!input.quick_navigate.is_empty());
+        assert!(input.selected_handles().is_empty());
+    });
+
+    // A real release in the editor cannot accept a picker retained on blur either.
+    cx.simulate_modifiers_change(Modifiers::control());
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.quick_inputs.current_mut().unwrap().ignore_focus_out = true;
+        window.focus(&workbench.editor_focus, cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_modifiers_change(Modifiers::none());
+    assert_eq!(accepts(), 0);
+    workbench.update_in(cx, |workbench, window, cx| {
+        assert_eq!(workbench.quick_inputs.current().unwrap().held_modifiers, Modifiers::none());
+        window.focus(&workbench.quick_inputs.focus, cx);
+    });
+    cx.run_until_parked();
+
+    // No dispatch target received this release. Refocusing must forget that Ctrl was held.
+    cx.simulate_modifiers_change(Modifiers::control());
+    cx.update(|window, cx| window.blur(cx));
+    cx.run_until_parked();
+    cx.simulate_modifiers_change(Modifiers::none());
+    workbench.update_in(cx, |workbench, window, cx| workbench.focus_quick_input(window, cx));
+    cx.run_until_parked();
+    cx.simulate_modifiers_change(Modifiers::shift());
+    cx.simulate_modifiers_change(Modifiers::none());
+    assert_eq!(accepts(), 0);
+
+    // Return holding Ctrl. The first keyup in the picker accepts its active item once.
+    cx.deactivate_window();
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    cx.simulate_modifiers_snapshot(Modifiers::control());
+    assert_eq!(accepts(), 0);
+    cx.simulate_modifiers_change(Modifiers::none());
+    assert_eq!(accepts(), 1);
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.quick_inputs.current().unwrap().selected_handles()), [1]);
+    cx.simulate_modifiers_change(Modifiers::control());
+    cx.simulate_modifiers_change(Modifiers::none());
+    assert_eq!(accepts(), 0);
+}
+
+#[gpui::test]
 fn the_word_highlight_stops_while_the_quick_input_has_the_focus(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
