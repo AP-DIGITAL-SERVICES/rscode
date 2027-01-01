@@ -113,7 +113,9 @@ pub struct TerminalInstance {
     /// `terminal.integrated.autoReplies` as last read, and its responders.
     auto_reply_setting: serde_json::Value,
     auto_responders: Vec<auto_replies::AutoResponder>,
-    launched: Instant,
+    pub(crate) launched: Instant,
+    #[cfg(any(target_os = "linux", test))]
+    pending_pastes: std::collections::VecDeque<PendingPaste>,
     /// `ProcessState.KilledByUser`: the kill command ended the process.
     pub killed_by_user: bool,
     pub shell_integration: ShellIntegration,
@@ -153,6 +155,46 @@ pub struct TerminalInstance {
     /// A handler from an earlier visit must not commit into this pane after a switch back.
     #[cfg(target_os = "macos")]
     pub ime_generation: u64,
+}
+
+/// Four pending commands retain at most four bounded selections and 1 MiB of
+/// subsequent input per terminal, including while a confirmation is open.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) const MAX_PENDING_PASTES: usize = 4;
+#[cfg(any(target_os = "linux", test))]
+pub(crate) const PASTE_INPUT_BUDGET: usize = 256 * 1024;
+
+/// At most one confirmation per earlier command in the bounded paste queue.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) type PasteConfirmations = Vec<std::ops::Range<Instant>>;
+
+/// One clipboard read, followed by the user input issued before the next read.
+/// The next paste may finish reading early, but waits for this one and its prompt.
+#[cfg(any(target_os = "linux", test))]
+struct PendingPaste {
+    read: futures::future::AbortHandle,
+    next: Option<futures::channel::oneshot::Sender<PasteConfirmations>>,
+    confirmations: PasteConfirmations,
+    /// None once pressure canceled this paste and released all the waiting input.
+    input: Option<Vec<PendingInput>>,
+    bytes: usize,
+}
+
+#[cfg(any(target_os = "linux", test))]
+enum PendingInput {
+    Input(String),
+    SendText(String),
+    MouseMove(String),
+}
+
+#[cfg(any(target_os = "linux", test))]
+impl PendingInput {
+    fn cost(&self) -> usize {
+        // Charge even empty messages, limiting replay to 512 events per paste.
+        match self {
+            Self::Input(data) | Self::SendText(data) | Self::MouseMove(data) => data.capacity().max(512),
+        }
+    }
 }
 
 /// The pump owns the receiving end for exactly one launch. Dropping its future also
@@ -253,6 +295,8 @@ impl TerminalInstance {
             auto_reply_setting: serde_json::Value::Null,
             auto_responders: Vec::new(),
             launched: Instant::now(),
+            #[cfg(any(target_os = "linux", test))]
+            pending_pastes: Default::default(),
             killed_by_user: false,
             shell_integration: ShellIntegration::new(nonce),
             utf8_tail: Vec::new(),
@@ -322,13 +366,23 @@ impl TerminalInstance {
         }
     }
 
+    /// Several panes share a focus handle. Leaving one cancels its pending selection reads
+    /// even if focus is back on that pane by the time the clipboard owner answers.
+    pub(crate) fn reset_input(&mut self) {
+        self.reset_ime();
+        #[cfg(any(target_os = "linux", test))]
+        for paste in &self.pending_pastes {
+            paste.read.abort();
+        }
+    }
+
     /// terminalInstance.ts `reuseTerminal`: the next process starts on a new line after `initial_text`, with input on
     /// again; the tab keeps its title and icon (`_staticTitle`, `_icon`) and shell integration its nonce.
     pub fn reuse(&mut self, launch: ShellLaunchConfig, initial_text: &str, colors: &colors::TerminalColors) -> Option<PtyReceiver> {
         self.term.release_render_hold();
         self.process(b"\n\x1b[G", colors);
         self.process(initial_text.as_bytes(), colors);
-        self.reset_ime();
+        self.reset_input();
         self.osc99_sequences.clear();
         self.osc99 = Default::default();
         self.waiting_on_exit = false;
@@ -337,6 +391,8 @@ impl TerminalInstance {
         self.pid = None;
         self.killed_by_user = false;
         self.launched = Instant::now();
+        #[cfg(any(target_os = "linux", test))]
+        self.pending_pastes.clear();
         let previous = std::mem::take(&mut self.launch);
         self.launch = ShellLaunchConfig { name: previous.name, icon: previous.icon, color: previous.color, nonce: previous.nonce, ..launch };
         // terminalInstance.ts sets `initialText` on a reused terminal so terminalProcess.ts passes `conptyInheritCursor`.
@@ -641,7 +697,9 @@ impl TerminalInstance {
     }
 
     pub fn exited(&mut self, code: Option<i32>) {
-        self.reset_ime();
+        self.reset_input();
+        #[cfg(any(target_os = "linux", test))]
+        self.pending_pastes.clear();
         self.exit_code = Some(code);
         self.pty = None;
     }
@@ -660,16 +718,118 @@ impl TerminalInstance {
         }
     }
 
-    /// `sendText` and typed input: the terminal follows the input (xterm.js `scrollOnUserInput`).
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn has_pending_paste(&self) -> bool {
+        !self.pending_pastes.is_empty()
+    }
+
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn paste_overflowed(&self) -> bool {
+        self.pending_pastes.front().is_some_and(|paste| paste.input.is_none())
+    }
+
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn can_queue_paste(&self) -> bool {
+        self.pending_pastes.len() < MAX_PENDING_PASTES && !self.paste_overflowed()
+    }
+
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn queue_paste(&mut self, read: futures::future::AbortHandle) -> Option<futures::channel::oneshot::Receiver<PasteConfirmations>> {
+        let turn = self.pending_pastes.back_mut().map(|previous| {
+            let (next, turn) = futures::channel::oneshot::channel();
+            previous.next = Some(next);
+            turn
+        });
+        self.pending_pastes.push_back(PendingPaste { read, next: None, confirmations: Vec::new(), input: Some(Vec::new()), bytes: 0 });
+        turn
+    }
+
+    #[cfg(any(target_os = "linux", test))]
+    fn replay_input(&mut self, input: PendingInput) {
+        match input {
+            PendingInput::Input(data) => self.input_now(&data),
+            PendingInput::SendText(text) => self.send_text_now(&text),
+            PendingInput::MouseMove(report) => self.write_input_now(&report),
+        }
+    }
+
+    #[cfg(any(target_os = "linux", test))]
+    fn queue_input(&mut self, input: PendingInput) {
+        let paste = self.pending_pastes.back_mut().expect("a clipboard read is pending");
+        let Some(buffer) = &mut paste.input else { return self.replay_input(input) };
+        let motion = matches!(input, PendingInput::MouseMove(_));
+        if motion && matches!(buffer.last(), Some(PendingInput::MouseMove(_))) {
+            paste.bytes -= buffer.pop().unwrap().cost();
+        }
+        if input.cost() <= PASTE_INPUT_BUDGET - paste.bytes {
+            paste.bytes += input.cost();
+            buffer.push(input);
+            return;
+        }
+        if motion {
+            return;
+        }
+        // A producer can keep calling sendText even behind a modal prompt. Cancel
+        // the clipboard operations before releasing keys, preserving their order.
+        // Keep the command slots until their futures retire so a late answer cannot
+        // consume a new queue or deliver the canceled paste.
+        for index in 0..self.pending_pastes.len() {
+            let paste = &mut self.pending_pastes[index];
+            paste.read.abort();
+            for entry in paste.input.take().unwrap_or_default() {
+                self.replay_input(entry);
+            }
+        }
+        self.replay_input(input);
+    }
+
+    /// Only user input waits for clipboard data. Terminal protocol replies keep their
+    /// own flow-control budget and can still answer the process while a paste is pending.
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn finish_paste(&mut self, confirmation: Option<std::ops::Range<Instant>>) -> bool {
+        let Some(paste) = self.pending_pastes.pop_front() else { return false };
+        let input = paste.input.unwrap_or_default();
+        let had_input = !input.is_empty();
+        for entry in input {
+            self.replay_input(entry);
+        }
+        if let Some(confirmation) = confirmation {
+            for waiting in &mut self.pending_pastes {
+                waiting.confirmations.push(confirmation.clone());
+            }
+        }
+        if let Some(next) = paste.next && let Some(waiting) = self.pending_pastes.front_mut() {
+            let _ = next.send(std::mem::take(&mut waiting.confirmations));
+        }
+        had_input
+    }
+
+    /// Typed input: the terminal follows the input (xterm.js `scrollOnUserInput`).
     pub fn input(&mut self, data: &str) {
+        #[cfg(any(target_os = "linux", test))]
+        if self.has_pending_paste() {
+            return self.queue_input(PendingInput::Input(data.to_owned()));
+        }
+        self.input_now(data);
+    }
+
+    fn input_now(&mut self, data: &str) {
         self.cursor_initialized = true;
         self.current_mark = marks::CurrentMark::Bottom;
-        self.write_input(data);
+        self.write_input_now(data);
         self.follow_input(data);
     }
 
     /// Hover reports still reach the process and recorder without acting as typed text.
     pub(crate) fn write_input(&mut self, data: &str) {
+        #[cfg(any(target_os = "linux", test))]
+        if self.has_pending_paste() {
+            return self.queue_input(PendingInput::MouseMove(data.to_owned()));
+        }
+        self.write_input_now(data);
+    }
+
+    fn write_input_now(&mut self, data: &str) {
         if self.recording.is_some() {
             self.record(json!({ "type": "input", "data": data }));
         }
@@ -700,8 +860,16 @@ impl TerminalInstance {
         if should_execute && !text.ends_with('\r') {
             text.push('\r');
         }
+        #[cfg(any(target_os = "linux", test))]
+        if self.has_pending_paste() {
+            return self.queue_input(PendingInput::SendText(text));
+        }
+        self.send_text_now(&text);
+    }
+
+    fn send_text_now(&mut self, text: &str) {
         self.write_to_pty(text.as_bytes().to_vec(), Input::User);
-        self.sent_text(&text);
+        self.sent_text(text);
     }
 
     /// terminal.notification.contribution.ts writeToProcess uses sendText(data, false).
@@ -723,8 +891,18 @@ impl TerminalInstance {
     /// process asked for them, unless `ignoreBracketedPasteMode` (Clipboard.ts `paste`: `bracketedPasteMode &&
     /// ignoreBracketedPasteMode !== true`).
     pub fn paste(&mut self, text: &str, ignore_bracketed_paste_mode: bool) {
-        let data = paste_data(text, self.term.mode().contains(TermMode::BRACKETED_PASTE) && !ignore_bracketed_paste_mode);
+        let data = self.encode_paste(text, ignore_bracketed_paste_mode);
         self.input(&data);
+    }
+
+    /// Only the clipboard paste at the front of the queue precedes the buffered input.
+    pub(crate) fn paste_at_front(&mut self, text: &str, ignore_bracketed_paste_mode: bool) {
+        let data = self.encode_paste(text, ignore_bracketed_paste_mode);
+        self.input_now(&data);
+    }
+
+    fn encode_paste(&self, text: &str, ignore_bracketed_paste_mode: bool) -> String {
+        paste_data(text, self.term.mode().contains(TermMode::BRACKETED_PASTE) && !ignore_bracketed_paste_mode)
     }
 
     /// Answers the OSC 52 queries with the clipboard's text.
@@ -1000,12 +1178,16 @@ pub enum PasteCheck {
 /// not run; the rest asks. A boolean is the legacy form (`true` is `auto`), anything else is `auto`.
 pub fn check_paste(text: &str, bracketed: bool, warning: &serde_json::Value) -> PasteCheck {
     // `text.split(/\r?\n/)`: a CR goes only with the LF after it.
-    let mut lines: Vec<&str> = text.split('\n').collect();
-    let last = lines.len() - 1;
-    for line in &mut lines[..last] {
+    // Keep only the preview. A clipboard full of newlines otherwise allocates
+    // a slice descriptor per byte before we can ask for confirmation.
+    let mut lines = text.split('\n');
+    let mut preview: Vec<_> = lines.by_ref().take(PASTE_PREVIEW_LINES).collect();
+    let count = preview.len() + lines.count();
+    let terminated = (count - 1).min(preview.len());
+    for line in &mut preview[..terminated] {
         *line = line.strip_suffix('\r').unwrap_or(line);
     }
-    if lines.len() == 1 {
+    if count == 1 {
         return PasteCheck::Paste(text.to_owned());
     }
     let warning = match warning {
@@ -1020,11 +1202,11 @@ pub fn check_paste(text: &str, bracketed: bool, warning: &serde_json::Value) -> 
         if bracketed {
             return PasteCheck::Paste(text.to_owned());
         }
-        if lines.len() == 2 && lines[1].chars().all(crate::fuzzy_scorer::is_js_whitespace) {
-            return PasteCheck::Paste(lines[0].to_owned());
+        if count == 2 && preview[1].chars().all(crate::fuzzy_scorer::is_js_whitespace) {
+            return PasteCheck::Paste(preview[0].to_owned());
         }
     }
-    PasteCheck::Ask { count: lines.len(), preview: lines.into_iter().take(PASTE_PREVIEW_LINES).map(str::to_owned).collect() }
+    PasteCheck::Ask { count, preview: preview.into_iter().map(str::to_owned).collect() }
 }
 
 /// terminalClipboard.ts `text.replace(/\r?\n/g, '')`: the text of a "Paste as one line".
@@ -1053,7 +1235,7 @@ pub fn paste_prompt(count: usize, preview: &[String]) -> (String, String) {
     let mut detail = crate::nls::localize_key(Some("vs/workbench/contrib/terminalContrib/clipboard/browser/terminalClipboard#preview"), "Preview:").into_owned();
     for line in preview.iter().take(PASTE_PREVIEW_LINES) {
         detail.push('\n');
-        if line.encode_utf16().count() <= PASTE_PREVIEW_LINE_LENGTH {
+        if line.encode_utf16().take(PASTE_PREVIEW_LINE_LENGTH + 1).count() <= PASTE_PREVIEW_LINE_LENGTH {
             detail.push_str(line);
             continue;
         }

@@ -241,7 +241,7 @@ pub(crate) struct X11ClientState {
     pub(crate) supports_xinput_gestures: bool,
 
     pub(crate) common: Rc<RefCell<LinuxCommon>>,
-    pub(crate) clipboard: Clipboard,
+    pub(crate) clipboard: std::sync::Arc<Clipboard>,
     pub(crate) clipboard_item: Option<ClipboardItem>,
     pub(crate) xdnd_state: Xdnd,
     pub(crate) fast_dragged_out: crate::fast::x11_pointer_exit::DraggedOut,
@@ -556,7 +556,7 @@ impl X11Connection {
 
                 supports_xinput_gestures,
 
-                clipboard,
+                clipboard: std::sync::Arc::new(clipboard),
                 clipboard_item: None,
                 xdnd_state: Xdnd::default(),
                 fast_dragged_out: crate::fast::x11_pointer_exit::DraggedOut::default(),
@@ -1925,6 +1925,40 @@ impl X11Client {
             .get_format(format, clipboard::ClipboardKind::Clipboard)
             .context("X11: Failed to read from clipboard (custom format)")
             .log_with_level(log::Level::Debug)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn read_selection_async(
+        &self,
+        primary: bool,
+        fallback: Option<&'static str>,
+    ) -> gpui::Task<Option<gpui::ClipboardOffer>> {
+        let clipboard = self.0.borrow().clipboard.clone();
+        let executor = self.with_common(|c| c.foreground_executor.background_executor());
+        let selection = if primary {
+            clipboard::ClipboardKind::Primary
+        } else {
+            clipboard::ClipboardKind::Clipboard
+        };
+        let generation = clipboard.generation(selection);
+        let Some(permit) = clipboard.clone().reserve_read(selection) else {
+            return gpui::Task::ready(None);
+        };
+        let deadline = Instant::now() + gpui::CLIPBOARD_SELECTION_TIMEOUT;
+        executor.spawn(async move {
+            let (data, owner) = clipboard
+                .get_text_or_format(selection, fallback, generation, deadline)
+                .await
+                .context("X11: Failed to read selection")
+                .log_with_level(log::Level::Debug)?;
+            Some(gpui::ClipboardOffer {
+                selection: data,
+                still_owned: Some(Box::new(move || {
+                    let _permit = &permit;
+                    clipboard.is_current(selection, generation, owner)
+                })),
+            })
+        })
     }
 
     pub(crate) fn read_from_primary(&self) -> Option<gpui::ClipboardItem> {
