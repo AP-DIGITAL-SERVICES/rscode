@@ -470,7 +470,22 @@ pub fn filter_local<'a>(local: &'a [Extension], query: &Query, sort_by: Option<S
     if !query.store.is_empty() {
         result.retain(|extension| extension.store() == Some(query.store.as_str()));
     }
+    result.retain(|extension| !is_product_extension(extension));
     result
+}
+
+/// The product's own built-ins (product.json `extensionMandatoryBuiltins`, e.g. the bundled `cfly.cfactory` agent)
+/// are part of the app itself, not user-manageable extensions: no Extensions view lists them, including `@builtin`
+/// searches — upstream VS Code hides its pinned built-ins from the same lists. They stay installed and enabled;
+/// this only filters the lists.
+pub fn is_product_extension(extension: &Extension) -> bool {
+    let id = extension.identifier().id;
+    crate::product::get("extensionMandatoryBuiltins")
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .any(|mandatory| id.eq_ignore_ascii_case(mandatory))
 }
 
 fn filter_local_of_every_store<'a>(local: &'a [Extension], query: &Query, sort_by: Option<SortBy>, now: u64, virtual_workspace: Option<&Value>) -> Vec<&'a Extension> {

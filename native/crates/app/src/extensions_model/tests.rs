@@ -101,6 +101,28 @@ fn installed_query_with_category() {
     assert_eq!(names("@disabled category:\"programming languages\""), ["second-disabled-extension"]);
 }
 
+/// The bundled product extensions (port/product.json `extensionMandatoryBuiltins`, `cfly.cfactory` on the CFly
+/// Factory build) are part of the app: no local query lists them, not even `@builtin` — they stay installed and
+/// enabled, only the lists hide them.
+#[test]
+fn the_products_own_builtins_are_never_listed() {
+    let mut extensions = fixture();
+    let cfly = ScannedExtension {
+        id: "cfly.cfactory".to_owned(),
+        location: Default::default(),
+        description: json!({ "name": "cfactory", "publisher": "cfly", "version": "1.0.0", "isBuiltin": true, "categories": ["AI", "Chat"], "__metadata": {} }).into(),
+    };
+    extensions.push(Extension { local: Some(cfly), gallery: None, state: ExtensionState::Installed, enablement: EnablementState::EnabledGlobally, running: true, restart_required: false });
+    for text in ["@installed", "@builtin", "@enabled", "@installed cfactory", "@builtin cfactory"] {
+        let query = Query::parse(text);
+        let names: Vec<String> = filter_local(&extensions, &query, SortBy::parse(&query.sort_by), NOW, None).iter().map(|extension| extension.name().to_owned()).collect();
+        assert!(!names.contains(&"cfactory".to_owned()), "{text}");
+    }
+    let query = Query::parse("@installed");
+    let names: Vec<String> = filter_local(&extensions, &query, SortBy::parse(&query.sort_by), NOW, None).iter().map(|extension| extension.name().to_owned()).collect();
+    assert!(names.contains(&"first-enabled-extension".to_owned()), "the filter leaves every other extension alone");
+}
+
 #[test]
 fn local_query_with_sorting_order() {
     assert_eq!(names("@recentlyUpdated"), ["second-disabled-extension"]);
