@@ -2247,9 +2247,11 @@ dependencies = [
  "libc",
  "notify",
  "regex",
+ "same-file",
  "serde",
  "serde_json",
  "stdio",
+ "tempfile",
  "trash",
 ]
 
