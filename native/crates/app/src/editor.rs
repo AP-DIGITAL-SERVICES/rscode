@@ -829,6 +829,8 @@ pub fn push_drawn_char(out: &mut String, c: char, visible: usize, tab_size: usiz
 /// its indent guides, its marker decorations. Every editor of the resource shares it.
 pub struct TextModel {
     pub document: TextDocument,
+    /// The two reveal options are shared by views of this resource and language.
+    pub(crate) surrounding_lines: Cell<Option<(usize, bool)>>,
     /// Updated with `document.lines` by `OpenEditor::replace_batch`.
     utf16_offsets: utf16_offsets::Utf16Offsets,
     /// `getVersionId`: 1 when opened, one more per content change.
@@ -994,7 +996,7 @@ impl OpenEditor {
         let indentation = document.indentation;
         let guides = indent_guides(&document.lines, indentation.tab_size, indentation.indent_size(), document.off_side);
         let utf16_offsets = utf16_offsets::Utf16Offsets::new(&document.lines);
-        let model = TextModel { document, utf16_offsets, version_id: 1, history: History::default(), undo_redo, initial_undo_redo_snapshot: None, guides, host_reference: None, host_reference_length: 0, associated_file: false, preferred_name: None, markers: Vec::new(), markers_truncated: false, edits: Vec::new(), custom_document_dirty: false, semantic_tokens: Default::default() };
+        let model = TextModel { document, surrounding_lines: Cell::new(None), utf16_offsets, version_id: 1, history: History::default(), undo_redo, initial_undo_redo_snapshot: None, guides, host_reference: None, host_reference_length: 0, associated_file: false, preferred_name: None, markers: Vec::new(), markers_truncated: false, edits: Vec::new(), custom_document_dirty: false, semantic_tokens: Default::default() };
         Self::of_model(Rc::new(RefCell::new(model)), preview, model_id)
     }
 
@@ -1015,7 +1017,11 @@ impl OpenEditor {
     }
 
     pub fn document_mut(&mut self) -> RefMut<'_, TextDocument> {
-        RefMut::map(self.model.borrow_mut(), |model| &mut model.document)
+        RefMut::map(self.model.borrow_mut(), |model| {
+            // A language change or resource move can select different editor overrides.
+            model.surrounding_lines.set(None);
+            &mut model.document
+        })
     }
 
     pub fn text_model(&self) -> Ref<'_, TextModel> {

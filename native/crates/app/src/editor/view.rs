@@ -31,6 +31,9 @@ pub struct Viewport {
     pub line_height: f32,
     /// `editor.stickyScroll.maxLineCount` with sticky scroll on, else 0: a reveal keeps this many lines above the cursor.
     pub sticky_scroll_lines: usize,
+    /// `editor.cursorSurroundingLines`, and whether `cursorSurroundingLinesStyle` is `all`: then a mouse reveal keeps
+    /// them too.
+    pub surrounding_lines: (usize, bool),
     /// The find widget's view zone above the first line (`editor.find.addExtraSpaceOnTop`), 0 without it.
     pub top_whitespace: f32,
     /// editorOptions.ts `stopRenderingLineAfter`, `None` for -1.
@@ -44,7 +47,7 @@ pub struct Viewport {
 
 impl Default for Viewport {
     fn default() -> Self {
-        Viewport { width: 0., height: 0., char_width: 0., line_height: LINE_HEIGHT, sticky_scroll_lines: 0, top_whitespace: 0., stop_rendering_line_after: None, vertical_scrollbar_width: VERTICAL_SCROLLBAR_WIDTH, horizontal_scrollbar_height: HORIZONTAL_SCROLLBAR_HEIGHT, scroll_beyond_last_line: true }
+        Viewport { width: 0., height: 0., char_width: 0., line_height: LINE_HEIGHT, sticky_scroll_lines: 0, surrounding_lines: (0, false), top_whitespace: 0., stop_rendering_line_after: None, vertical_scrollbar_width: VERTICAL_SCROLLBAR_WIDTH, horizontal_scrollbar_height: HORIZONTAL_SCROLLBAR_HEIGHT, scroll_beyond_last_line: true }
     }
 }
 
@@ -338,15 +341,16 @@ impl Scrollbar {
     }
 }
 
-/// viewLines.ts `_computeScrollTopToRevealRange` (not minimal, `cursorSurroundingLines` 0) for a box of whole lines;
+/// viewLines.ts `_computeScrollTopToRevealRange` (not minimal) for a box of whole lines;
 /// `None` keeps the scroll. A box of selections taller than the viewport does not scroll.
 fn scroll_top_to_reveal(viewport_top: f32, viewport: Viewport, (box_start, box_end): (f32, f32), reveal: VerticalReveal, ignore_scroll_off: bool, single_range: bool) -> Option<f32> {
     let viewport_height = viewport.height;
     let viewport_end = viewport_top + viewport_height;
     let line_height = viewport.line_height;
     let (mut padding_top, mut padding_bottom) = (line_height, 0.);
-    if !ignore_scroll_off {
-        let context = (viewport_height / line_height / 2.).min(viewport.sticky_scroll_lines as f32);
+    let (surrounding_lines, always) = viewport.surrounding_lines;
+    if !ignore_scroll_off || always {
+        let context = (viewport_height / line_height / 2.).min(surrounding_lines.max(viewport.sticky_scroll_lines) as f32);
         padding_top = context * line_height;
         padding_bottom = (context - 1.).max(0.) * line_height;
     }
@@ -411,7 +415,7 @@ mod tests {
         assert_eq!(editor.view_lines_of(4, 4), (0, 0));
     }
 
-    const VIEWPORT: Viewport = Viewport { width: 400., height: 360., char_width: 7.2, line_height: LINE_HEIGHT, sticky_scroll_lines: 5, top_whitespace: 0., stop_rendering_line_after: None, vertical_scrollbar_width: 14., horizontal_scrollbar_height: 12., scroll_beyond_last_line: true };
+    const VIEWPORT: Viewport = Viewport { width: 400., height: 360., char_width: 7.2, line_height: LINE_HEIGHT, sticky_scroll_lines: 5, surrounding_lines: (0, false), top_whitespace: 0., stop_rendering_line_after: None, vertical_scrollbar_width: 14., horizontal_scrollbar_height: 12., scroll_beyond_last_line: true };
 
     #[test]
     fn scrolls_past_the_last_line_by_one_viewport_less_one_line() {
@@ -527,6 +531,24 @@ mod tests {
         editor.selections = vec![Selection::caret(Position::new(30, 0))];
         editor.reveal_cursors("mouse", VIEWPORT);
         assert_eq!(editor.scroll.top, 32. * 18. - 360.);
+    }
+
+    #[test]
+    fn a_reveal_keeps_the_surrounding_lines() {
+        let top_after = |line: usize, source: &str, surrounding_lines: (usize, bool)| {
+            let mut editor = editor_with(&"x\n".repeat(99));
+            editor.selections = vec![Selection::caret(Position::new(line, 0))];
+            editor.reveal_cursors(source, Viewport { surrounding_lines, ..VIEWPORT });
+            editor.scroll.top
+        };
+        // Line 20 of 20 lines a page: 8 lines below it, more than the 5 of sticky scroll.
+        assert_eq!(top_after(20, "keyboard", (8, false)), (21. + 8.) * 18. - 360.);
+        assert_eq!(top_after(20, "keyboard", (3, false)), (21. + 5.) * 18. - 360.);
+        // At most half of the viewport, 10 lines. With them the box is taller than the viewport, which goes to its top.
+        assert_eq!(top_after(20, "keyboard", (50, false)), (20. - 10.) * 18.);
+        // The mouse keeps them only with the style `all`.
+        assert_eq!(top_after(20, "mouse", (8, false)), (21. + 1.) * 18. - 360.);
+        assert_eq!(top_after(20, "mouse", (8, true)), (21. + 8.) * 18. - 360.);
     }
 
     #[test]

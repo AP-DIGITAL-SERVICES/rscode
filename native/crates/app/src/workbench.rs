@@ -1521,6 +1521,9 @@ impl Workbench {
             self.ensure_editor_limit(Some(opened), cx);
         }
         self.editors.columns = if self.editors.has_several_groups() { self.groups_in_grid_order() } else { Vec::new() };
+        // History, markers and the host can reveal a range before the first layout of the new editor.
+        // Sticky scroll keeps the height of the last layout until the widget is drawn.
+        self.refresh_surrounding_lines();
         for closed in std::mem::take(&mut self.editors.closed) {
             self.remember_closed_editor(closed);
         }

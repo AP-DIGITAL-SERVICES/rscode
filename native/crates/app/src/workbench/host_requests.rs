@@ -810,10 +810,14 @@ impl Workbench {
         }
         // mainThreadEditors.ts returns the composite's active code editor at the time of opening.
         let mut shown = ShownTextEditor { group: self.editors.id, id: None, notebook, moved: false, scrolled: false, at_start: true };
-        let viewport = self.editors.viewport;
-        let Some(editor) = self.editors.active_mut().filter(|editor| shown.notebook.is_none() || editor.document().scheme == crate::notebook::CELL_SCHEME) else { return Ok(shown) };
+        let Some(editor) = self.editors.active().filter(|editor| shown.notebook.is_none() || editor.document().scheme == crate::notebook::CELL_SCHEME) else { return Ok(shown) };
         shown.id = Some(snapshot_id(editor));
+        let surrounding = self.surrounding_lines(editor);
         if !options["selection"].is_null() {
+            // The previous viewport can belong to a different language. Use the revealed editor's margins.
+            let mut viewport = self.editors.viewport;
+            (viewport.sticky_scroll_lines, viewport.surrounding_lines) = (self.sticky_scroll_lines(editor), surrounding);
+            let editor = self.editors.active_mut().expect("just shown");
             let (start, end) = selection_range(editor, &options["selection"]);
             let before = (editor.selections.clone(), editor.scroll);
             editor.move_to(start, false);
@@ -831,6 +835,9 @@ impl Workbench {
             editor.reveal_range(start, end, reveal, viewport);
             shown.scrolled = editor.scroll != before.1;
         }
+        // A background reveal can arrive before another layout. Store the language setting with
+        // this group before show_preserving_group restores the active one.
+        self.editors.viewport.surrounding_lines = surrounding;
         Ok(shown)
     }
 
@@ -1002,6 +1009,8 @@ impl Workbench {
             Some(3) => VerticalReveal::Top,
             _ => VerticalReveal::Simple,
         };
+        // A background group or peek may not have laid out since its options changed.
+        self.refresh_surrounding_lines();
         // mainThreadEditor.ts `_revealRange` scrolls with `ScrollType.Smooth`.
         let scrolled = self.scroll_smoothly(cx, |editor, viewport| {
             let (start, end) = range(editor, range_value);

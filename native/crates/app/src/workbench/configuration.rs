@@ -219,8 +219,20 @@ impl Workbench {
         Ok(())
     }
 
+    /// textEditor.ts updates the code editor's configuration for resource and language overrides too.
+    pub(super) fn surrounding_lines_changed(&mut self, change: &Change) {
+        if change.overrides.is_empty() && !affects(change, "editor.cursorSurroundingLines") && !affects(change, "editor.cursorSurroundingLinesStyle") {
+            return;
+        }
+        for editor in self.editors.all_editors().chain(self.editors.peek_editors.iter().map(|peek| &peek.editor)) {
+            editor.text_model().surrounding_lines.set(None);
+        }
+        self.refresh_surrounding_lines();
+    }
+
     /// `onDidChangeConfiguration` listeners of the workbench for a change already in the settings model.
     pub(super) fn configuration_changed(&mut self, change: &Change, before: Vec<CreationOptions>, cx: &mut Context<Self>) {
+        self.surrounding_lines_changed(change);
         self.host.send_configuration_change(&self.settings.lock().unwrap(), change);
         // `files.exclude`, `explorer.sortOrder`, `explorer.compactFolders`, `explorer.fileNesting.*`: the rows change.
         if let Some(tree) = &self.folder {
