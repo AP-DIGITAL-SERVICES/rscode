@@ -13,7 +13,7 @@ use serde_json::Value;
 use storage::Storage;
 
 use super::Workbench;
-use super::quick_access::Accept;
+use super::quick_access::{Accept, Provider};
 use super::model_events::Cursor;
 use crate::editor::Reveal;
 use crate::anything_quick_access::{self, FileEntry, FilePick, TextRange};
@@ -295,7 +295,7 @@ impl Workbench {
             .editors
             .iter()
             .map(|editor| editor.document().path.clone())
-            .filter(|path| !folders.iter().any(|folder| path.starts_with(folder)))
+            .filter(|path| !folders.iter().any(|folder| files::path_is_equal_or_parent(path, folder)))
             .map(|path| FileEntry { relative_path: path.to_string_lossy().into_owned(), path })
             .collect();
         let rg = search::ripgrep::rg_path(&self.app_root);
@@ -307,7 +307,7 @@ impl Workbench {
                 let mut files = extra_files;
                 if !query.folder_queries.is_empty() {
                     let result = search::file_search::search(&query, &rg, &search_cancellation, &mut |folder, relative_path| {
-                        files.push(FileEntry { relative_path: relative_path.to_owned(), path: folder.join(relative_path) });
+                        files.push(FileEntry { relative_path: relative_path.to_owned(), path: search::ripgrep::absolute_path(folder, relative_path) });
                     });
                     if let Err(error) = result {
                         eprintln!("quick open file search: {error}");
@@ -379,6 +379,10 @@ impl Workbench {
     /// the items would make the first pick active again (for Quick Open, the active editor instead of the previous one).
     /// The picks of another filter are new items, so their first one is active.
     fn update_quick_access_picks_preserving_active(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        // A result that lands after a prefix like `>` was typed is not for the picks of that prefix.
+        if self.quick_inputs.get(id).is_none_or(|input| Provider::for_value(&input.input_box.value) != Provider::Files) {
+            return;
+        }
         let shown_filter = |workbench: &Self| workbench.quick_access.files.as_ref().and_then(|state| state.shown_filter.clone());
         let filter = shown_filter(self);
         let active = self.quick_inputs.get(id).and_then(|input| Some(input.rows[input.focused?].item.clone()));
@@ -419,7 +423,7 @@ impl Workbench {
     /// `applyTextEditorOptions` with a `selectionRevealType`.
     pub(super) fn select_range_revealed(&mut self, path: &Path, range: TextRange, reveal: VerticalReveal, cx: &mut Context<Self>) {
         let viewport = self.editors.viewport;
-        let Some(editor) = self.editors.active_mut().filter(|editor| editor.document().path == path) else { return };
+        let Some(editor) = self.editors.active_mut().filter(|editor| files::paths_equal(&editor.document().path, path)) else { return };
         let document = editor.document();
         let lines = &document.lines;
         let validate = |line: usize, column: usize| {
@@ -430,14 +434,11 @@ impl Workbench {
         drop(document);
         editor.set_selections(vec![selection]);
         // A new editor has no size yet: it reveals once laid out, as an editor opens at its size upstream.
-        let before_layout = viewport.height == 0. && matches!(reveal, VerticalReveal::CenterIfOutsideViewport);
-        if !before_layout {
-            editor.reveal_range(selection.start(), selection.end(), reveal, viewport);
+        match viewport.height == 0. && matches!(reveal, VerticalReveal::CenterIfOutsideViewport) {
+            true => editor.reveal_after_layout = Some(selection.start()),
+            false => editor.reveal_range(selection.start(), selection.end(), reveal, viewport),
         }
         self.cursor_position_changed(Cursor { moved: true, source: "code.navigation", reveal: Reveal::Nothing }, cx);
-        if before_layout {
-            self.editors.reveal_after_layout = Some(selection.start());
-        }
         self.editor_scrolled(cx);
     }
 }

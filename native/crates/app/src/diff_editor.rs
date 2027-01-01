@@ -3,14 +3,21 @@
 //! keeps both sides aligned). Drawn by `workbench/diff_editor_view.rs`.
 
 use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
 
-use diff::{DiffAlgorithm, DiffOptions, LineRange, LineRangeMapping, LinesDiff};
+use diff::{DiffAlgorithm, DiffOptions, LineRange, LineRangeMapping, LinesDiff, RangeMapping};
+use gpui::Task;
 
-use crate::editor::{OpenEditor, Position, Selection, split_query};
+use crate::editor::folding::tracked;
+use crate::editor::{OpenEditor, Position, SCROLL_BEYOND_LAST_COLUMN, Selection, SharedModel, TextModel, split_query, visible_column};
 
 pub mod unchanged_regions;
 
-use unchanged_regions::{OutlineSymbol, UnchangedDrag, UnchangedRegion};
+use unchanged_regions::{OutlineSymbol, UnchangedDrag, UnchangedKey, UnchangedRegion};
+
+/// diffEditorViewModel.ts `debouncer`.
+pub const DIFF_DELAY: Duration = Duration::from_millis(200);
 
 /// The scheme of a diff editor's tab entry: the group keeps it as an editor without text, its `DiffInput` names the
 /// two models it shows.
@@ -36,16 +43,18 @@ pub struct DiffInput {
     pub modified: Side,
     pub label: Option<String>,
     pub diff: Option<ComputedDiff>,
+    pub pending_diff: Option<PendingDiff>,
+    /// What the first diff reveals, the `selection` option or null for the first change, and the cursor when it opened.
+    pub reveal: Option<(serde_json::Value, Selection)>,
     /// The view mode the editor draws now: inline by setting or below the breakpoint.
     pub inline_now: bool,
     /// The view zones of the current diff and view mode, both sides.
     pub zones: Vec<DiffZone>,
     /// The modified side's zones as placed in its model: view zone id and zone.
     pub placed_zones: Vec<(u32, DiffZone)>,
-    /// The collapsed unchanged regions with `diffEditor.hideUnchangedRegions.enabled`, and the diff versions and
-    /// minimum and context line counts they were computed for.
+    /// The collapsed unchanged regions with `diffEditor.hideUnchangedRegions.enabled`.
     pub unchanged: Vec<UnchangedRegion>,
-    pub unchanged_key: Option<((u32, u32), DiffOptions, usize, usize)>,
+    pub unchanged_key: Option<UnchangedKey>,
     /// The placeholder view zones of the modified side: view zone id and region index.
     pub placed_unchanged: Vec<(u32, usize)>,
     /// The modified editor's cursor lines the regions last revealed, and the bar being dragged.
@@ -81,16 +90,190 @@ pub struct CustomDiff {
     pub inline: bool,
 }
 
-/// The diff of the models' versions it was computed for.
+/// Copy the main-thread model in bounded turns, even for one very long line. Keep the worker's line format
+/// so neither side needs a second copy of the file joined with newlines. An edit restarts the snapshot.
+pub async fn diff_snapshot(model: Option<SharedModel>) -> (u32, Vec<String>) {
+    const LINES_PER_TURN: usize = 2048;
+    const BYTES_PER_TURN: usize = 128 * 1024;
+
+    let Some(model) = model else { return (0, vec![String::new()]) };
+    let (mut version, mut copied, mut partial) = (0, Vec::new(), String::new());
+    std::future::poll_fn(move |cx| {
+        let model = model.borrow();
+        let lines = &model.document.lines;
+        if model.version_id != version {
+            version = model.version_id;
+            copied = Vec::with_capacity(lines.len());
+            partial.clear();
+        }
+        let mut budget = BYTES_PER_TURN;
+        for line in lines[copied.len()..].iter().take(LINES_PER_TURN) {
+            if partial.is_empty() && line.len() <= budget {
+                copied.push(line.clone());
+                budget -= line.len();
+            } else {
+                let start = partial.len();
+                let end = line.floor_char_boundary(start + budget);
+                partial.reserve_exact(line.len() - start);
+                partial.push_str(&line[start..end]);
+                if end < line.len() {
+                    break;
+                }
+                copied.push(std::mem::take(&mut partial));
+                budget -= end - start;
+            }
+            if budget == 0 {
+                break;
+            }
+        }
+        if copied.len() == lines.len() {
+            std::task::Poll::Ready((version, std::mem::take(&mut copied)))
+        } else {
+            cx.waker().wake_by_ref();
+            std::task::Poll::Pending
+        }
+    })
+    .await
+}
+
+/// The diff of the models' versions it was computed for, its ranges moved with the edits up to the versions `shown`.
 pub struct ComputedDiff {
     pub versions: (u32, u32),
+    pub shown: (u32, u32),
     pub options: DiffOptions,
+    /// `IDocumentDiff.identical`.
+    pub identical: bool,
     pub diff: LinesDiff,
+    /// renderLines.ts `minWidthInPx`, in columns at the modified editor's tab stops. The worker measures the
+    /// deleted text with the diff. While the ranges follow edits, the last width stays until the next result.
+    pub deleted_columns: f32,
+    pub tab_size: usize,
+}
+
+impl ComputedDiff {
+    #[cfg(test)]
+    pub fn of(original: &str, modified: &str, versions: (u32, u32), options: DiffOptions, tab_size: usize) -> Self {
+        let lines = |text: &str| -> Vec<String> { text.split('\n').map(str::to_owned).collect() };
+        Self::compute(&lines(original), &lines(modified), versions, options, tab_size, None)
+    }
+
+    /// A quick diff peek can keep its width across edits of the modified side when the same original lines
+    /// are still deleted. `previous` must be a diff of the same original model.
+    pub fn compute(original: &[String], modified: &[String], versions: (u32, u32), options: DiffOptions, tab_size: usize, previous: Option<&Self>) -> Self {
+        let identical = original == modified;
+        let diff = diff::compute_diff(original, modified, options);
+        let deleted_columns = previous
+            .filter(|old| old.versions.0 == versions.0 && old.shown.0 == versions.0 && old.tab_size == tab_size && deleted_ranges(&old.diff).eq(deleted_ranges(&diff)))
+            .map_or_else(|| deleted_columns(&diff, original, tab_size), |old| old.deleted_columns);
+        ComputedDiff { versions, shown: versions, options, identical, diff, deleted_columns, tab_size }
+    }
+
+    /// Moves the ranges with the models' edits (`None` for a missing side) as diffEditorDecorations.ts's decorations
+    /// move (`AlwaysGrowsWhenTypingAtEdges`). More edits than a model logs leave no change to show.
+    pub fn follow(&mut self, original: Option<&TextModel>, modified: Option<&TextModel>) {
+        let changes = &mut self.diff.changes;
+        let sides = [
+            (original, &mut self.shown.0, (|change| &mut change.original) as LinesOf, (|inner| &mut inner.original) as CharactersOf),
+            (modified, &mut self.shown.1, |change| &mut change.modified, |inner| &mut inner.modified),
+        ];
+        for (model, shown, lines, characters) in sides {
+            let Some(model) = model.filter(|model| model.version_id != *shown) else { continue };
+            match model.edits_since(*shown) {
+                Some(edits) => edits.for_each(|edit| move_changes(changes, edit, lines, characters)),
+                None => changes.clear(),
+            }
+            keep_apart(changes, lines, characters);
+            *shown = model.version_id;
+        }
+    }
+}
+
+type LinesOf = fn(&mut LineRangeMapping) -> &mut LineRange;
+type CharactersOf = fn(&mut RangeMapping) -> &mut diff::Range;
+
+/// One deletion over two changes leaves both on the line it ends in: the second one starts below the first.
+fn keep_apart(changes: &mut [LineRangeMapping], lines: LinesOf, characters: CharactersOf) {
+    let mut free = 1;
+    for change in changes {
+        let range = lines(change);
+        range.start = range.start.max(free);
+        range.end = range.end.max(range.start);
+        free = range.end;
+        let (first, last) = (diff::Position { line: range.start, column: 1 }, diff::Position { line: range.end, column: 1 });
+        for inner in change.inner_changes.iter_mut().flatten() {
+            let range = characters(inner);
+            *range = diff::Range { start: range.start.clamp(first, last), end: range.end.clamp(first, last) };
+        }
+    }
+}
+
+/// Moves one side of `changes` with an edit (start, end, new end).
+fn move_changes(changes: &mut [LineRangeMapping], edit: (Position, Position, Position), lines: LinesOf, characters: CharactersOf) {
+    let (start, end, new_end) = edit;
+    let moved = |position: diff::Position, stick_to_previous: bool| {
+        let to = tracked(Position::new(position.line - 1, position.column - 1), start, end, new_end, stick_to_previous);
+        diff::Position { line: to.line + 1, column: to.column + 1 }
+    };
+    for change in changes {
+        let range = lines(change);
+        *range = moved_lines(*range, edit);
+        for inner in change.inner_changes.iter_mut().flatten() {
+            let range = characters(inner);
+            let from = moved(range.start, true);
+            *range = diff::Range { start: from, end: moved(range.end, false).max(from) };
+        }
+    }
+}
+
+/// Where the lines of `range` are after an edit (start, end, new end): a line typed at an edge is one of them.
+fn moved_lines(range: LineRange, (start, end, new_end): (Position, Position, Position)) -> LineRange {
+    let first = tracked(Position::new(range.start - 1, 0), start, end, new_end, true).line + 1;
+    if range.is_empty() {
+        return LineRange::new(first, first);
+    }
+    // The end column stands for `Number.MAX_SAFE_INTEGER` clamped to the line's end: past every edit on that line.
+    let last = tracked(Position::new(range.end - 2, u32::MAX as usize), start, end, new_end, false).line + 1;
+    LineRange::new(first, last + 1)
+}
+
+/// A diff to come: of which versions and options, and its task, which stops when this is dropped.
+pub struct PendingDiff {
+    /// Finds the file again: a multi diff editor can list the same two sides twice.
+    pub key: Rc<()>,
+    /// The last ones seen, which a running diff can be behind.
+    pub versions: (u32, u32),
+    pub options: DiffOptions,
+    pub tab_size: usize,
+    /// Past its delay: it finishes before the diff of a later edit starts.
+    pub running: bool,
+    /// When a running diff fell behind `versions`: the delay of the next one starts there.
+    pub edited: Instant,
+    pub _task: Task<()>,
+}
+
+/// After which delay a diff of the models' `versions` starts: at once the first time and after a changed option, else
+/// 200 ms after the last edit. `None` while the shown or the pending one will do.
+pub fn next_diff(shown: Option<&ComputedDiff>, pending: &mut Option<PendingDiff>, versions: (u32, u32), options: DiffOptions, tab_size: usize, now: Instant) -> Option<Duration> {
+    if shown.is_some_and(|shown| shown.versions == versions && shown.options == options && shown.tab_size == tab_size) {
+        *pending = None;
+        return None;
+    }
+    if let Some(pending) = pending.as_mut().filter(|pending| pending.options == options && pending.tab_size == tab_size) {
+        if pending.versions == versions {
+            return None;
+        }
+        if pending.running {
+            (pending.versions, pending.edited) = (versions, now);
+            return None;
+        }
+    }
+    let edited = shown.is_some_and(|shown| shown.options == options && shown.tab_size == tab_size);
+    Some(if edited { DIFF_DELAY } else { Duration::ZERO })
 }
 
 impl DiffInput {
     pub fn new(original: Side, modified: Side, label: Option<String>) -> Self {
-        DiffInput { original, modified, label, diff: None, inline_now: false, zones: Vec::new(), placed_zones: Vec::new(), unchanged: Vec::new(), unchanged_key: None, placed_unchanged: Vec::new(), unchanged_cursors: Vec::new(), unchanged_drag: None, symbols: Vec::new(), symbols_version: None, modified_editor: None, original_editor: None, original_focused: false, placed_original_zones: Vec::new(), placed_original_unchanged: Vec::new(), synced_scroll: [crate::editor::Scroll::default(); 2], custom: None, embedded: false }
+        DiffInput { original, modified, label, diff: None, pending_diff: None, reveal: None, inline_now: false, zones: Vec::new(), placed_zones: Vec::new(), unchanged: Vec::new(), unchanged_key: None, placed_unchanged: Vec::new(), unchanged_cursors: Vec::new(), unchanged_drag: None, symbols: Vec::new(), symbols_version: None, modified_editor: None, original_editor: None, original_focused: false, placed_original_zones: Vec::new(), placed_original_unchanged: Vec::new(), synced_scroll: [crate::editor::Scroll::default(); 2], custom: None, embedded: false }
     }
 
     /// `computeLabels` name: the preferred label, else `original ↔ modified`; customEditorDiffInput.ts `getName`
@@ -98,8 +281,8 @@ impl DiffInput {
     pub fn name(&self) -> String {
         match &self.label {
             Some(label) => label.clone(),
-            None if self.custom.as_ref().is_some_and(|custom| custom.inline) => format!("{} - {}", self.original.name(), self.modified.name()),
-            None => format!("{} \u{2194} {}", self.original.name(), self.modified.name()),
+            None if self.custom.as_ref().is_some_and(|custom| custom.inline) => crate::nls::localize_args("vs/workbench/contrib/customEditor/browser/customEditorDiffInput#customEditorDiffLabel", "{0} - {1}", &[&self.original.name(), &self.modified.name()]),
+            None => crate::nls::localize_args("vs/workbench/common/editor/diffEditorInput#sideBySideLabels", "{0} \u{2194} {1}", &[&self.original.name(), &self.modified.name()]),
         }
     }
 
@@ -117,48 +300,16 @@ impl DiffInput {
         }
     }
 
-    /// Recomputes the diff when either model or an option changed since the last one (diffEditorViewModel.ts
-    /// `_diff`, which upstream debounces on a worker).
-    /// Answers whether it computed a new diff (`onDidUpdateDiff`).
-    pub fn update(&mut self, original: &OpenEditor, modified: &OpenEditor, options: DiffOptions) -> bool {
-        let versions = (original.text_model().version_id, modified.text_model().version_id);
-        if self.diff.as_ref().is_some_and(|diff| diff.versions == versions && diff.options == options) {
-            return false;
-        }
-        let (original_lines, modified_lines) = (&original.document().lines, &modified.document().lines);
-        let diff = diff::compute_diff(original_lines, modified_lines, options);
-        self.diff = Some(ComputedDiff { versions, options, diff });
-        true
-    }
-
-    /// `updateUnchangedRegions` when the diff or the line counts changed; without `hide_unchanged` (minimum and
-    /// context line counts) no region, as the view model resets them when the option goes off.
-    pub fn update_unchanged(&mut self, original: &crate::editor::TextModel, modified: &crate::editor::TextModel, hide_unchanged: Option<(usize, usize)>) {
-        let (original_count, modified_count) = (original.document.lines.len(), modified.document.lines.len());
-        let Some((min_hidden, min_context)) = hide_unchanged else {
+    /// `updateUnchangedRegions` when the diff changed; without `hide_unchanged` (minimum and context line counts) no
+    /// region, as the view model resets them when the option goes off.
+    pub fn update_unchanged(&mut self, original: &TextModel, modified: &TextModel, hide_unchanged: Option<(usize, usize)>) {
+        let Some(counts) = hide_unchanged else {
             self.unchanged.clear();
             self.unchanged_key = None;
             return;
         };
-        let computed = self.diff.as_ref().expect("update runs first");
-        let key = (computed.versions, computed.options, min_hidden, min_context);
-        if self.unchanged_key == Some(key) {
-            return;
-        }
-        let new = UnchangedRegion::from_diffs(&computed.diff.changes, original_count, modified_count, min_hidden, min_context);
-        let last = match self.unchanged_key {
-            Some((seen, ..)) => unchanged_regions::track(&self.unchanged, seen, original, modified),
-            None => Vec::new(),
-        };
-        self.unchanged = unchanged_regions::transfer(new, &last, original_count, modified_count);
-        // hideUnchangedRegionsFeature.ts: one region covering the whole modified model (no change) shows nothing.
-        if let [only] = self.unchanged[..]
-            && only.modified_line == 1
-            && only.line_count == modified_count
-        {
-            self.unchanged.clear();
-        }
-        self.unchanged_key = Some(key);
+        let computed = self.diff.as_ref().expect("a diff to hide the unchanged lines of");
+        unchanged_regions::update(&mut self.unchanged, &mut self.unchanged_key, computed, Some(original), Some(modified), counts);
     }
 }
 
@@ -373,6 +524,18 @@ pub fn view_zones(diff: &LinesDiff, alignments: &[Alignment], side_by_side: bool
     zones
 }
 
+fn deleted_ranges(diff: &LinesDiff) -> impl Iterator<Item = LineRange> + '_ {
+    diff.changes.iter().map(|change| change.original).filter(|range| !range.is_empty())
+}
+
+/// renderLines.ts `minWidthInPx` in typical halfwidth characters, including `editor.scrollBeyondLastColumn`.
+/// Run on the diff worker's snapshot. A comparison with an empty file can delete the entire original.
+fn deleted_columns(diff: &LinesDiff, original: &[String], tab_size: usize) -> f32 {
+    let lines = deleted_ranges(diff).flat_map(|range| &original[range.start - 1..range.end - 1]);
+    let widest = lines.map(|line| visible_column(line, usize::MAX, tab_size)).max();
+    widest.map_or(0., |columns| columns as f32 + SCROLL_BEYOND_LAST_COLUMN)
+}
+
 /// diffEditorWidget.ts `mapToOtherSide`: `selection` of the side `mappings` map from, on the other side: the hull
 /// (`Range.plusRange`) of where its start and its end land.
 pub fn map_to_other_side(selection: Selection, mappings: &[LineRangeMapping]) -> Selection {
@@ -419,6 +582,45 @@ mod tests {
     }
 
     #[test]
+    fn a_diff_snapshot_yields_for_many_lines_and_for_one_long_line_and_restarts_after_an_edit() {
+        use futures::FutureExt;
+
+        for text in ["short\n".repeat(5000), "漢".repeat(50_000)] {
+            let mut editor = crate::editor::test_editor(&text, "\n");
+            let mut snapshot = std::pin::pin!(diff_snapshot(Some(editor.model.clone())));
+            assert!(snapshot.as_mut().now_or_never().is_none(), "copying the whole original must yield");
+            editor.execute_edits(vec![(Position::new(0, 0), Position::new(0, 0), "new\n".into(), false)], None, crate::editor::EditReason::ApplyEdits);
+            let (version, copied) = futures::executor::block_on(snapshot);
+            assert_eq!(version, editor.text_model().version_id);
+            assert_eq!(copied, editor.document().lines);
+        }
+        assert_eq!(diff_snapshot(None).now_or_never(), Some((0, vec![String::new()])));
+    }
+
+    #[test]
+    fn the_changes_stay_in_order_and_on_the_lines_whatever_the_edits_delete() {
+        let (original, modified) = ("a\nb\nc\nd\ne\nf\ng\nh", "a\nB\nc\nd\nE\nf\ng\nx\nh");
+        let shown = |edits: &[((usize, usize), (usize, usize), &str)]| {
+            let (original, mut modified) = (crate::editor::test_editor(original, "\n"), crate::editor::test_editor(modified, "\n"));
+            let mut computed = ComputedDiff::of(&original.document().lines.join("\n"), &modified.document().lines.join("\n"), (1, 1), DiffOptions::default(), 4);
+            for &((start_line, start), (end_line, end), text) in edits {
+                modified.execute_edits(vec![(Position::new(start_line, start), Position::new(end_line, end), text.to_owned(), false)], None, crate::editor::EditReason::ApplyEdits);
+            }
+            computed.follow(Some(&original.text_model()), Some(&modified.text_model()));
+            let line_count = modified.document().lines.len();
+            assert!(computed.diff.changes.iter().flat_map(|change| change.inner_changes.iter().flatten().map(move |inner| (change, inner))).all(|(change, inner)| change.modified.start <= inner.modified.start.line && inner.modified.end.line <= change.modified.end));
+            assert!(computed.diff.changes.iter().all(|change| change.modified.end <= line_count + 1));
+            // Reads each side in order: it fails on overlapping changes.
+            range_alignment(&computed.diff, &original.document().lines, true, &[(1, 10.), (8, 10.)], &[(line_count, 10.)], 18.);
+            computed.diff.changes.iter().map(|change| change.modified.to_string()).collect::<Vec<_>>()
+        };
+        assert_eq!(shown(&[]), ["[2,3)", "[5,6)", "[8,9)"]);
+        assert_eq!(shown(&[((1, 0), (1, 0), "0\n")]), ["[2,4)", "[6,7)", "[9,10)"], "a line typed at its start grows a change");
+        assert_eq!(shown(&[((1, 0), (4, 1), "")]), ["[2,3)", "[3,3)", "[5,6)"], "both changes deleted into one line");
+        assert_eq!(shown(&[((0, 0), (8, 1), "")]), ["[1,2)", "[2,2)", "[2,2)"], "the whole text deleted");
+    }
+
+    #[test]
     fn a_selection_maps_through_the_changes_to_the_other_side() {
         // "a", "b", "abc", "d" against "a", "X", "b", "aXYZbc", "d": a line inserted, then "XYZ" inserted into a line.
         let inner = diff::RangeMapping { original: diff::Range::new(3, 2, 3, 2), modified: diff::Range::new(4, 2, 4, 5) };
@@ -455,6 +657,40 @@ mod tests {
             view_zones(&diff, &alignments, false, 1.),
             vec![DiffZone { side: ZoneSide::Modified, after_line: 1, height: 2., content: ZoneContent::Deleted { original: LineRange::new(2, 4), change: 0 } }]
         );
+    }
+
+    /// renderLines.ts `maxCharsPerLine`: tabs go to their tab stop, a full-width character takes two columns.
+    #[test]
+    fn the_deleted_lines_are_as_wide_as_their_widest_line() {
+        let mut original = crate::editor::test_editor("a long line that stays\n\tdd\n\u{6f22}\u{5b57}\nb", "\n");
+        let modified = crate::editor::test_editor("a long line that stays\nb", "\n");
+        let text = |editor: &OpenEditor| editor.document().lines.join("\n");
+        let mut computed = ComputedDiff::of(&text(&original), &text(&modified), (1, 1), DiffOptions::default(), 4);
+        assert_eq!(computed.deleted_columns, 4. + 2. + 4.);
+        assert_eq!(ComputedDiff::of(&text(&modified), &text(&original), (1, 1), DiffOptions::default(), 4).deleted_columns, 0.);
+
+        original.execute_edits(vec![(Position::new(2, 2), Position::new(2, 2), "\u{6f22}".repeat(8), false)], None, crate::editor::EditReason::ApplyEdits);
+        computed.follow(Some(&original.text_model()), Some(&modified.text_model()));
+        assert_eq!(computed.deleted_columns, 10., "following edits does not measure text on the UI thread");
+        let updated = ComputedDiff::of(&text(&original), &text(&modified), computed.shown, computed.options, 4);
+        assert_eq!(updated.deleted_columns, 20. + 4., "the next worker result replaces the width");
+    }
+
+    #[test]
+    fn quick_diff_reuses_width_only_for_the_same_deleted_lines_version_and_tab_stops() {
+        let original = "head\n\tdd\ntail";
+        let mut previous = ComputedDiff::of(original, "head\na\ntail", (1, 1), DiffOptions::default(), 4);
+        assert_eq!(previous.deleted_columns, 10.);
+        // A sentinel distinguishes a cache hit from another measurement with the same result.
+        previous.deleted_columns = 123.;
+        let refresh = |original, modified, version, tab_size| {
+            ComputedDiff::compute(&lines(original), &lines(modified), (version, 2), previous.options, tab_size, Some(&previous)).deleted_columns
+        };
+        assert_eq!(refresh(original, "head\nb\ntail", 1, 4), 123.);
+        assert_eq!(refresh(original, "head\nb\ntail", 1, 8), 14.);
+        assert_eq!(refresh("head\n漢漢漢漢\ntail", "head\nb\ntail", 2, 4), 12.);
+        assert_eq!(refresh(original, original, 1, 4), 0.);
+        assert_eq!(refresh(original, "head\n\tdd\nother", 1, 4), 8.);
     }
 
     #[test]

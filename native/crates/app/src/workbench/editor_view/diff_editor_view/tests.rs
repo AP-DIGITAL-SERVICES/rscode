@@ -46,6 +46,19 @@ fn tab_operations(receiver: &Receiver<HostMessage>) -> Vec<Value> {
     receiver.try_iter().filter(|message| message.method == "$acceptTabOperation").map(|message| message.args[0].clone()).collect()
 }
 
+/// mainThreadEditorTabs.ts `$moveTab` and `$closeTab` find a tab in `_tabInfoLookup`, under the id its DTO carried. A
+/// diff tab's id names both sides, so the file editor id of its modified side finds no tab.
+#[gpui::test]
+fn the_host_moves_and_closes_a_diff_tab_by_its_id(cx: &mut TestAppContext) {
+    let (dir, workbench, receiver, cx) = workbench_in("diff-tab-id", cx);
+    let (a, b) = (file_uri(&dir.join("a.txt")), file_uri(&dir.join("b.txt")));
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.diff", vec![a, b, json!("DIFF")], window, cx)));
+    cx.run_until_parked();
+    let opened = tab_operations(&receiver).into_iter().rfind(|operation| operation["kind"] == 0).unwrap();
+    let id = opened["tabDto"]["id"].as_str().expect("the diff tab was published");
+    crate::workbench::actions::check_tab_commands_by_id(&workbench, id, cx);
+}
+
 #[gpui::test]
 fn workbench_diff_opens_a_diff_editor_of_two_files(cx: &mut TestAppContext) {
     let (dir, workbench, receiver, cx) = workbench_in("diff-open", cx);
@@ -81,12 +94,14 @@ fn workbench_diff_opens_a_diff_editor_of_two_files(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.editors.len()), 1);
 
-    // Typing into the modified side recomputes the diff on the next frame.
+    // Typing into the modified side recomputes the diff.
     workbench.update_in(cx, |workbench, window, cx| {
         workbench.editors.active_mut().unwrap().move_to(crate::editor::Position::new(1, 0), false);
         window.focus(&workbench.editor_focus, cx);
     });
     cx.simulate_input("x");
+    cx.run_until_parked();
+    cx.executor().advance_clock(std::time::Duration::from_millis(200));
     cx.run_until_parked();
     let (dirty, changes) = workbench.read_with(cx, |workbench, _| {
         let diff = workbench.editors.active_diff().unwrap().diff.as_ref().unwrap();
@@ -100,6 +115,194 @@ fn workbench_diff_opens_a_diff_editor_of_two_files(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// The shown changes of the active diff, and whether they are the diff of the models' text.
+fn shown_changes(workbench: &Workbench) -> (Vec<String>, bool) {
+    let input = workbench.editors.active_diff().unwrap();
+    let computed = input.diff.as_ref().unwrap();
+    let version = |side: &crate::diff_editor::Side| workbench.editors.model(&side.scheme, &side.path).unwrap().text_model().version_id;
+    let changes = computed.diff.changes.iter().map(|change| format!("{}->{}", change.original, change.modified)).collect();
+    (changes, computed.versions == (version(&input.original), version(&input.modified)))
+}
+
+fn type_at(workbench: &gpui::Entity<Workbench>, line: usize, text: &str, cx: &mut VisualTestContext) {
+    workbench.update(cx, |workbench, cx| {
+        let editor = workbench.editors.active_mut().unwrap();
+        editor.set_selections(vec![crate::editor::Selection::caret(crate::editor::Position::new(line, 0))]);
+        editor.type_text(text);
+        cx.notify();
+    });
+}
+
+/// diffEditorViewModel.ts `debouncer`: an edit is diffed 200 ms after the last one. Until then the shown changes move as
+/// their decorations do.
+#[gpui::test]
+fn an_edit_moves_the_changes_until_the_diff_200_ms_after_the_last_one(cx: &mut TestAppContext) {
+    let (dir, workbench, receiver, cx) = workbench_in("diff-delay", cx);
+    let (a, b) = (file_uri(&dir.join("a.txt")), file_uri(&dir.join("b.txt")));
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.diff", vec![a, b], window, cx)));
+    cx.run_until_parked();
+    let shown = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        workbench.read_with(cx, |workbench, _| shown_changes(workbench))
+    };
+    let moved = |changes: [&str; 2], diffed: bool| (changes.map(str::to_owned).to_vec(), diffed);
+    assert_eq!(shown(cx), moved(["[2,3)->[2,3)", "[4,4)->[4,5)"], true));
+    let wait = |milliseconds: u64, cx: &mut VisualTestContext| cx.executor().advance_clock(std::time::Duration::from_millis(milliseconds));
+
+    type_at(&workbench, 0, "zero\n", cx);
+    assert_eq!(shown(cx), moved(["[2,3)->[3,4)", "[4,4)->[5,6)"], false));
+    // The extension host gets the moved changes with the version they are for.
+    workbench.update(cx, |workbench, cx| workbench.update_quick_diff(cx));
+    let information = receiver.try_iter().filter(|message| message.method == "$acceptEditorDiffInformation").last().unwrap().args[1][0].clone();
+    let version = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().text_model().version_id);
+    assert_eq!((&information["documentVersion"], &information["changes"]), (&json!(version), &json!([[2, 3, 3, 4], [4, 4, 5, 6]])));
+    wait(150, cx);
+    type_at(&workbench, 0, "0", cx);
+    assert_eq!(shown(cx), moved(["[2,3)->[3,4)", "[4,4)->[5,6)"], false));
+    wait(150, cx);
+    assert!(!shown(cx).1, "300 ms after the first edit, 150 ms after the last one");
+    wait(50, cx);
+    assert_eq!(shown(cx), (["[1,1)->[1,2)", "[2,3)->[3,4)", "[4,4)->[5,6)"].map(str::to_owned).to_vec(), true));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// diffEditorViewModel.ts `applyModifiedEdits` of a result: an edit made while the diff runs is in what it shows.
+#[gpui::test]
+fn an_edit_made_while_a_diff_runs_moves_its_result(cx: &mut TestAppContext) {
+    let (dir, workbench, _receiver, cx) = workbench_in("diff-while-running", cx);
+    let (a, b) = (file_uri(&dir.join("a.txt")), file_uri(&dir.join("b.txt")));
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.diff", vec![a, b], window, cx)));
+    run_until_diffing(&workbench, cx);
+    type_at(&workbench, 0, "zero\n", cx);
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, |workbench, _| shown_changes(workbench)), (vec!["[2,3)->[3,4)".into(), "[4,4)->[5,6)".into()], false));
+    let cursor = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().selection());
+    assert_eq!(cursor, crate::editor::Selection::caret(crate::editor::Position::new(1, 0)), "the first change is not revealed under a cursor that moved");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Runs tasks until the first diff of the active diff editor computes.
+fn run_until_diffing(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext) {
+    while !workbench.read_with(cx, |workbench, _| workbench.editors.active_diff().is_some_and(|input| input.pending_diff.as_ref().is_some_and(|pending| pending.running))) {
+        assert!(cx.executor().tick(), "the first diff starts at once");
+    }
+}
+
+/// diffEditorViewModel.ts `debouncer`: the 200 ms of an edit made while a diff runs start with the edit, not with the
+/// end of that diff.
+#[gpui::test]
+fn the_delay_of_an_edit_made_while_a_diff_runs_starts_with_the_edit(cx: &mut TestAppContext) {
+    let (dir, workbench, _receiver, cx) = workbench_in("diff-delay-running", cx);
+    let (a, b) = (file_uri(&dir.join("a.txt")), file_uri(&dir.join("b.txt")));
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.diff", vec![a, b], window, cx)));
+    run_until_diffing(&workbench, cx);
+    // A diff that takes as long as this test wants.
+    let (id, options) = workbench.update(cx, |workbench, _| {
+        let id = workbench.editors.active_tab().unwrap().model_id;
+        let pending = workbench.editors.diffs.get_mut(&id).unwrap().pending_diff.as_mut().unwrap();
+        pending._task = gpui::Task::ready(());
+        (id, pending.options)
+    });
+    type_at(&workbench, 0, "zero\n", cx);
+    let wait = |milliseconds: u64, cx: &mut VisualTestContext| {
+        cx.executor().advance_clock(std::time::Duration::from_millis(milliseconds));
+        cx.run_until_parked();
+    };
+    wait(150, cx);
+    workbench.update(cx, |workbench, cx| {
+        let input = &workbench.editors.diffs[&id];
+        let owner = super::DiffOwner { id, key: input.pending_diff.as_ref().unwrap().key.clone(), original: Some(input.original.clone()), modified: Some(input.modified.clone()) };
+        let computed = crate::diff_editor::ComputedDiff::of("one\ntwo\nthree\nfour", "one\nTWO\nthree\ninserted\nfour", (1, 1), options, input.pending_diff.as_ref().unwrap().tab_size);
+        workbench.diff_computed(owner, computed, cx);
+    });
+    wait(40, cx);
+    assert!(!workbench.read_with(cx, |workbench, _| shown_changes(workbench)).1, "190 ms after the edit");
+    wait(10, cx);
+    assert!(workbench.read_with(cx, |workbench, _| shown_changes(workbench)).1, "200 ms after the edit");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// a.txt of 40 lines, and b.txt with line 30 changed and one more line below it.
+fn write_a_far_change(dir: &Path) {
+    let lines: Vec<String> = (1..=40).map(|line| format!("line {line}")).collect();
+    std::fs::write(dir.join("a.txt"), lines.join("\n")).unwrap();
+    let changed: Vec<String> = lines.into_iter().map(|line| if line == "line 30" { "changed\ninserted".into() } else { line }).collect();
+    std::fs::write(dir.join("b.txt"), changed.join("\n")).unwrap();
+}
+
+/// The first line of the last selection the extension host got.
+fn sent_selection(receiver: &Receiver<HostMessage>) -> Option<Value> {
+    let sent = receiver.try_iter().filter(|message| message.method == "$acceptEditorPropertiesChanged").map(|message| message.args[1]["selections"]["selections"][0]["positionLineNumber"].clone());
+    sent.filter(|line| !line.is_null()).last()
+}
+
+/// The first diff can end after another group became active: its zones, cursor and selection are its own group's.
+#[gpui::test]
+fn a_first_diff_shows_in_its_group_after_another_one_became_active(cx: &mut TestAppContext) {
+    let (dir, workbench, receiver, cx) = workbench_in("diff-other-group", cx);
+    write_a_far_change(&dir);
+    let (a, b) = (file_uri(&dir.join("a.txt")), file_uri(&dir.join("b.txt")));
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.diff", vec![a, b, json!("DIFF"), json!([1, {}])], window, cx)));
+    run_until_diffing(&workbench, cx);
+    let (id, group) = workbench.read_with(cx, |workbench, _| (workbench.editors.active_tab().unwrap().model_id, workbench.editors.id));
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.focusFirstEditorGroup", vec![], window, cx)));
+    receiver.try_iter().for_each(drop);
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| {
+        assert_ne!(workbench.editors.id, group, "the other group stays active");
+        let input = &workbench.editors.diffs[&id];
+        assert_eq!(input.zones.len(), 1, "the fill next to the inserted line");
+        assert_eq!(input.modified_editor.as_ref().unwrap().selection(), crate::editor::Selection::caret(crate::editor::Position::new(29, 0)));
+    });
+    assert_eq!(sent_selection(&receiver), Some(json!(30)));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A first diff that ends before the group has a size: the first change is revealed at the layout of its own tab.
+#[gpui::test]
+fn a_first_change_found_before_the_layout_waits_for_the_layout_of_its_tab(cx: &mut TestAppContext) {
+    let (dir, workbench, _receiver, cx) = workbench_in("diff-no-size", cx);
+    write_a_far_change(&dir);
+    std::fs::copy(dir.join("a.txt"), dir.join("c.txt")).unwrap();
+    let (a, b) = (file_uri(&dir.join("a.txt")), file_uri(&dir.join("b.txt")));
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.diff", vec![a, b], window, cx)));
+    run_until_diffing(&workbench, cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.editors.viewport = Default::default();
+        let id = workbench.editors.active_tab().unwrap().model_id;
+        let input = &workbench.editors.diffs[&id];
+        let pending = input.pending_diff.as_ref().unwrap();
+        let owner = super::DiffOwner { id, key: pending.key.clone(), original: Some(input.original.clone()), modified: Some(input.modified.clone()) };
+        let text = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
+        let computed = crate::diff_editor::ComputedDiff::of(&text("a.txt"), &text("b.txt"), pending.versions, pending.options, pending.tab_size);
+        workbench.diff_computed(owner, computed, cx);
+
+        let viewport = crate::editor::Viewport { width: 800., height: 100., char_width: 8., ..Default::default() };
+        workbench.open_file(dir.join("c.txt"), true, window, cx);
+        _ = workbench.editor_laid_out(viewport, None);
+        assert_eq!(workbench.editors.active().unwrap().scroll.top, 0., "another tab keeps its place");
+        let tab = workbench.editors.editors.iter().position(|editor| editor.model_id == id).unwrap();
+        workbench.editors.activate(tab);
+        _ = workbench.editor_laid_out(viewport, None);
+        assert!(workbench.editors.active().unwrap().scroll.top > 0.);
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn an_inline_diff_editor_is_inline_while_its_first_diff_runs(cx: &mut TestAppContext) {
+    let (dir, workbench, _receiver, cx) = workbench_in("diff-inline-first", cx);
+    let (a, b) = (file_uri(&dir.join("a.txt")), file_uri(&dir.join("b.txt")));
+    workbench.update(cx, |workbench, _| workbench.settings.lock().unwrap().update_value_derived("diffEditor.renderSideBySide", Some(&json!(false))).unwrap());
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.diff", vec![a, b], window, cx)));
+    run_until_diffing(&workbench, cx);
+    workbench.read_with(cx, |workbench, _| {
+        let input = workbench.editors.active_diff().unwrap();
+        assert!(input.diff.is_none() && input.inline_now);
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// diffEditorOptions.ts: changing the algorithm invalidates a cached diff even with unchanged models.
 #[gpui::test]
 fn diff_algorithm_switches_between_package_and_builtin(cx: &mut TestAppContext) {
@@ -110,17 +313,21 @@ fn diff_algorithm_switches_between_package_and_builtin(cx: &mut TestAppContext) 
     let (a, b) = (file_uri(&dir.join("a.ipynb")), file_uri(&dir.join("b.ipynb")));
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.diff", vec![a.clone(), b.clone()], window, cx)));
     cx.run_until_parked();
-    workbench.update(cx, |workbench, _| {
-        let insertion = |workbench: &Workbench| workbench.editors.active_diff().unwrap().diff.as_ref().unwrap().diff.changes[0].original.is_empty();
+    let insertion = |workbench: &Workbench| workbench.editors.active_diff().unwrap().diff.as_ref().unwrap().diff.changes[0].original.is_empty();
+    workbench.read_with(cx, |workbench, _| {
         assert!(insertion(workbench));
         // mainThreadDocumentDiff.ts explicitly requests advanced.
         assert_eq!(workbench.compute_document_diff(&a, &b, true, 0, false)["changes"][0]["originalRange"]["endLineNumber"], 2);
-        for (algorithm, package) in [("advanced", false), ("advanced-external", true), ("experimental", false), ("advanced-wasm", true), ("legacy", false), ("smart", false)] {
-            workbench.settings.lock().unwrap().update_value_derived("diffEditor.diffAlgorithm", Some(&json!(algorithm))).unwrap();
-            workbench.update_diff_editor();
-            assert_eq!(insertion(workbench), package, "{algorithm}");
-        }
     });
+    for (algorithm, package) in [("advanced", false), ("advanced-external", true), ("experimental", false), ("advanced-wasm", true), ("legacy", false), ("smart", false)] {
+        workbench.update(cx, |workbench, cx| {
+            workbench.settings.lock().unwrap().update_value_derived("diffEditor.diffAlgorithm", Some(&json!(algorithm))).unwrap();
+            cx.notify();
+        });
+        // Without the delay of a diff after an edit.
+        cx.run_until_parked();
+        assert_eq!(workbench.read_with(cx, |workbench, _| insertion(workbench)), package, "{algorithm}");
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -275,6 +482,8 @@ fn a_reload_from_disk_keeps_the_unchanged_regions_apart(cx: &mut TestAppContext)
     std::fs::write(&file, text(&[46, 84, 92, 94], 40)).unwrap();
     workbench.update(cx, |workbench, cx| workbench.files_changed(vec![Change { path: file.clone(), kind: ChangeType::Updated }], cx));
     cx.run_until_parked();
+    cx.executor().advance_clock(std::time::Duration::from_millis(200));
+    cx.run_until_parked();
     let changes = ["[40,41)->[40,40)", "[46,47)->[45,46)", "[84,85)->[83,84)", "[92,93)->[91,92)", "[94,95)->[93,94)"].map(String::from).to_vec();
     assert_eq!(state(cx), (changes, vec![0..36, 48..79, 96..100]));
     std::fs::remove_dir_all(dir).unwrap();
@@ -318,7 +527,7 @@ fn a_whitespace_only_diff_offers_to_show_whitespace(cx: &mut TestAppContext) {
         workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.diff", vec![a, other], window, cx)));
         cx.run_until_parked();
         workbench.update(cx, |workbench, cx| {
-            workbench.update_diff_editor();
+            workbench.update_diff_editor(cx);
             workbench.whitespace_hint_widget(0., cx).is_some()
         })
     };
@@ -347,8 +556,8 @@ fn a_thread_on_the_original_side_opens_room_in_the_modified_side(cx: &mut TestAp
     let line1 = json!({ "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 4 });
     request("$createCommentThread", vec![json!(1), json!(9), json!("t"), a.clone(), line1, json!([]), json!({ "value": "test.ext" }), json!(false)], cx);
     request("$updateCommentThread", vec![json!(1), json!(9), json!("t"), a, json!({ "collapseState": 1 })], cx);
-    let (comment, fills) = workbench.update(cx, |workbench, _| {
-        workbench.update_diff_editor();
+    let (comment, fills) = workbench.update(cx, |workbench, cx| {
+        workbench.update_diff_editor(cx);
         let comment: Vec<(usize, f32)> = workbench.editors.model("file", &dir.join("a.txt")).unwrap().view_zones_after_lines().collect();
         let fills: Vec<(usize, f32)> = workbench.editors.active_diff().unwrap().zones.iter().filter(|zone| zone.side == crate::diff_editor::ZoneSide::Modified).map(|zone| (zone.after_line, zone.height)).collect();
         (comment, fills)
@@ -679,6 +888,62 @@ fn the_diff_overview_track_and_slider_scroll_the_modified_editor(cx: &mut TestAp
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A scrollbar press on either side of a side-by-side diff scrolls that side's editor and focuses that side.
+#[gpui::test]
+fn a_scrollbar_press_on_either_diff_side_targets_that_side(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton, point, px};
+    let (dir, workbench, _receiver, cx) = workbench_in("diff-side-scrollbar-press", cx);
+    let text: String = (1..=300).map(|line| format!("line {line}\n")).collect();
+    std::fs::write(dir.join("a.txt"), &text).unwrap();
+    std::fs::write(dir.join("b.txt"), text.replace("line 2\n", "line 2 changed\n")).unwrap();
+    let args = vec![file_uri(&dir.join("a.txt")), file_uri(&dir.join("b.txt"))];
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.diff", args, window, cx)));
+    cx.run_until_parked();
+    workbench.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    let (original, modified) = workbench.read_with(cx, |workbench, _| {
+        let diff = workbench.editors.active_diff().unwrap();
+        (diff.original_editor.as_ref().unwrap().model_id, diff.modified_editor.as_ref().unwrap().model_id)
+    });
+    let drag = |model_id: u32, cx: &mut VisualTestContext| {
+        let bounds = cx.debug_bounds(format!("text-area-{model_id}").leak()).expect("the diff side draws");
+        let (viewport, bar) = workbench.read_with(cx, |workbench, _| {
+            let viewport = workbench.editors.viewport;
+            let diff = workbench.editors.active_diff().unwrap();
+            let editor = diff.original_editor.as_ref().filter(|editor| editor.model_id == model_id).or(diff.modified_editor.as_ref()).unwrap();
+            (viewport, editor.vertical_scrollbar(viewport))
+        });
+        let x = bounds.right() - px(viewport.vertical_scrollbar_width / 2.);
+        let start = point(x, bounds.top() + px(bar.slider_position + bar.slider_size / 2.));
+        cx.simulate_mouse_move(start, None, Modifiers::none());
+        cx.run_until_parked();
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        let end = point(start.x, start.y + px(40.));
+        cx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::none());
+        cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+    };
+    let state = |cx: &mut VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| {
+            let diff = workbench.editors.active_diff().unwrap();
+            (diff.original_focused, diff.original_editor.as_ref().unwrap().scroll.top, diff.modified_editor.as_ref().unwrap().scroll.top)
+        })
+    };
+    assert!(!state(cx).0, "the modified side starts focused");
+    drag(original, cx);
+    let (original_focused, original_top, modified_top) = state(cx);
+    assert!(original_focused, "the original scrollbar press focuses the original side");
+    assert!(original_top > 0. && modified_top > 0., "the paired diff sides scroll together: {original_top} {modified_top}");
+
+    let before = original_top;
+    drag(modified, cx);
+    let (original_focused, original_top, _) = state(cx);
+    assert!(!original_focused, "the modified scrollbar press focuses the modified side");
+    assert!(original_top > before, "the modified scrollbar drags the modified side");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// Regression for #477: scrolling right on a longer modified line must not snap back when the shorter
 /// original side clamps `scroll.left` to 0, and vertical scrolling on one side must keep the other's `left`.
 #[gpui::test]
@@ -900,5 +1165,162 @@ fn the_sash_resizes_the_sides_of_a_side_by_side_diff(cx: &mut TestAppContext) {
         draw(cx);
         near(split(cx).0, other_split);
     }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// viewZones.ts puts a zone's `domNode` in the lines content, which viewLines.ts moves by the scroll left
+/// (`_linesContent.setLeft`): inline, the deleted lines scroll sideways with the modified editor's lines.
+#[gpui::test]
+fn the_inline_deleted_lines_scroll_sideways_with_the_modified_editor(cx: &mut TestAppContext) {
+    let (dir, workbench, _receiver, cx) = workbench_in("diff-inline-deleted-scroll-left", cx);
+    std::fs::write(dir.join("a.txt"), format!("one\n{}\nthree\n", "d".repeat(300))).unwrap();
+    std::fs::write(dir.join("b.txt"), format!("one\nthree\n{}\n", "x".repeat(300))).unwrap();
+    let (a, b) = (file_uri(&dir.join("a.txt")), file_uri(&dir.join("b.txt")));
+    workbench.update(cx, |workbench, _| workbench.settings.lock().unwrap().update_value_derived("diffEditor.renderSideBySide", Some(&json!(false))).unwrap());
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.diff", vec![a, b], window, cx)));
+    cx.run_until_parked();
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let before = cx.debug_bounds("diff-deleted-line-2").expect("the deleted line 2 is drawn in a view zone");
+
+    workbench.update(cx, |workbench, cx| {
+        let viewport = workbench.editors.viewport;
+        assert!(workbench.editors.active_mut().unwrap().set_scroll(0., 200., viewport), "the modified line is wider than the viewport");
+        workbench.editor_scrolled(cx);
+    });
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let after = cx.debug_bounds("diff-deleted-line-2").expect("the deleted line 2 is drawn in a view zone");
+    assert_eq!(after.left(), before.left() - gpui::px(200.), "the deleted line moves left by the scroll left");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// viewLayout.ts `_computeContentWidth` counts the `minWidthInPx` renderLines.ts gives the zone of the deleted lines:
+/// inline, the modified editor scrolls to the end of a deleted line longer than all of its own (rscode#1297).
+#[gpui::test]
+fn a_long_inline_deleted_line_scrolls_to_its_end(cx: &mut TestAppContext) {
+    let (dir, workbench, _receiver, cx) = workbench_in("diff-inline-deleted-end", cx);
+    std::fs::write(dir.join("a.txt"), format!("one\n{}\nthree\n", "d".repeat(300))).unwrap();
+    std::fs::write(dir.join("b.txt"), "one\nthree\n").unwrap();
+    let (a, b) = (file_uri(&dir.join("a.txt")), file_uri(&dir.join("b.txt")));
+    let draw = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    };
+    workbench.update(cx, |workbench, _| workbench.settings.lock().unwrap().update_value_derived("diffEditor.renderSideBySide", Some(&json!(false))).unwrap());
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.diff", vec![a, b], window, cx)));
+    draw(cx);
+    let start = cx.debug_bounds("diff-deleted-line-2").expect("the deleted line 2 is drawn in a view zone").left();
+
+    let viewport = workbench.update(cx, |workbench, cx| {
+        let viewport = workbench.editors.viewport;
+        assert!(workbench.editors.active_mut().unwrap().set_scroll(0., 1e9, viewport), "the deleted line is wider than the viewport");
+        workbench.editor_scrolled(cx);
+        viewport
+    });
+    draw(cx);
+    let left = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().scroll.left);
+    assert_eq!(left, (304. * viewport.char_width).trunc() - viewport.width.trunc(), "300 columns and `scrollBeyondLastColumn`");
+    let end = cx.debug_bounds("diff-deleted-line-2").expect("the deleted line 2 is drawn in a view zone").right();
+    assert!(end <= start + gpui::px(viewport.width - viewport.vertical_scrollbar_width), "the end of the deleted line is in view");
+
+    // Side by side the zone is a fill, and the modified editor has nothing to scroll to.
+    workbench.update(cx, |workbench, cx| {
+        workbench.settings.lock().unwrap().update_value_derived("diffEditor.renderSideBySide", Some(&json!(true))).unwrap();
+        workbench.settings.lock().unwrap().update_value_derived("diffEditor.useInlineViewWhenSpaceIsLimited", Some(&json!(false))).unwrap();
+        cx.notify();
+    });
+    draw(cx);
+    let widths = workbench.read_with(cx, |workbench, _| (workbench.editors.active().unwrap().scroll_width(workbench.editors.viewport), workbench.editors.viewport.width));
+    assert_eq!(widths.0, widths.1);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// linesLayout.ts `getWhitespaceViewportData` includes a deletion even when neither adjacent line is in view.
+#[gpui::test]
+fn an_inline_diff_draws_the_middle_of_a_tall_deletion_after_a_prefix(cx: &mut TestAppContext) {
+    let (dir, workbench, _receiver, cx) = workbench_in("diff-deleted-middle", cx);
+    std::fs::write(dir.join("a.txt"), format!("head\n{}tail", "removed\n".repeat(4096))).unwrap();
+    std::fs::write(dir.join("b.txt"), "head\ntail").unwrap();
+    let (a, b) = (file_uri(&dir.join("a.txt")), file_uri(&dir.join("b.txt")));
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.settings.lock().unwrap().update_value_derived("diffEditor.renderSideBySide", Some(&json!(false))).unwrap();
+        drop(workbench.execute_command("_workbench.diff", vec![a, b], window, cx));
+    });
+    cx.run_until_parked();
+    let scroll_to = |row: f32, cx: &mut VisualTestContext| {
+        workbench.update(cx, |workbench, cx| {
+            let viewport = workbench.editors.viewport;
+            workbench.editors.active_mut().unwrap().set_scroll(row * viewport.line_height, 0., viewport);
+            workbench.editor_scrolled(cx);
+        });
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    };
+    scroll_to(0., cx);
+    assert!(cx.debug_bounds("diff-deleted-line-2").is_some(), "the viewport ends inside the deletion");
+    scroll_to(2000., cx);
+    assert!(cx.debug_bounds("diff-deleted-line-2002").is_some(), "the viewport starts inside the deletion");
+    assert!(cx.debug_bounds("diff-original-number-2002").is_some());
+    assert!(cx.debug_bounds("diff-deleted-line-2").is_none());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// One huge zone still scrolls to the widest off-screen line. A tab-size change has no model edit to trigger
+/// another diff, but changes the width of the deleted text (`RenderOptions.fromEditor`).
+#[gpui::test]
+fn an_inline_diff_against_empty_measures_offscreen_deletions_on_the_worker(cx: &mut TestAppContext) {
+    let (dir, workbench, _receiver, cx) = workbench_in("diff-deleted-empty", cx);
+    let draw = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    };
+    std::fs::write(dir.join("a.txt"), format!("{}\t{}\n", "short\n".repeat(4096), "d".repeat(300))).unwrap();
+    std::fs::write(dir.join("b.txt"), "").unwrap();
+    let (a, b) = (file_uri(&dir.join("a.txt")), file_uri(&dir.join("b.txt")));
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.settings.lock().unwrap().update_value_derived("diffEditor.renderSideBySide", Some(&json!(false))).unwrap();
+        drop(workbench.execute_command("_workbench.diff", vec![a, b], window, cx));
+    });
+    draw(cx);
+    let versions = workbench.update(cx, |workbench, cx| {
+        let input = workbench.editors.active_diff().unwrap();
+        let computed = input.diff.as_ref().unwrap();
+        assert_eq!(computed.deleted_columns, 308.);
+        let versions = computed.versions;
+        let original = input.original.clone();
+        workbench.editors.model_mut(&original.scheme, &original.path).unwrap().document_mut().indentation.tab_size = 2;
+        workbench.editors.active_mut().unwrap().document_mut().indentation.tab_size = 8;
+        workbench.update_diff_editor(cx);
+        let input = workbench.editors.active_diff().unwrap();
+        assert!(input.pending_diff.is_some(), "the new tab size schedules the worker");
+        assert_eq!(input.diff.as_ref().unwrap().deleted_columns, 308., "no synchronous remeasurement");
+        cx.notify();
+        versions
+    });
+    draw(cx);
+    workbench.read_with(cx, |workbench, _| {
+        let computed = workbench.editors.active_diff().unwrap().diff.as_ref().unwrap();
+        assert_eq!(computed.versions, versions);
+        assert_eq!(computed.deleted_columns, 312.);
+        let viewport = workbench.editors.viewport;
+        assert_eq!(workbench.editors.active().unwrap().scroll_width(viewport), 312. * viewport.char_width);
+    });
+    let scroll_to = |row: f32, cx: &mut VisualTestContext| {
+        workbench.update(cx, |workbench, cx| {
+            let viewport = workbench.editors.viewport;
+            workbench.editors.active_mut().unwrap().set_scroll(row * viewport.line_height, 0., viewport);
+            workbench.editor_scrolled(cx);
+        });
+        draw(cx);
+    };
+    scroll_to(0., cx);
+    assert!(cx.debug_bounds("diff-deleted-line-1").is_some());
+    assert!(cx.debug_bounds("diff-deleted-line-4097").is_none(), "the widest line does not need to be drawn");
+    scroll_to(4094., cx);
+    assert!(cx.debug_bounds("diff-deleted-line-4097").is_some());
+    assert!(cx.debug_bounds("diff-deleted-line-1").is_none());
     std::fs::remove_dir_all(dir).unwrap();
 }

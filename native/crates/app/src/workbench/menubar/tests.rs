@@ -141,6 +141,25 @@ fn the_selection_menu_names_the_multi_cursor_modifier_it_switches_to(cx: &mut Te
     assert_eq!(title(cx), "Switch to Alt+Click for Multi-Cursor");
 }
 
+/// layoutService.ts `shouldShowCustomTitleBar`: the macOS tab bar owns the title, but the workbench
+/// still draws its command center and layout controls unless the user hides them.
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn native_tabs_keep_the_command_center_but_allow_hiding_the_custom_title_bar(cx: &mut TestAppContext) {
+    let (workbench, cx) = workbench_with_settings(None, r#"{ "window.nativeTabs": true }"#, cx);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("command-center-label").is_some());
+    workbench.update_in(cx, |workbench, window, _| {
+        workbench.update_setting("window.customTitleBarVisibility", json!("never"));
+        assert!(!workbench.shows_custom_title_bar(window));
+        workbench.update_setting("window.customTitleBarVisibility", json!("auto"));
+        workbench.update_setting("window.commandCenter", json!(false));
+        assert!(workbench.shows_custom_title_bar(window), "layout controls still visible");
+        workbench.update_setting("workbench.layoutControl.enabled", json!(false));
+        assert!(!workbench.shows_custom_title_bar(window), "nothing left to draw");
+    });
+}
+
 // The macOS app menu holds Preferences and the Cmd key equivalents.
 #[cfg(target_os = "macos")]
 #[gpui::test]
@@ -219,7 +238,7 @@ fn a_custom_menu_bar_title_opens_its_menu(cx: &mut TestAppContext) {
     let anchor = gpui::bounds(gpui::point(px(0.), px(0.)), gpui::size(px(30.), px(30.)));
     let shown = |index, cx: &mut gpui::VisualTestContext| {
         workbench.update_in(cx, |workbench, window, cx| {
-            workbench.show_custom_menu(index, anchor, window, cx);
+            workbench.show_custom_menu(index, anchor, false, window, cx);
             let actions = workbench.context_menu.as_ref().unwrap().levels[0].actions.clone();
             workbench.hide_context_menu(window, cx);
             actions
@@ -304,7 +323,7 @@ fn assert_menubar_matches_the_reference(reference: &str, folder: Option<&Path>, 
     let workspace = folder.map(|folder| config::workspace::Workspace::folder(folder.to_path_buf()));
     let (workbench, cx) = cx.add_window_view(|window, cx| {
         let mut profiles = crate::user_data_profile::UserDataProfilesService::load(&user.join("data"), &user.join("extensions"));
-        let profile = profiles.resolve(workspace.as_ref(), None, false, false);
+        let profile = profiles.resolve(workspace.as_ref(), None, false, false).unwrap();
         cx.set_global(profiles);
         let mut workbench = Workbench::new(theme, app_root.clone(), workspace, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx);
         workbench.set_user_data_profiles(profile, cx);
@@ -471,6 +490,13 @@ fn press_alt(cx: &mut gpui::VisualTestContext) {
 fn alt_arrows_and_mnemonics_drive_the_custom_menu_bar(cx: &mut TestAppContext) {
     let (workbench, cx) = workbench(None, cx);
     cx.run_until_parked();
+    // dom.ts ModifierKeyEmitter: a click cancels a lone Alt press.
+    cx.simulate_modifiers_change(gpui::Modifiers::alt());
+    cx.simulate_click(gpui::point(gpui::px(400.), gpui::px(300.)), gpui::Modifiers::alt());
+    cx.simulate_modifiers_change(gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(menubar_state(&workbench, cx), (MenubarState::Visible, None, false));
+
     press_alt(cx);
     assert_eq!(menubar_state(&workbench, cx), (MenubarState::Focused, Some(0), true));
     cx.simulate_keystrokes("right");
@@ -499,6 +525,51 @@ fn alt_arrows_and_mnemonics_drive_the_custom_menu_bar(cx: &mut TestAppContext) {
     cx.simulate_modifiers_change(gpui::Modifiers::none());
     cx.update(|window, cx| workbench.update(cx, |workbench, cx| workbench.hide_context_menu(window, cx)));
     assert_eq!(menubar_state(&workbench, cx).0, MenubarState::Visible, "a hidden menu leaves the bar");
+}
+
+/// Returning from Alt+Tab or the taskbar keeps the editor focused (rscode#1466).
+/// A fresh Alt tap still focuses the menu bar.
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn alt_tab_keeps_the_editor_focused_and_alt_still_focuses_the_menu_bar(cx: &mut TestAppContext) {
+    let (workbench, cx) = workbench(None, cx);
+    cx.update(|window, _| window.activate_window());
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_untitled(None, window, cx));
+    cx.run_until_parked();
+    let editor_focused = |cx: &mut gpui::VisualTestContext| cx.update(|window, cx| workbench.read(cx).editor_focus.is_focused(window));
+    assert!(editor_focused(cx));
+
+    // Alt+Tab away with Alt held, then return through the taskbar after Alt was released.
+    cx.simulate_modifiers_change(gpui::Modifiers::alt());
+    cx.deactivate_window();
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    cx.simulate_modifiers_snapshot(gpui::Modifiers::none());
+    assert_eq!(menubar_state(&workbench, cx), (MenubarState::Visible, None, false));
+    assert!(editor_focused(cx));
+
+    // Leave with nothing held. Press Alt in the other application and release it after returning.
+    cx.deactivate_window();
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    cx.simulate_modifiers_snapshot(gpui::Modifiers::alt());
+    cx.simulate_modifiers_change(gpui::Modifiers::none());
+    assert_eq!(menubar_state(&workbench, cx), (MenubarState::Visible, None, false));
+    assert!(editor_focused(cx));
+
+    // A standalone Alt still focuses the bar and its first title.
+    press_alt(cx);
+    assert_eq!(menubar_state(&workbench, cx), (MenubarState::Focused, Some(0), true));
+
+    // A snapshot must not act like Alt down on a focused title either.
+    cx.simulate_modifiers_snapshot(gpui::Modifiers::alt());
+    cx.simulate_modifiers_change(gpui::Modifiers::alt());
+    cx.simulate_modifiers_change(gpui::Modifiers::none());
+    assert_eq!(menubar_state(&workbench, cx), (MenubarState::Focused, Some(0), true));
+    cx.simulate_modifiers_snapshot(gpui::Modifiers { alt: true, shift: true, ..Default::default() });
+    cx.simulate_modifiers_change(gpui::Modifiers::alt());
+    cx.simulate_modifiers_change(gpui::Modifiers::none());
+    assert_eq!(menubar_state(&workbench, cx), (MenubarState::Focused, Some(0), true));
 }
 
 /// menubar.ts `MOUSE_ENTER`: with a menu open the pointer over another title opens that one, nothing focused.
@@ -543,4 +614,165 @@ fn the_custom_open_recent_menu_lists_the_entries(cx: &mut TestAppContext) {
     let entry = |index: usize, title: &str| MenuAction::Command { id: format!("{OPEN_RECENT_ENTRY}{index}"), title: title.into(), enabled: true, checked: false, alt: None };
     let recent = vec![entry(0, "/a"), MenuAction::Separator, entry(1, "/b.txt"), MenuAction::Separator, more];
     assert_eq!(file, [MenuAction::Submenu { title: "Open &&Recent".into(), actions: recent, checked: false }]);
+}
+
+#[cfg(not(target_os = "macos"))]
+fn compact_menu_placement(workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext) -> (bool, bool) {
+    cx.update(|window, cx| {
+        workbench.update(cx, |workbench, cx| (workbench.custom_menubar(gpui::rgba(0xffffffff), None, None, window, cx).is_some(), workbench.activity_bar_compact_menu(window, cx).is_some()))
+    })
+}
+
+/// activitybarPart.ts `shouldInstallMenubar` and titlebarPart.ts `updateMenubarInstallation`: a compact menu goes to
+/// the top of a side activity bar, and stays in the title bar when the activity bar is at the top, bottom or hidden.
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn a_compact_menu_moves_to_the_activity_bar(cx: &mut TestAppContext) {
+    let (workbench, cx) = workbench_with_settings(None, r#"{ "window.menuBarVisibility": "compact" }"#, cx);
+    assert_eq!(compact_menu_placement(&workbench, cx), (false, true), "(title bar, activity bar)");
+    for location in ["top", "bottom", "hidden"] {
+        workbench.update(cx, |workbench, _| workbench.update_setting("workbench.activityBar.location", json!(location)));
+        assert_eq!(compact_menu_placement(&workbench, cx), (true, false), "{location}");
+    }
+    workbench.update(cx, |workbench, _| workbench.update_setting("window.menuBarVisibility", json!("classic")));
+    assert_eq!(compact_menu_placement(&workbench, cx), (true, false), "a classic menu bar stays in the title bar");
+}
+
+/// activitybarpart.css `.menubar.compact .toolbar-toggle-more`: the button is as wide as the bar inside its 1px border.
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn the_compact_menu_button_spans_the_activity_bar(cx: &mut TestAppContext) {
+    let (_, cx) = workbench_with_settings(None, r#"{ "window.menuBarVisibility": "compact" }"#, cx);
+    cx.run_until_parked();
+    let menu = cx.debug_bounds("activitybar-menubar").expect("the compact menu");
+    let explorer = cx.debug_bounds("workbench.view.explorer").expect("the Explorer item");
+    assert_eq!(menu.size.width, px(42.));
+    assert_eq!(explorer.center().x, menu.center().x, "the items stay centered under it");
+}
+
+/// menubar.ts `createOverflowMenu`: the compact button has `tabindex` 0, and Enter opens its menus.
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn enter_opens_the_focused_compact_menu(cx: &mut TestAppContext) {
+    let (workbench, cx) = workbench_with_settings(None, r#"{ "window.menuBarVisibility": "compact" }"#, cx);
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    workbench.update_in(cx, |workbench, window, cx| assert!(workbench.focus_action_bar("activity", window, cx)));
+    cx.simulate_keystrokes("shift-tab");
+    assert_eq!(workbench.update_in(cx, |workbench, window, _| workbench.focused_action_bar(window)), Some("activity-menubar"));
+    cx.simulate_keystrokes("enter");
+    cx.simulate_event(gpui::KeyUpEvent { keystroke: gpui::Keystroke::parse("enter").unwrap() });
+    cx.run_until_parked();
+    assert!(workbench.read_with(cx, |workbench, _| workbench.context_menu.is_some()));
+}
+
+/// window.ts `getMenuBarVisibility`: with the native menu `compact` is `classic`, a row of titles that Alt focuses.
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn a_native_menu_ignores_compact(cx: &mut TestAppContext) {
+    let (workbench, cx) = workbench_with_settings(None, r#"{ "window.menuBarVisibility": "compact" }"#, cx);
+    workbench.update(cx, |workbench, cx| {
+        workbench.native_title_bar = true;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("menubar-0").is_some(), "the File title");
+    assert!(cx.debug_bounds("menubar-compact").is_none());
+    assert!(cx.debug_bounds("activitybar-menubar").is_none());
+}
+
+/// menubar.ts `compactMode`: the activity bar's compact menu lists the menus beside its button.
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn the_activity_bar_compact_menu_lists_the_menus(cx: &mut TestAppContext) {
+    let (workbench, cx) = workbench_with_settings(None, r#"{ "window.menuBarVisibility": "compact" }"#, cx);
+    let anchor = gpui::bounds(gpui::point(px(4.), px(40.)), gpui::size(px(36.), px(36.)));
+    let titles = workbench.update_in(cx, |workbench, window, cx| {
+        workbench.recently_opened.files = vec![crate::recently_opened::entry(crate::recently_opened::Kind::File, Path::new("/a.txt"), None)];
+        workbench.show_custom_menu(None, anchor, true, window, cx);
+        assert_eq!(workbench.menubar_focus.recent, workbench.recently_opened.files, "Open Recent's items open these entries");
+        let menu = &workbench.context_menu.as_ref().unwrap().levels[0];
+        let titles: Vec<String> = menu.actions.iter().map(|action| match action {
+            MenuAction::Submenu { title, .. } => title.clone(),
+            _ => "-".into(),
+        }).collect();
+        (titles, menu.origin.x >= px(40.))
+    });
+    assert_eq!(titles, (main_menu_titles().into_iter().map(str::to_owned).collect(), true), "the menus, right of the button");
+}
+
+/// layout.ts `toggleMenuBar`: a shown menu bar goes compact, a compact, hidden or toggled one comes back as classic.
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn toggle_menu_bar_switches_between_classic_and_compact(cx: &mut TestAppContext) {
+    let (workbench, cx) = workbench(None, cx);
+    let mut values = Vec::new();
+    for _ in 0..2 {
+        cx.update(|window, cx| workbench.update(cx, |workbench, cx| drop(workbench.execute_command("workbench.action.toggleMenuBar", Vec::new(), window, cx))));
+        values.push(workbench.read_with(cx, |workbench, _| workbench.setting("window.menuBarVisibility")));
+    }
+    assert_eq!(values, [json!("compact"), json!("classic")]);
+    workbench.update(cx, |workbench, _| workbench.update_setting("window.menuBarVisibility", json!("hidden")));
+    cx.update(|window, cx| workbench.update(cx, |workbench, cx| drop(workbench.execute_command("workbench.action.toggleMenuBar", Vec::new(), window, cx))));
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.setting("window.menuBarVisibility")), json!("classic"));
+}
+
+/// layoutActions.ts `ToggleMenubarAction`: View > Appearance > Menu Bar, checked while the custom menu bar shows
+/// (`CustomMenuBarVisibleContext`), and View: Toggle Menu Bar in the Command Palette.
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn appearance_and_the_command_palette_toggle_the_menu_bar(cx: &mut TestAppContext) {
+    let (workbench, cx) = workbench(None, cx);
+    let menu_bar_item = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, cx| {
+            let workbench = workbench.read(cx);
+            let context = workbench.key_context(window);
+            crate::menus::menu_actions(&workbench.menus, MenuId::MenubarAppearanceMenu, &context).into_iter().find_map(|action| match action {
+                MenuAction::Command { id, title, checked, .. } if id == "workbench.action.toggleMenuBar" => Some((title, checked)),
+                _ => None,
+            })
+        })
+    };
+    assert_eq!(menu_bar_item(cx), Some(("Menu &&Bar".to_owned(), true)));
+    workbench.update(cx, |workbench, _| workbench.update_setting("window.menuBarVisibility", json!("compact")));
+    assert_eq!(menu_bar_item(cx), Some(("Menu &&Bar".to_owned(), false)));
+    let in_title_bar_menu = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, cx| {
+            let workbench = workbench.read(cx);
+            let actions = crate::menus::menu_actions(&workbench.menus, MenuId::TitleBarContext, &workbench.key_context(window));
+            actions.iter().any(|action| matches!(action, MenuAction::Command { id, .. } if id == "workbench.action.toggleMenuBar"))
+        })
+    };
+    assert!(in_title_bar_menu(cx));
+    workbench.update(cx, |workbench, _| workbench.update_setting("window.titleBarStyle", json!("native")));
+    assert!(!in_title_bar_menu(cx), "not under the desktop's title bar");
+    let palette = crate::command_palette::menu(&[]);
+    let item = palette.iter().find(|item| item.id == "workbench.action.toggleMenuBar").expect("a Command Palette item");
+    assert_eq!(item.label(), "View: Toggle Menu Bar");
+    assert_eq!(crate::command_palette::reference_label("workbench.action.toggleMenuBar"), Some("View: Toggle Menu Bar"));
+}
+
+/// activitybarPart.ts `fillContextMenuActions`: Menu, checked while compact, leads the activity bar's context menu once
+/// the menu bar is compact, hidden or toggled; Hide Menu comes before it on the compact menu itself.
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn the_activity_bar_context_menu_toggles_the_compact_menu(cx: &mut TestAppContext) {
+    let (workbench, cx) = workbench(None, cx);
+    let leading = |on_compact_menu: bool, cx: &mut gpui::VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| {
+            workbench.activity_bar_menu_toggles(on_compact_menu).into_iter().filter_map(|action| match action {
+                MenuAction::Command { id, checked, .. } => Some((id, checked)),
+                _ => None,
+            }).collect::<Vec<_>>()
+        })
+    };
+    assert!(leading(false, cx).is_empty(), "classic: no Menu item");
+    workbench.update(cx, |workbench, _| workbench.update_setting("window.menuBarVisibility", json!("compact")));
+    assert_eq!(leading(false, cx), [("toggleMenuVisibility".to_owned(), true)]);
+    assert_eq!(leading(true, cx), [("hideCompactMenu".to_owned(), false), ("toggleMenuVisibility".to_owned(), true)]);
+    cx.update(|window, cx| workbench.update(cx, |workbench, cx| drop(workbench.execute_command("toggleMenuVisibility", Vec::new(), window, cx))));
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.setting("window.menuBarVisibility")), json!("toggle"));
+    assert_eq!(leading(false, cx), [("toggleMenuVisibility".to_owned(), false)]);
+    cx.update(|window, cx| workbench.update(cx, |workbench, cx| drop(workbench.execute_command("toggleMenuVisibility", Vec::new(), window, cx))));
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.setting("window.menuBarVisibility")), json!("compact"));
 }

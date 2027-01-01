@@ -101,7 +101,7 @@ const PROVIDER_HELP: [(&str, &str, &str, Option<&str>); 13] = [
 ];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Provider {
+pub(super) enum Provider {
     Commands,
     Files,
     GotoLine,
@@ -118,7 +118,7 @@ enum Provider {
 
 impl Provider {
     /// `QuickAccessRegistry.getQuickAccessProvider`: the provider whose prefix starts the value.
-    fn for_value(value: &str) -> Provider {
+    pub(super) fn for_value(value: &str) -> Provider {
         // The registry tries the longest prefix first.
         match value {
             _ if value.starts_with(goto_line::GO_TO_OFFSET_PREFIX) => Provider::GotoOffset,
@@ -448,13 +448,21 @@ impl Workbench {
             if pick.recently_used {
                 buttons.push(Button { handle: 1, codicon: Some("close".into()), tooltip: Some(crate::nls::localize_key(Some("vs/platform/quickinput/browser/commandsQuickAccess#removeFromRecentlyUsed"), "Remove from Recently Used").into_owned()), ..Button::default() });
             }
+            // `toCommandPick`: the label, and the keybinding when there is one; not the alias or the id.
+            let aria_label = match keybinding {
+                Some(item) => crate::nls::localize_args("vs/platform/quickinput/browser/commandsQuickAccess#commandPickAriaLabelWithKeybinding", "{0}, {1}", &[&pick.label, &crate::keybindings::aria_label(&item.keybinding)]),
+                None => pick.label.clone(),
+            };
             entries.push(Entry::Item(Item {
                 handle: accepts.len() as i64,
                 label: pick.label.clone(),
+                aria_label: Some(aria_label.into()),
                 description: pick.description,
+                detail: pick.detail,
                 buttons,
                 keybinding: keybinding.map(|item| item.keybinding.iter().map(|chord| chord.key_caps()).collect()).unwrap_or_default(),
                 label_highlights: pick.label_highlights,
+                detail_highlights: pick.detail_highlights,
                 tooltip: pick.tooltip,
                 ..Item::default()
             }));

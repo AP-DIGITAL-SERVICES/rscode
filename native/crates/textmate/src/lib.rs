@@ -3,11 +3,16 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(not(test))]
+#[macro_use(eprintln)]
+extern crate stdio;
+
 mod grammar;
 mod matcher;
 pub mod plist;
 mod raw;
 mod registry;
+mod required;
 mod rule;
 mod theme;
 

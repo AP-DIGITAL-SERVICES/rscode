@@ -4,12 +4,15 @@
 //! the two-lane overview ruler (overviewRulerFeature.ts). Opened by `_workbench.diff` (editorCommands.ts).
 
 use std::path::Path;
+use std::rc::Rc;
+use std::time::Duration;
 
 use diff::{LineRange, LinesDiff};
 use gpui::{Context, Div, PathBuilder, Rgba, ScrollEvent, StyledText, Window, canvas, div, fill, point, prelude::*, px, size};
 use serde_json::{Value, json};
 
 use super::diff_sash::{DiffSplit, SashEdge};
+use super::font_info::EditorFontStyled as _;
 use super::unchanged_regions_view::{PLACEHOLDER_HEIGHT, zero_based};
 use super::{EditorMetrics, LineNumbers, Workbench};
 use crate::workbench::comment_thread_floating::FloatingHost;
@@ -17,8 +20,9 @@ use crate::workbench::hover::{HoverContent, HoverOptions};
 use crate::workbench::media_preview::media_kind;
 use crate::commands::Outcome;
 use crate::diff_editor::unchanged_regions::UnchangedRegion;
-use crate::diff_editor::{ComputedDiff, CustomDiff, DIFF_EDITOR_SCHEME, DiffInput, DiffZone, Side, ZoneContent, ZoneSide, additional_heights, diff_options, range_alignment, view_zones};
-use crate::editor::{OpenEditor, Position, TextDocument, VerticalReveal, expand_tabs};
+use crate::diff_editor::{ComputedDiff, CustomDiff, DIFF_DELAY, DIFF_EDITOR_SCHEME, DiffInput, PendingDiff, Side, ZoneContent, ZoneSide, additional_heights, diff_options, diff_snapshot, next_diff, range_alignment, view_zones};
+use crate::editor::view_zones::ZoneHeights;
+use crate::editor::{OpenEditor, Position, SharedModel, TextDocument, VerticalReveal, expand_tabs};
 use crate::notifications::{Action, Notification, Run, Severity};
 use crate::workbench::host_requests::{selection_range, uri_parts};
 
@@ -35,6 +39,16 @@ const INLINE_BREAKPOINT: f32 = 900.;
 
 /// The Remove Limit action of the stopped-early prompt (an inline action upstream).
 const REMOVE_DIFF_LIMIT: &str = "_diffEditor.removeComputationLimit";
+
+/// Whose diff a pending one is, by the tab's id: a diff editor's or one file's of a multi diff editor.
+#[derive(Clone)]
+pub(super) struct DiffOwner {
+    pub id: u32,
+    /// `PendingDiff.key`.
+    pub key: Rc<()>,
+    pub original: Option<Side>,
+    pub modified: Option<Side>,
+}
 
 impl Workbench {
     pub(in crate::workbench) fn register_diff_editor_commands(&mut self) {
@@ -69,7 +83,7 @@ impl Workbench {
             });
         }
         self.commands.register("workbench.action.compareEditor.swapSides", |workbench, _, _, cx| {
-            workbench.swap_diff_sides();
+            workbench.swap_diff_sides(cx);
             cx.notify();
             Outcome::done()
         });
@@ -216,34 +230,129 @@ impl Workbench {
             }
         }
         self.marked_text = None;
-        self.update_diff_editor();
-        if !options["selection"].is_null() {
-            let viewport = self.editors.viewport;
-            let editor = self.editors.active_diff_modified_mut().expect("the diff editor's modified model");
-            let (start, end) = selection_range(editor, &options["selection"]);
-            editor.move_to(start, false);
-            editor.move_to(end, true);
-            editor.reveal_range(start, end, VerticalReveal::Center, viewport);
-        } else if let Some(first) = self.editors.active_diff().and_then(|diff| diff.diff.as_ref()).and_then(|diff| diff.diff.changes.first().map(|change| change.modified.start)).filter(|_| existing.is_none()) {
-            // textDiffEditor.ts `revealFirstDiff`: a new editor puts its cursor on the first change and shows it.
-            let viewport = self.editors.viewport;
-            let editor = self.editors.active_diff_modified_mut().expect("the diff editor's modified model");
-            let line = Position::new(first.saturating_sub(1).min(editor.document().lines.len() - 1), 0);
-            editor.move_to(line, false);
-            match viewport.height == 0. {
-                true => self.editors.reveal_after_layout = Some(line),
-                false => editor.reveal_range(line, line, VerticalReveal::CenterIfOutsideViewport, viewport),
-            }
+        let id = self.editors.active_tab().expect("shown above").model_id;
+        if (existing.is_none() || !options["selection"].is_null())
+            && let Some(cursor) = self.editors.active_diff_modified_mut().map(|editor| editor.selection())
+        {
+            self.editors.diffs.get_mut(&id).expect("shown above").reveal = Some((options["selection"].clone(), cursor));
         }
+        self.update_diff_editor(cx);
+        self.reveal_in_diff(id);
         if options["preserveFocus"] != json!(true) {
             window.focus(&self.editor_focus, cx);
         }
         self.editors_changed(cx);
     }
 
-    /// Recomputes the active diff and places its view zones in its modified editor; other diff editors take theirs
-    /// back.
-    pub(in crate::workbench) fn update_diff_editor(&mut self) {
+    /// textDiffEditor.ts `setInput` once the first diff is there: shows the `selection` option or, in a new editor, puts
+    /// the cursor on the first change (`revealFirstDiff`), unless it moved since the editor opened. Returns whether it
+    /// did.
+    fn reveal_in_diff(&mut self, id: u32) -> bool {
+        let viewport = self.editors.viewport;
+        let mut revealed = false;
+        let Some(mut input) = self.editors.diffs.remove(&id) else { return false };
+        if let Some(computed) = &input.diff
+            && let Some((selection, cursor)) = input.reveal.take()
+            && let Some(editor) = self.editors.diff_modified_mut(&mut input.modified_editor, &input.modified)
+            && editor.selection() == cursor
+        {
+            revealed = true;
+            if !selection.is_null() {
+                let (start, end) = selection_range(editor, &selection);
+                editor.move_to(start, false);
+                editor.move_to(end, true);
+                editor.reveal_range(start, end, VerticalReveal::Center, viewport);
+            } else if let Some(first) = computed.diff.changes.first() {
+                let line = Position::new(first.modified.start.saturating_sub(1).min(editor.document().lines.len() - 1), 0);
+                editor.move_to(line, false);
+                match viewport.height == 0. {
+                    true => editor.reveal_after_layout = Some(line),
+                    false => editor.reveal_range(line, line, VerticalReveal::CenterIfOutsideViewport, viewport),
+                }
+            }
+        }
+        self.editors.diffs.insert(id, input);
+        revealed
+    }
+
+    /// Starts the diff of `owner`'s models as its next one, `None` while the shown or the pending one will do.
+    pub(super) fn start_diff(owner: DiffOwner, versions: (u32, u32), options: diff::DiffOptions, tab_size: usize, delay: Duration, cx: &mut Context<Self>) -> PendingDiff {
+        let key = owner.key.clone();
+        let task = cx.spawn(async move |workbench, cx| {
+            if !delay.is_zero() {
+                cx.background_executor().timer(delay).await;
+            }
+            let Ok(Some((original, modified))) = workbench.update(cx, |workbench, _| workbench.diff_models(&owner)) else { return };
+            let (original_version, original) = diff_snapshot(original).await;
+            let (modified_version, modified) = diff_snapshot(modified).await;
+            let versions = (original_version, modified_version);
+            let computed = cx.background_spawn(async move { ComputedDiff::compute(&original, &modified, versions, options, tab_size, None) }).await;
+            let _ = workbench.update(cx, |workbench, cx| workbench.diff_computed(owner, computed, cx));
+        });
+        PendingDiff { key, versions, options, tab_size, running: false, edited: cx.background_executor().now(), _task: task }
+    }
+
+    fn diff_slot(&mut self, owner: &DiffOwner) -> Option<(&mut Option<ComputedDiff>, &mut Option<PendingDiff>)> {
+        if let Some(input) = self.editors.diffs.get_mut(&owner.id) {
+            return Some((&mut input.diff, &mut input.pending_diff));
+        }
+        let files = &mut self.editors.multi_diffs.get_mut(&owner.id)?.files;
+        let file = files.iter_mut().find(|file| file.pending_diff.as_ref().is_some_and(|pending| Rc::ptr_eq(&pending.key, &owner.key)))?;
+        Some((&mut file.diff, &mut file.pending_diff))
+    }
+
+    /// The models `owner`'s pending diff compares, taken when its delay ends.
+    fn diff_models(&mut self, owner: &DiffOwner) -> Option<(Option<SharedModel>, Option<SharedModel>)> {
+        let model = |side: &Option<Side>| match side {
+            None => Some(None),
+            Some(side) => self.editors.model(&side.scheme, &side.path).map(|editor| Some(editor.model.clone())),
+        };
+        let models = model(&owner.original).zip(model(&owner.modified));
+        let (_, pending) = self.diff_slot(owner)?;
+        let Some((original, modified)) = models else {
+            *pending = None;
+            return None;
+        };
+        if let Some(pending) = pending {
+            let version = |model: &Option<SharedModel>| model.as_ref().map_or(0, |model| model.borrow().version_id);
+            pending.versions = (version(&original), version(&modified));
+            pending.running = true;
+        }
+        Some((original, modified))
+    }
+
+    /// `onDidUpdateDiff`, in the group of the editor, which another one can be active in place of by now.
+    pub(super) fn diff_computed(&mut self, owner: DiffOwner, computed: ComputedDiff, cx: &mut Context<Self>) {
+        let Some(group) = self.editors.group_of_tab(owner.id) else { return };
+        let id = owner.id;
+        let stopped_after = computed.diff.hit_timeout.then_some(computed.options.max_computation_time_ms);
+        let Some((diff, pending)) = self.diff_slot(&owner) else { return };
+        if let Some(last) = pending.take().filter(|last| last.versions != computed.versions) {
+            let delay = DIFF_DELAY.saturating_sub(cx.background_executor().now() - last.edited);
+            *pending = Some(Self::start_diff(owner, last.versions, last.options, last.tab_size, delay, cx));
+        }
+        *diff = Some(computed);
+        self.with_group(group, |workbench| {
+            if !workbench.editors.diffs.contains_key(&id) {
+                workbench.update_multi_diff_editor(cx);
+                workbench.reveal_opened_multi_diff(id, false, cx);
+                return;
+            }
+            // diffEditorHelper.ts: a diff the algorithm stopped early is announced with each update.
+            if let Some(limit) = stopped_after {
+                workbench.prompt_diff_quit_early(limit);
+            }
+            workbench.update_diff_editor(cx);
+            if workbench.reveal_in_diff(id) && workbench.editors.active_tab().is_some_and(|tab| tab.model_id == id) {
+                workbench.host.send_selection(workbench.editors.diff_modified(&workbench.editors.diffs[&id]).expect("revealed above"), "api");
+            }
+        });
+        cx.notify();
+    }
+
+    /// Starts a new diff of the active diff editor after an edit or a changed option, and places the view zones of the
+    /// shown one in its modified editor; other diff editors take theirs back.
+    pub(in crate::workbench) fn update_diff_editor(&mut self, cx: &mut Context<Self>) {
         if self.editors.diffs.is_empty() {
             return;
         }
@@ -251,11 +360,10 @@ impl Workbench {
         let side_by_side = self.diff_side_by_side();
         let active = self.editors.active_tab().map(|tab| tab.model_id);
         let ids: Vec<u32> = self.editors.diffs.keys().copied().collect();
-        let mut quit_early = false;
         for id in ids {
             let mut input = self.editors.diffs.remove(&id).expect("listed above");
             // An embedded diff of read-only models keeps the zones it placed while another group's editor is active.
-            if input.embedded && Some(id) != active {
+            if input.embedded && Some(id) != active && (input.diff.is_some() || input.pending_diff.is_some()) {
                 self.editors.diffs.insert(id, input);
                 continue;
             }
@@ -267,32 +375,31 @@ impl Workbench {
             let placed = std::mem::take(&mut input.placed_zones);
             let placed_unchanged = std::mem::take(&mut input.placed_unchanged);
             if let Some(modified) = self.editors.diff_modified_mut(&mut input.modified_editor, &input.modified) {
-                for zone in &placed {
-                    modified.remove_view_zone(zone.0);
-                }
-                for zone in &placed_unchanged {
-                    modified.remove_view_zone(zone.0);
-                }
+                modified.remove_view_zones(placed.iter().map(|zone| zone.0).chain(placed_unchanged.iter().map(|zone| zone.0)));
                 modified.folding.set_hidden_areas(Vec::new());
             }
             if let Some(original) = input.original_editor.as_mut() {
-                for (zone, _) in std::mem::take(&mut input.placed_original_zones) {
-                    original.remove_view_zone(zone);
-                }
-                for (zone, _) in std::mem::take(&mut input.placed_original_unchanged) {
-                    original.remove_view_zone(zone);
-                }
+                let (zones, unchanged) = (std::mem::take(&mut input.placed_original_zones), std::mem::take(&mut input.placed_original_unchanged));
+                original.remove_view_zones(zones.iter().map(|zone| zone.0).chain(unchanged.iter().map(|zone| zone.0)));
                 original.folding.set_hidden_areas(Vec::new());
             }
-            if Some(id) == active
+            if (Some(id) == active || input.embedded)
                 && let (Some(original), Some(modified)) = (self.editors.model(&input.original.scheme, &input.original.path), self.editors.model(&input.modified.scheme, &input.modified.path))
             {
-                let updated = input.update(original, modified, options);
-                // diffEditorHelper.ts: a diff the algorithm stopped early is announced with each update.
-                quit_early |= updated && input.diff.as_ref().is_some_and(|computed| computed.diff.hit_timeout);
-                input.update_unchanged(&original.text_model(), &modified.text_model(), hide_unchanged);
+                let versions = (original.text_model().version_id, modified.text_model().version_id);
+                let tab_size = modified.document().indentation.tab_size;
+                if let Some(delay) = next_diff(input.diff.as_ref(), &mut input.pending_diff, versions, options, tab_size, cx.background_executor().now()) {
+                    let owner = DiffOwner { id, key: Rc::default(), original: Some(input.original.clone()), modified: Some(input.modified.clone()) };
+                    input.pending_diff = Some(Self::start_diff(owner, versions, options, tab_size, delay, cx));
+                }
                 input.inline_now = !side_by_side;
-                let computed = input.diff.as_ref().expect("just computed");
+                let Some(diff) = &mut input.diff else {
+                    self.editors.diffs.insert(id, input);
+                    continue;
+                };
+                diff.follow(Some(&original.text_model()), Some(&modified.text_model()));
+                input.update_unchanged(&original.text_model(), &modified.text_model(), hide_unchanged);
+                let computed = input.diff.as_ref().expect("checked above");
                 let line_height = self.editors.viewport.line_height;
                 let modified_editor = self.editors.diff_modified(&input).expect("found above");
                 let original_editor = input.original_editor.as_ref().unwrap_or(original);
@@ -312,7 +419,8 @@ impl Workbench {
                 let modified = self.editors.diff_modified_mut(&mut input.modified_editor, &input.modified).expect("found above");
                 for zone in input.zones.iter().filter(|zone| zone.side == ZoneSide::Modified) {
                     let anchor = zone.after_line.checked_sub(1).map(|line| Position::new(line, 0));
-                    let id = modified.add_view_zone(anchor, zone.height);
+                    let columns = if matches!(zone.content, ZoneContent::Deleted { .. }) { computed.deleted_columns } else { 0. };
+                    let id = modified.add_wide_view_zone(anchor, zone.height, columns);
                     input.placed_zones.push((id, zone.clone()));
                 }
                 self.place_unchanged_regions(&mut input);
@@ -322,9 +430,6 @@ impl Workbench {
                 }
             }
             self.editors.diffs.insert(id, input);
-        }
-        if quit_early {
-            self.prompt_diff_quit_early(options.max_computation_time_ms);
         }
     }
 
@@ -388,11 +493,8 @@ impl Workbench {
     /// diffEditorHelper.ts `hintWhitespace`: a diff whose only differences are trimmed whitespace shows a
     /// `FloatingEditorClickWidget` at the modified editor's bottom right corner that stops ignoring them.
     pub(in crate::workbench) fn whitespace_hint_widget(&self, minimap_width: f32, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        let input = self.editors.active_diff()?;
-        let computed = input.diff.as_ref()?;
-        let model = |side: &Side| self.editors.model(&side.scheme, &side.path);
-        let (original, modified) = (model(&input.original)?, model(&input.modified)?);
-        if !computed.diff.changes.is_empty() || original.document().lines == modified.document().lines {
+        let computed = self.editors.active_diff()?.diff.as_ref()?;
+        if !computed.diff.changes.is_empty() || computed.identical {
             return None;
         }
         let background = self.theme.color("button.background").unwrap_or_else(|| self.color("editor.background"));
@@ -486,7 +588,7 @@ impl Workbench {
     }
 
     /// diffEditorCommandsService.ts `swapDiffSides`: the diff editor shows the modified side as the original.
-    fn swap_diff_sides(&mut self) {
+    fn swap_diff_sides(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.editors.active_tab().map(|tab| tab.model_id) else { return };
         if !self.editors.diffs.get(&id).is_some_and(|input| self.diff_can_swap(input)) {
             return;
@@ -501,7 +603,7 @@ impl Workbench {
         let mut swapped = DiffInput::new(input.modified, input.original, input.label);
         self.editors.attach_side_editors(&mut swapped);
         self.editors.diffs.insert(id, swapped);
-        self.update_diff_editor();
+        self.update_diff_editor(cx);
     }
 
     /// The diff editor's `navigation` actions of the editor title with their menu orders: previous and next change,
@@ -684,48 +786,56 @@ impl Workbench {
         let line_height = metrics.line_height;
         metrics.decorations_width = diff_decorations_width(metrics.char_width);
         let content_left = metrics.line_numbers_width + metrics.decorations_width;
-        let zones: Vec<&DiffZone> = input.zones.iter().filter(|zone| zone.side == ZoneSide::Original).collect();
-        let scroll_top = modified.scroll.top;
+        let mut zones = input.zones.iter().filter(|zone| zone.side == ZoneSide::Original).peekable();
+        let mut hidden = input.unchanged.iter().enumerate().filter(|(_, region)| !region.is_fully_revealed()).map(|(index, region)| (region.hidden_original(), index)).peekable();
+        let count = original.document().lines.len();
         let height = self.editors.viewport.height;
+        // The pane is the original editor's margin: its zones do not scroll sideways.
         let mut rows = Vec::new();
-        let mut top = self.editors.viewport.top_whitespace;
-        for zone in zones.iter().filter(|zone| zone.after_line == 0) {
-            rows.push(self.diff_zone_view(zone, line_height, content_left).absolute().top(px(top - scroll_top)).left_0().right_0());
-            top += zone.height;
-        }
-        // hideUnchangedRegionsFeature.ts: the original editor's hidden areas, each with its placeholder above.
-        let hidden: Vec<(LineRange, usize)> = input.unchanged.iter().enumerate().filter(|(_, region)| !region.is_fully_revealed()).map(|(index, region)| (region.hidden_original(), index)).collect();
+        let mut top = self.editors.viewport.top_whitespace - modified.scroll.top;
         let mut index = 0;
-        while index < original.document().lines.len() {
-            if top > scroll_top + height {
+        while top < height {
+            while let Some(zone) = zones.next_if(|zone| zone.after_line <= index) {
+                if zone.after_line < index {
+                    continue;
+                }
+                if top + zone.height > 0. && top < height {
+                    rows.push(self.diff_zone_fill(zone.height, content_left).absolute().top(px(top)).left_0().right_0());
+                }
+                top += zone.height;
+            }
+            if index >= count || top >= height {
                 break;
             }
-            if let Some((range, region)) = hidden.iter().find(|(range, _)| range.start == index + 1) {
-                if top + PLACEHOLDER_HEIGHT >= scroll_top {
-                    rows.push(self.unchanged_placeholder(input, *region, ZoneSide::Original, content_left, true, cx).absolute().top(px(top - scroll_top)).left_0().right_0());
+            // hideUnchangedRegionsFeature.ts replaces a run of original lines with one placeholder.
+            if let Some((range, region)) = hidden.next_if(|(range, _)| range.start <= index + 1) {
+                if range.start <= index {
+                    continue;
+                }
+                if top + PLACEHOLDER_HEIGHT > 0. {
+                    rows.push(self.unchanged_placeholder(input, region, ZoneSide::Original, content_left, true, cx).absolute().top(px(top)).left_0().right_0());
                 }
                 top += PLACEHOLDER_HEIGHT;
                 index = range.end - 1;
                 continue;
             }
-            let zones_below: f32 = zones.iter().filter(|zone| zone.after_line == index + 1).map(|zone| zone.height).sum();
-            if top + line_height + zones_below >= scroll_top {
-                rows.push(self.original_line_number(input.diff.as_ref().map(|computed| &computed.diff), original, index, metrics).absolute().top(px(top - scroll_top)).left_0().right_0());
-                let mut zone_top = top + line_height;
-                for zone in zones.iter().filter(|zone| zone.after_line == index + 1) {
-                    rows.push(self.diff_zone_view(zone, line_height, content_left).absolute().top(px(zone_top - scroll_top)).left_0().right_0());
-                    zone_top += zone.height;
-                }
+            let next_zone = zones.peek().map_or(count, |zone| zone.after_line);
+            let next_hidden = hidden.peek().map_or(count, |(range, _)| range.start - 1);
+            let end = count.min(next_zone).min(next_hidden);
+            for (line, y) in visible_original_lines(index..end, top, line_height, height) {
+                rows.push(self.original_line_number(input.diff.as_ref().map(|computed| &computed.diff), original, line, metrics).absolute().top(px(y)).left_0().right_0());
             }
-            top += line_height + zones_below;
-            index += 1;
+            top += (end - index) as f32 * line_height;
+            index = end;
         }
         div()
             .h_full()
             .relative()
             .overflow_hidden()
             .font_family(metrics.font_family)
+            .font_fallbacks(metrics.font_fallbacks)
             .font_weight(metrics.font_weight)
+            .font_features(self.editor_option(original, &crate::workbench::editor_options::FONT_LIGATURES))
             .text_size(px(metrics.font_size))
             .line_height(px(line_height))
             .bg(self.color("editor.background"))
@@ -739,26 +849,16 @@ impl Workbench {
         // lineNumbers.ts: the original editor's own cursor line is `active-line-number`, focused or not.
         let number_color = if original.selection().head.line == index { "editorLineNumber.activeForeground" } else { "editorLineNumber.foreground" };
         div()
+            .debug_selector(move || format!("diff-original-number-{}", index + 1))
             .h(px(metrics.line_height))
             .flex()
             .when(removed, |row| row.children(self.margin_background(ZoneSide::Original, metrics.line_numbers_width + metrics.decorations_width)))
             .child(div().w(px(metrics.line_numbers_width)).flex_none().flex().justify_end().whitespace_nowrap().text_color(self.color(number_color)).child((index + 1).to_string()))
     }
 
-    /// A zone's view: the diagonal fill, or the inline view's deleted lines.
-    fn diff_zone_view(&self, zone: &DiffZone, line_height: f32, content_left: f32) -> Div {
-        let height = zone.height;
-        match &zone.content {
-            ZoneContent::Fill => {
-                let color = self.theme.color("diffEditor.diagonalFill");
-                div().h(px(height)).relative().children(color.map(|color| diagonal_fill(color).absolute().top_0().bottom_0().right_0().left(px(content_left))))
-            }
-            ZoneContent::Deleted { original: lines, change } => {
-                let Some(input) = self.editors.active_diff() else { return div() };
-                let (Some(original), Some(computed)) = (self.editors.model(&input.original.scheme, &input.original.path), input.diff.as_ref()) else { return div() };
-                self.deleted_lines(original, *lines, &computed.diff.changes[*change], self.diff_render_indicators(), line_height, content_left)
-            }
-        }
+    fn diff_zone_fill(&self, height: f32, content_left: f32) -> Div {
+        let color = self.theme.color("diffEditor.diagonalFill");
+        div().h(px(height)).relative().children(color.map(|color| diagonal_fill(color).absolute().top_0().bottom_0().right_0().left(px(content_left))))
     }
 
     /// A view zone of a diff side's code editor: a diff zone's view, an unchanged region's placeholder, a test
@@ -777,8 +877,12 @@ impl Workbench {
         if let Some((_, region)) = placed_unchanged.iter().find(|placed| placed.0 == id) {
             return self.unchanged_placeholder(input, *region, side, content_left, false, cx);
         }
-        match placed_zones.iter().find(|placed| placed.0 == id) {
-            Some((_, zone)) => self.diff_zone_view(zone, self.editors.viewport.line_height, content_left).flex_none(),
+        match placed_zones.iter().find(|placed| placed.0 == id).map(|(_, zone)| &zone.content) {
+            Some(ZoneContent::Deleted { original: lines, change }) => {
+                let (Some(original), Some(computed)) = (self.editors.model(&input.original.scheme, &input.original.path), input.diff.as_ref()) else { return div() };
+                self.deleted_lines(original, editor, id, *lines, &computed.diff.changes[*change], self.diff_render_indicators(), content_left).flex_none()
+            }
+            Some(ZoneContent::Fill) => self.diff_zone_fill(height, content_left).flex_none(),
             None => self.testing_diff_lens(editor, id, height, content_left).unwrap_or_else(|| div().h(px(height))).flex_none(),
         }
     }
@@ -802,30 +906,44 @@ impl Workbench {
     }
 
     /// inlineDiffDeletedCodeMargin.ts and renderLines.ts: the original's deleted lines with their margin and signs.
-    pub(super) fn deleted_lines(&self, original: &OpenEditor, lines: LineRange, change: &diff::LineRangeMapping, indicators: bool, line_height: f32, content_left: f32) -> Div {
-        let tab_size = original.document().indentation.tab_size;
+    /// viewZones.ts puts a zone's `domNode` in the lines content, which viewLines.ts moves by the scroll left
+    /// (`_linesContent.setLeft`), and its `marginDomNode` in the margin: the text and its character backgrounds move
+    /// by the scroll of the editor that shows the zone, the margin and the sign stay.
+    #[allow(clippy::too_many_arguments, reason = "the lines and where the editor that shows them draws and scrolls")]
+    pub(super) fn deleted_lines(&self, original: &OpenEditor, modified: &OpenEditor, id: u32, lines: LineRange, change: &diff::LineRangeMapping, indicators: bool, content_left: f32) -> Div {
+        let viewport = self.editors.viewport;
+        let (char_width, line_height) = (viewport.char_width, viewport.line_height);
+        let tab_size = modified.document().indentation.tab_size;
         let colorization = self.bracket_pair_colorization(original);
-        let char_width = self.editors.viewport.char_width;
-        let mut block = div().h(px(lines.len() as f32 * line_height)).relative();
-        for (row, line_number) in (lines.start..lines.end).enumerate() {
-            let text_len = {
-                let document = original.document();
-                let Some(text) = document.lines.get(line_number - 1) else { break };
-                text.chars().count()
-            };
-            let mut content = div().absolute().top_0().bottom_0().right_0().left(px(content_left)).children(self.line_background(ZoneSide::Original));
+        let height = lines.len() as f32 * line_height;
+        let mut block = div().h(px(height)).relative();
+        // A single visible zone can contain the entire original. Keep its full height, but build only visible rows.
+        let rows = if height > viewport.height {
+            let top = modified.scroll.top - modified.view_zone_top(id, viewport).unwrap_or_default();
+            let start = (top / line_height).floor() as usize;
+            let end = ((top + viewport.height) / line_height).ceil() as usize;
+            start..end.min(lines.len())
+        } else {
+            0..lines.len()
+        };
+        let document = original.document();
+        for row in rows {
+            let line_number = lines.start + row;
+            let Some(text) = document.lines.get(line_number - 1) else { break };
+            let mut scrolled = div().absolute().top_0().bottom_0().right_0().left(px(-modified.scroll.left));
             if !change.modified.is_empty() {
-                let layout = original.model_text_layout(line_number - 1);
-                content = content.children(
-                    char_ranges_with(change, ZoneSide::Original, line_number, text_len, char_width, false, |column| layout.text_x_at(column))
+                let layout = deleted_line_layout(original, line_number - 1, tab_size);
+                scrolled = scrolled.children(
+                    char_ranges_with(change, ZoneSide::Original, line_number, text.chars().count(), char_width, false, |column| layout.text_x_at(column))
                         .into_iter()
                         .map(|(left, width)| self.char_background(ZoneSide::Original, left, width)),
                 );
             }
-            let text = &original.document().lines[line_number - 1];
-            let highlights = original.document().tokens.highlights(&self.theme, &self.languages, &original.document().lines, line_number - 1, tab_size, colorization);
-            content = content.child(div().absolute().top_0().left_0().whitespace_nowrap().child(StyledText::new(expand_tabs(text, tab_size)).with_highlights(highlights)));
-            let metrics = EditorMetrics { font_family: super::EDITOR_FONT, font_weight: gpui::FontWeight::NORMAL, font_size: 0., line_height, char_width, line_numbers: LineNumbers::Off, line_numbers_width: 0., decorations_width: 0., glyph_margin: true };
+            let highlights = document.tokens.highlights(&self.theme, &self.languages, &document.lines, line_number - 1, tab_size, colorization);
+            // shortcut: a line longer than `stopRenderingLineAfter` is drawn whole, upgrade with `line_overflow` (viewLineRenderer.ts).
+            scrolled = scrolled.child(div().debug_selector(move || format!("diff-deleted-line-{line_number}")).absolute().top_0().left_0().whitespace_nowrap().child(StyledText::new(expand_tabs(text, tab_size)).with_highlights(highlights)));
+            let content = div().absolute().top_0().bottom_0().right_0().left(px(content_left)).overflow_hidden().children(self.line_background(ZoneSide::Original)).child(scrolled);
+            let metrics = EditorMetrics { font_family: super::EDITOR_FONT, font_fallbacks: None, font_weight: gpui::FontWeight::NORMAL, font_size: 0., line_height, char_width, line_numbers: LineNumbers::Off, line_numbers_width: 0., decorations_width: 0., glyph_margin: true };
             let sign_left = content_left - diff_decorations_width(char_width);
             block = block.child(
                 div()
@@ -964,6 +1082,7 @@ impl Workbench {
     /// right, over the modified editor's scroll height, and the viewport as a slider (`.diffViewport`).
     fn diff_overview(&self, input: &DiffInput, modified: &OpenEditor, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let viewport = self.editors.viewport;
+        let modified_id = modified.model_id;
         let scrollbar = modified.vertical_scrollbar(viewport);
         let scroll_height = modified.scroll_height(viewport).max(1.);
         let mut zones = Vec::new();
@@ -978,7 +1097,7 @@ impl Workbench {
                 zones.push((0., top, top + change.original.len() as f32 * line_height, color));
             }
             if let (Some(color), false) = (insert, change.modified.is_empty()) {
-                let top = line_tops.modified(modified, change.modified.start);
+                let top = line_tops.modified(change.modified.start);
                 zones.push((ONE_OVERVIEW_WIDTH, top, top + change.modified.len() as f32 * line_height, color));
             }
         }
@@ -989,7 +1108,7 @@ impl Workbench {
             _ => None,
         };
         let slider = self.theme.color("scrollbarSlider.background");
-        let (workbench, group) = (cx.entity(), self.editors.id);
+        let (workbench, target) = (cx.entity(), self.scroll_target(modified_id));
         div()
             .id("diff-overview")
             .debug_selector(|| "diff-overview".into())
@@ -1003,7 +1122,7 @@ impl Workbench {
                     move |bounds, (hitbox, at_edge), window, cx| {
                         // edgeScrollbar.ts: at the window's edge the ruler hands the modified editor's scrollbar a press.
                         let edge = at_edge.then(|| (bounds, hitbox.clone(), scrollbar));
-                        workbench.update(cx, |workbench, _| workbench.note_edge_track(crate::workbench::edge_scrollbar::EdgeTarget::DiffOverview(group), edge));
+                        workbench.update(cx, |workbench, _| workbench.note_editor_edge_track(target, true, edge));
                         // overviewRulerFeature.ts: a pointer down on the ruler is `delegateVerticalScrollbarPointerDown` of
                         // the modified editor, so a press on the track jumps there and one on the viewport slider drags it.
                         window.on_mouse_event(move |event: &gpui::MouseDownEvent, phase, window, cx| {
@@ -1012,10 +1131,7 @@ impl Workbench {
                             }
                             cx.stop_propagation();
                             workbench.update(cx, |workbench, cx| {
-                                if group != workbench.editors.id {
-                                    workbench.focus_group(group, window, cx);
-                                }
-                                workbench.press_scrollbar(gpui::Axis::Vertical, f32::from(event.position.y - bounds.top()), f32::from(event.position.y), cx);
+                                workbench.press_scrollbar(target, gpui::Axis::Vertical, f32::from(event.position.y - bounds.top()), f32::from(event.position.y), window, cx);
                             });
                         });
                         let height = f32::from(bounds.size.height);
@@ -1035,34 +1151,34 @@ impl Workbench {
     }
 
     /// Where lines start in the aligned layout both editors share.
-    fn aligned_line_tops(&self, input: &DiffInput, modified: &OpenEditor) -> LineTops {
-        let line_height = self.editors.viewport.line_height;
+    fn aligned_line_tops<'a>(&self, input: &DiffInput, modified: &'a OpenEditor) -> LineTops<'a, impl Fn(usize) -> f32 + use<>> {
         let mut original_zones: Vec<(usize, f32)> = input.zones.iter().filter(|zone| zone.side == ZoneSide::Original).map(|zone| (zone.after_line, zone.height)).collect();
         if !input.inline_now
             && let Some(original) = self.editors.model(&input.original.scheme, &input.original.path)
         {
             original_zones.extend(original.view_zones_after_lines());
         }
-        LineTops { line_height, original_zones, viewport: self.editors.viewport, modified_lines: modified.document().lines.len() }
+        LineTops { line_height: self.editors.viewport.line_height, original_zones: ZoneHeights::new(original_zones), editor: modified, modified_top: modified.line_tops(self.editors.viewport), modified_lines: modified.document().lines.len() }
     }
 }
 
-struct LineTops {
+struct LineTops<'a, F> {
     line_height: f32,
-    original_zones: Vec<(usize, f32)>,
-    viewport: crate::editor::Viewport,
+    original_zones: ZoneHeights,
+    editor: &'a OpenEditor,
+    modified_top: F,
     modified_lines: usize,
 }
 
-impl LineTops {
+impl<F: Fn(usize) -> f32> LineTops<'_, F> {
     /// The top of 1-based original line `line` (one past the end for the end of the model).
     fn original(&self, line: usize) -> f32 {
-        (line - 1) as f32 * self.line_height + self.original_zones.iter().filter(|zone| zone.0 < line).map(|zone| zone.1).sum::<f32>()
+        (line - 1) as f32 * self.line_height + self.original_zones.up_to(line - 1)
     }
 
-    fn modified(&self, editor: &OpenEditor, line: usize) -> f32 {
-        let view_line = editor.view_line((line - 1).min(self.modified_lines.saturating_sub(1)));
-        editor.line_top(view_line, self.viewport) + if line - 1 >= self.modified_lines { self.line_height } else { 0. }
+    fn modified(&self, line: usize) -> f32 {
+        let view_line = self.editor.view_line((line - 1).min(self.modified_lines.saturating_sub(1)));
+        (self.modified_top)(view_line) + if line - 1 >= self.modified_lines { self.line_height } else { 0. }
     }
 }
 
@@ -1104,6 +1220,24 @@ fn diff_change(diff: Option<&LinesDiff>, side: ZoneSide, index: usize) -> Option
 /// `Color.transparent(2)`: twice the alpha.
 fn twice_as_opaque(color: Rgba) -> Rgba {
     Rgba { a: (color.a * 2.).min(1.), ..color }
+}
+
+/// The visible original line numbers in one uninterrupted stretch of the inline margin. Every gap starts
+/// a new stretch, so even after an earlier edit a tall deletion takes only the visible rows to draw.
+pub(super) fn visible_original_lines(lines: std::ops::Range<usize>, top: f32, line_height: f32, height: f32) -> impl Iterator<Item = (usize, f32)> {
+    let first = (-top / line_height).floor() as usize;
+    let end = ((height - top) / line_height).ceil() as usize;
+    (first..end.min(lines.len())).map(move |row| (lines.start + row, top + row as f32 * line_height))
+}
+
+/// diffEditorViewZones.ts uses `RenderOptions.fromEditor(this._editors.modified)`. The original's shaped
+/// positions apply only if its tab stops match the ones used to expand the text.
+pub(super) fn deleted_line_layout(original: &OpenEditor, index: usize, tab_size: usize) -> crate::editor::injected_text::LineLayout {
+    if original.document().indentation.tab_size == tab_size {
+        original.model_text_layout(index)
+    } else {
+        crate::editor::injected_text::LineLayout::new(&original.document().lines[index], tab_size, [])
+    }
 }
 
 /// The character ranges of `change` on 1-based `line_number` of one side, as (left, width) in pixels; a range
