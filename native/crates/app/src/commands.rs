@@ -30,6 +30,10 @@ impl Outcome {
 
 pub type Handler = Rc<dyn Fn(&mut Workbench, Vec<Value>, &mut Window, &mut Context<Workbench>) -> Outcome>;
 
+/// Private arguments captured by a menu for its built-in action. An extension registered over the action receives
+/// the public arguments instead, even when it registers during `onCommand` activation.
+pub(crate) type BuiltinArgs = Box<dyn FnOnce(&Workbench) -> Result<Vec<Value>, String>>;
+
 /// Registrations of one id stack: the newest runs, and removing it brings back the one under it.
 #[derive(Default)]
 pub struct Commands {
@@ -123,6 +127,10 @@ impl Workbench {
     /// `CommandService.executeCommand`: runs the command at once when `onCommand:<id>` is done or the host is not up yet,
     /// else waits for that activation first, registered or not, as an extension may override the command (issue #71471).
     pub fn execute_command(&mut self, id: &str, args: Vec<Value>, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+        self.execute_command_with_builtin_args(id, args, None, window, cx)
+    }
+
+    pub(crate) fn execute_command_with_builtin_args(&mut self, id: &str, args: Vec<Value>, builtin_args: Option<BuiltinArgs>, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         self.welcome_command_executed(id);
         self.record_terminal_command(id);
         let side = self.leave_side_group_for(id);
@@ -131,8 +139,18 @@ impl Workbench {
         // `activationEventIsDone` is also true for an event no running extension declares: waiting for the host
         // there would run a key's command after the keys typed behind it.
         let run_now = !self.host.activation_events.contains(&event) || activation.clone().now_or_never().is_some() || !self.host.installed_extensions_registered;
+        let run = move |workbench: &mut Self, id: &str, handler: &Handler, window: &mut Window, cx: &mut Context<Self>| {
+            let args = match builtin_args {
+                Some(prepare) if workbench.commands.handlers.get(id).is_some_and(|stack| stack.len() == 1) => match prepare(workbench) {
+                    Ok(args) => args,
+                    Err(error) => return Outcome::error(error),
+                },
+                _ => args,
+            };
+            workbench.run_handler(id, handler, args, window, cx)
+        };
         if let Some(handler) = self.commands.get(id).filter(|_| run_now) {
-            let outcome = self.run_handler(id, &handler, args, window, cx);
+            let outcome = run(self, id, &handler, window, cx);
             if let Some(side) = side {
                 self.return_to_side_group(side);
             }
@@ -149,7 +167,7 @@ impl Workbench {
             }
             let outcome = workbench.update_in(cx, |workbench, window, cx| match workbench.commands.get(&id) {
                 _ if !workbench.is_current_host(start) => Outcome::error("Canceled"),
-                Some(handler) => workbench.run_handler(&id, &handler, args, window, cx),
+                Some(handler) => run(workbench, &id, &handler, window, cx),
                 None => Outcome::error(format!("command '{id}' not found")),
             });
             let result = match outcome {

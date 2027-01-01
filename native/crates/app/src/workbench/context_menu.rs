@@ -512,20 +512,17 @@ impl Workbench {
         if menu.add_tab_button.is_some() {
             self.remember_add_tab_entry(&id);
         }
-        // A manage menu's store (and a terminal tab menu's target) reaches the command it runs, and no later one.
-        let menu_store = self.extensions_viewlet.menu_store.take();
+        let builtin_args = self.take_extension_menu_args(&id, &args);
         let menu_terminal = self.appearance_editor.menu_terminal.take();
         self.hide_context_menu(window, cx);
-        self.extensions_viewlet.menu_store = menu_store;
         self.appearance_editor.menu_terminal = menu_terminal;
         let outcome = match item_run {
             Some(run) => {
                 run(self, window, cx);
                 None
             }
-            None => Some(self.execute_command(&id, args, window, cx)),
+            None => Some(self.execute_command_with_builtin_args(&id, args, builtin_args, window, cx)),
         };
-        self.extensions_viewlet.menu_store = None;
         self.appearance_editor.menu_terminal = None;
         if let Some(outcome) = outcome {
             super::keyboard::report_failure(outcome, cx);

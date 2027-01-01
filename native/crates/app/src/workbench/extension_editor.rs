@@ -209,12 +209,16 @@ impl Workbench {
         let stores = self.stores.clone();
         let fetch = cx.background_executor().spawn(async move {
             let info = exthost::stores::ExtensionInfo { id, uuid: None, version: None, pre_release: false };
-            stores.get_extensions(&[info], false)
+            (stores.get_extensions(&[info], false), stores)
         });
         cx.spawn_in(window, async move |workbench, cx| {
-            let Ok(found) = fetch.await else { return };
+            let (Ok(found), stores) = fetch.await else { return };
             let _ = workbench.update_in(cx, |workbench, window, cx| {
                 let Some(gallery) = found.into_iter().next() else { return };
+                let Some(source) = stores.get(&gallery.store) else { return };
+                if workbench.check_install_source(&gallery.id, source).is_err() {
+                    return;
+                }
                 let local = workbench.local_extensions();
                 let extension = Extension { local: None, gallery: Some(gallery.clone()), state: crate::extensions_model::ExtensionState::Uninstalled, enablement: crate::extension_enablement::EnablementState::EnabledGlobally, running: false, restart_required: false };
                 let extension = local.into_iter().find(|local| local.identifier().id.eq_ignore_ascii_case(&gallery.id)).map(|local| Extension { gallery: Some(gallery), ..local }).unwrap_or(extension);
