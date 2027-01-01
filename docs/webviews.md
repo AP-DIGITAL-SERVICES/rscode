@@ -15,8 +15,8 @@ A webview is a native web view of the OS that shows an extension's HTML inside t
 
 | OS | View | Stands in for the service worker | Message handler |
 |---|---|---|---|
-| macOS | WKWebView, a subview of GPUI's NSView | a `WKURLSchemeHandler` on `https` (`app/src/webview/macos.rs::SchemeHandler`) | `WKScriptMessageHandler` |
-| Linux | WebKitGTK view in a GTK offscreen window that GPUI draws from a dynamic texture, X11 and Wayland alike | a TLS proxy on loopback, set as the view's https proxy (`app/src/webview/linux.rs::serve`) | script message handler |
+| macOS | WKWebView, a subview of GPUI's NSView | a `WKURLSchemeHandler` on `vscode-webview` and `https` (`app/src/webview/macos.rs::SchemeHandler`) | `WKScriptMessageHandler` |
+| Linux | WebKitGTK view in a GTK offscreen window that GPUI draws from a dynamic texture, X11 and Wayland alike | a `vscode-webview` handler and a loopback TLS proxy for HTTPS resources (`app/src/webview/linux.rs::serve`) | script message handler |
 | Windows | WebView2 in a child window of GPUI's HWND | a `WebResourceRequested` handler (`app/src/webview/windows.rs::answer`) | `chrome.webview.postMessage` |
 
 Every platform loads upstream's host page, `src/vs/workbench/contrib/webview/browser/pre/index.html`, with the query `webviewElement.ts` gives its iframe (`app/src/webview.rs::host_page_url`). The page runs with `disableServiceWorker=true`: the native request handler answers what `service-worker.js` answers upstream. The reason for each seam is in the `//!` header of its file and in `port/notes.md`, "Milestone 17: webviews and notebooks".
@@ -44,6 +44,10 @@ Keyboard focus is explicit. The host page's `did-focus` makes the view take the 
 
 ## The message path
 
+Each backend checks the full assigned `vscode-webview://<hash>/index.html` URL with `app/src/webview.rs::is_host_page`, ignoring only the fragment. Panels of the same extension and view type share an origin, so the query must match too, including `id` and `mountId`. WKWebView checks the sending frame's request and requires the main frame. WebView2 checks the source of the top-level `WebMessageReceived` event.
+
+WebKitGTK exposes the handler to subframes and reports only the committed top-level URL. `app/src/webview/linux.rs::bridge_script` wraps the bridge in a closure with a random token for this view. `app/src/webview/linux.rs::bridge_message` checks and removes that prefix before parsing the JSON. Find uses the bridge's two fixed notifications so the token stays in the closure. A valid token alone cannot identify the sending frame.
+
 1. Page to app. `BRIDGE_SCRIPT` runs at document start in the top frame, before the host page's own script. It replaces `window.postMessage` and keeps the `MessagePort` the host page hands over with `webview-ready`. It drops two reports before serialization. GPUI has no listener for the `did-mouse-move` activity that upstream's `webviewElement.ts` relays to the outer window. The workbench uses only `did-keydown` for keybindings, so the bridge skips `did-keyup`. The page still receives the original `keyup` event. All other channels, including `onmessage`, reach the native handler as `{ channel, data }` JSON.
 2. `Resources::receive` turns that text into a `app/src/webview.rs::WebviewEvent` and sends it on an unbounded channel. One task per window reads the channel (`app/src/workbench/webview_panels.rs::webview_events`) and calls `handle_webview_event` on the main thread. The welcome page's media webview has a channel and a handler of its own (`app/src/workbench/welcome_page.rs::welcome_webview_events`, `handle_welcome_webview_event`).
 3. `handle_webview_event` routes by the webview's id prefix (`extension-editor-`, `editor-inset-`, `notebook-`), else by panel handle, then by channel. The channels are upstream's `FromWebviewMessage` of `webviewMessages.d.ts`, plus the port's `webview-ready`, `find-focus` and `find-hidden`.
@@ -59,11 +63,10 @@ The built-in pages (media preview, release notes, image carousel) take `onmessag
 
 ## Resources and the security boundary
 
-`app/src/webview.rs::Resources::serve` is the one function all three request handlers call, and the whole boundary:
+All three platforms check host files before decoding URL components. HTTPS resources take a separate path.
 
-- Host site, `vscode-webview://<hash>`: files inside `pre/` only, 404 for a path with a `..` or a drive component. The hash is `app/src/webview.rs::parent_origin_hash` of a fixed parent origin and the webview's origin, the check `index.html` makes itself. One origin per extension and view type (`webview_origin`) keeps the page's storage across loads.
-- Resource site, `https://<scheme>+<authority>.vscode-resource.vscode-cdn.net/<path>` (`webview.ts` `asWebviewUri`): `app/src/webview.rs::resource_uri` restores the resource, `app/src/webview.rs::is_contained` checks it against the local resource roots. 401 outside the roots, 404 when the read fails, byte ranges for media.
-- Any other host: `serve` returns `false` and the request goes to the network.
+- `app/src/webview.rs::Resources::serve_host` accepts GET only at the view's assigned `vscode-webview://<hash>`. It serves the three literal paths in upstream's `webviewProtocolProvider.ts` `validWebviewFilePaths` (`/index.html`, `/fake.html`, `/service-worker.js`). Other methods get 405. A different authority, a path alias or a missing file gets 404. The hash comes from `app/src/webview.rs::parent_origin_hash` of a fixed parent origin and the webview's origin, the check `index.html` makes itself. One origin per extension and view type (`webview_origin`) keeps the page's storage across loads.
+- `app/src/webview.rs::Resources::serve` handles `https://<scheme>+<authority>.vscode-resource.vscode-cdn.net/<path>` (`webview.ts` `asWebviewUri`). `app/src/webview.rs::resource_uri` restores the resource and `app/src/webview.rs::is_contained` checks it against the local resource roots. It answers 401 outside the roots, 404 when the read fails and byte ranges for media. Other HTTPS hosts go to the network.
 
 **Invariant:** containment follows upstream's `resourceLoading.ts`. A `file` resource is checked lexically (no `..` segment, under a root of the same scheme and authority, case-insensitive on Windows), then by its resolved path, so a symlink out of a root answers 401. A resource of an extension file system provider has the lexical check only, and its read goes to the workbench as `app/src/webview.rs::ResourceRead`, answered through `app/src/host_sync.rs::read_file`. `vscode-remote` always answers 401. A new way to read a file for a webview goes through `serve`.
 
@@ -98,15 +101,16 @@ A panel outlives its webview. `WebviewPanel` holds the HTML, options and state; 
 - `BRIDGE_SCRIPT` also carries `app/src/webview/highlight_style.js`, which gives each CSS custom highlight an extension registers a `::highlight()` rule that matches every element. WebKit resolves a registered highlight's style for every text box it paints and keeps only a style it found, so without a matching rule each paint of a long page runs the page's selectors again (port/notes.md, "CSS custom highlights in WebKit"). A change to it runs `swift port/tools/extensions/highlight-style-check.swift native/crates/app/src/webview/highlight_style.js` on a Mac with a window server.
 - On macOS a second document-start script, `app/src/webview/input_color_scheme.js`, gives the extension frames' text fields (textareas, contenteditables, text-entry inputs) `color-scheme: dark` under a dark theme, so that WebKit keeps an opaque `::selection` color as Chromium does instead of blending it for a white field (rscode#1273, port/notes.md). A change to it runs `swift port/tools/extensions/selection-color-check.swift native/crates/app/src/webview/input_color_scheme.js` on a Mac with a window server.
 - A late `did-focus` arrives up to 250 ms after the fact, because the host page polls its focus. `handle_webview_event` sets `focused` but does not take the keyboard or blur GPUI while the same webview's context menu is open; another focus-stealing overlay needs the same care.
-- The find widget is HTML inside the host page (`FIND_SCRIPT`), not a GPUI widget, because GPUI cannot draw over the view.
+- The Find widget uses HTML in the host page (`FIND_SCRIPT`) because GPUI cannot draw over native child views. The workbench accepts its focus and hide notifications only while Find is enabled and open. A late hide clears the widget state, but only the active webview with the keyboard can take focus.
 - WebKit on macOS clears the page's selection when the view loses the keyboard, and puts the caret at the start of a `contenteditable` when it gets it back; Chromium keeps the selection. A webview's context menu takes the keyboard, so `did-context-menu` saves the selection (`Webview::save_selection`) and the menu's hiding restores it before its command runs. A textarea or input restores its own caret, so only a `contenteditable`'s is saved.
 - A change to `unsafe` code in the three platform files follows [memory-safety.md](memory-safety.md), which has a row for each.
 
 ## Check a change
 
-- `port/tools/checks/cargo-test -p app webview file_dialog` covers the chooser callbacks only on macOS. It also runs the shared checks for the protocol and the boundary (`serves_only_files_inside_pre_dir_and_the_roots`, `maps_resource_urls_to_resources_inside_the_roots`, `splits_webview_urls_as_nsurl_does`).
+- `port/tools/checks/cargo-test -p app webview file_dialog` covers the chooser callbacks only on macOS. It also runs the shared checks for the protocol and the boundary (`host_messages_require_the_page_assigned_to_the_view`, `serves_only_files_inside_pre_dir_and_the_roots`, `maps_resource_urls_to_resources_inside_the_roots`, `splits_webview_urls_as_nsurl_does`).
 - On a Mac with a window server, `swift port/tools/extensions/file-input-check.swift native/crates/app/src/webview/file_input.js` runs the chooser's document check in real WebKit frames. It covers direct and nested inputs, hidden frames, foreign or inaccessible ancestors and same-URL replacement.
+- `bun test port/tools/extensions/webview-bridge.test.ts` runs the inline bridge with and without the WebKitGTK token, including Find notifications.
 - `port/tools/checks/cargo-test -p app webview_panels`: panels, restore, the context menu, resource reads through the file service.
 - `port/tools/checks/cargo-test -p app webview_views` and `port/tools/checks/cargo-test -p app custom_documents`: the other panel kinds.
-- `port/tools/infra/studio --lane 'port/tools/extensions/webview-check'`: the fixture extension `port/fixtures/extensions/webview-tests` in the port and in the reference, one line per check. It covers messages with ArrayBuffers both ways and resource loads in a real view.
+- `port/tools/infra/studio --lane 'port/tools/extensions/webview-check'` runs the fixture extension `port/fixtures/extensions/webview-tests` in the port and in the reference. It covers messages with ArrayBuffers both ways, resource loads and the `frame-ancestors` policy of embedded loopback pages in a real view.
 - `cargo gc clippy --workspace --all-targets --locked -- -D warnings` after a change to `unsafe` code.

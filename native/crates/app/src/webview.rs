@@ -4,7 +4,7 @@
 //! messages to `Resources`; everything else is here.
 
 use std::cell::RefCell;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use futures::channel::mpsc::UnboundedSender;
@@ -71,7 +71,7 @@ const HOST_SCHEME: &str = "vscode-webview";
 /// `window.origin` of the Electron workbench, which index.html hashes into the host name.
 const PARENT_ORIGIN: &str = "vscode-file://vscode-app";
 const MESSAGE_HANDLER: &str = "vscodeWebviewHost";
-/// WebKit blocks every http load in the https host page, loopback included, where Chromium lets loopback through (the
+/// WebKit blocks every http load in the secure host page, loopback included, where Chromium lets loopback through (the
 /// Simple Browser's dev servers). With `http` registered secure, these content rules block the rest: http stays loopback
 /// only. A rule ends at `(:port)?/` so `http://localhost:1@evil.com/` (a user name) does not match. WebView2 is Chromium.
 #[cfg(not(target_os = "windows"))]
@@ -133,14 +133,14 @@ impl Webview {
     #[cfg(all(test, target_os = "windows"))]
     pub(crate) fn for_focus_test(id: &str, got_focus: Rc<std::cell::Cell<Option<u64>>>, keyboard: Rc<std::cell::Cell<bool>>) -> Self {
         let native = Native::for_focus_test(got_focus, keyboard);
-        let resources = Rc::new(Resources { id: id.into(), pre_dir: PathBuf::new(), roots: RefCell::default(), events: futures::channel::mpsc::unbounded().0 });
+        let resources = Rc::new(Resources::new(id, id, "", PathBuf::new(), Vec::new(), futures::channel::mpsc::unbounded().0));
         Self { native, resources, pending: None }
     }
 
     /// A hidden webview over `window` loading the host page; `origin` is the webview's `this.origin`, the salt of its host name.
     pub fn new(window: &gpui::Window, id: &str, origin: &str, extension_id: &str, pre_dir: PathBuf, roots: Vec<files::Resource>, events: UnboundedSender<WebviewEvent>) -> Self {
-        let resources = Rc::new(Resources { id: id.to_string(), pre_dir, roots: RefCell::new(roots), events });
-        let native = Native::new(window, resources.clone(), host_page_url(id, origin, extension_id));
+        let resources = Rc::new(Resources::new(id, origin, extension_id, pre_dir, roots, events));
+        let native = Native::new(window, resources.clone(), resources.host_url.to_string());
         Webview { native, resources, pending: Some(Vec::new()) }
     }
 
@@ -148,8 +148,8 @@ impl Webview {
     /// `element` in place of `place`, and the view has the keyboard while `focus_handle` is focused.
     #[allow(clippy::too_many_arguments, reason = "new's inputs and the App the element is made in")]
     pub fn new_element(window: &mut gpui::Window, cx: &mut gpui::App, id: &str, origin: &str, extension_id: &str, pre_dir: PathBuf, roots: Vec<files::Resource>, events: UnboundedSender<WebviewEvent>) -> Self {
-        let resources = Rc::new(Resources { id: id.to_string(), pre_dir, roots: RefCell::new(roots), events });
-        let url = host_page_url(id, origin, extension_id);
+        let resources = Rc::new(Resources::new(id, origin, extension_id, pre_dir, roots, events));
+        let url = resources.host_url.to_string();
         #[cfg(target_os = "macos")]
         let native = Native::element(window, cx, resources.clone(), url);
         #[cfg(not(target_os = "macos"))]
@@ -319,6 +319,8 @@ type Response = (u16, Vec<(&'static str, String)>, Vec<u8>);
 /// What one webview's request and message handlers answer with.
 struct Resources {
     id: String,
+    /// The URL assigned to the native view, shared by its scheme and message handlers.
+    host_url: url::Url,
     /// src/vs/workbench/contrib/webview/browser/pre, the host page's files.
     pre_dir: PathBuf,
     roots: RefCell<Vec<files::Resource>>,
@@ -327,6 +329,17 @@ struct Resources {
 }
 
 impl Resources {
+    fn new(id: &str, origin: &str, extension_id: &str, pre_dir: PathBuf, roots: Vec<files::Resource>, events: UnboundedSender<WebviewEvent>) -> Self {
+        Self { id: id.into(), host_url: host_page_url(id, origin, extension_id), pre_dir, roots: RefCell::new(roots), events }
+    }
+
+    /// Custom schemes have opaque `url::Origin`s. Require the exact generated scheme and authority,
+    /// then a slash, before stripping the query and fragment. Keep the path literal on every platform.
+    fn host_path<'a>(&self, uri: &'a str) -> Option<&'a str> {
+        let path = uri.strip_prefix(&self.host_url[..url::Position::BeforePath])?;
+        path.strip_prefix('/')?.split(['?', '#']).next()
+    }
+
     /// A `{ channel, data }` text the bridge script posted to the native message handler.
     fn receive(&self, text: &str) {
         if let Some(event) = host_message(&self.id, text) {
@@ -334,27 +347,27 @@ impl Resources {
         }
     }
 
-    /// Serves a file from `pre/` for the `vscode-webview://` host page.
-    fn read_host_file(&self, path: &str) -> Response {
-        let name = path.trim_start_matches('/');
-        // `join` puts a drive (`C:/`) or UNC path in place of pre_dir: only plain names stay inside it.
-        let inside = Path::new(name).components().all(|component| matches!(component, Component::Normal(_)));
+    /// platform/webview/electron-main/webviewProtocolProvider.ts `validWebviewFilePaths`.
+    /// Never join a decoded path, a drive or a nested name to the host page directory.
+    fn serve_host(&self, method: &str, uri: &str) -> Response {
+        if method != "GET" {
+            return (405, Vec::new(), Vec::new());
+        }
+        let Some(name @ ("index.html" | "fake.html" | "service-worker.js")) = self.host_path(uri) else {
+            return (404, Vec::new(), Vec::new());
+        };
         let file = self.pre_dir.join(name);
-        match inside.then(|| std::fs::read(&file)) {
-            Some(Ok(bytes)) => (200, vec![("Content-Type", mime_type(&file).to_string())], bytes),
-            _ => (404, Vec::new(), Vec::new()),
+        match std::fs::read(&file) {
+            Ok(bytes) => (200, vec![("Content-Type", mime_type(&file).to_string())], bytes),
+            Err(_) => (404, Vec::new(), Vec::new()),
         }
     }
 
-    /// What the service worker answers upstream: the `vscode-webview://` host page's files, and `https` resources as
+    /// What the service worker answers upstream: `https` resources as
     /// webviewElement.ts `loadResource` with resourceLoading.ts `loadLocalResource` read them, a `file` one here,
     /// another scheme's through the workbench's file service, where extension file system providers answer. `respond`
     /// gets the answer now or once the file service read it; `false` for another host, which goes to the network.
     fn serve(&self, scheme: &str, host: &str, path: &str, query: &str, range: Option<String>, respond: impl FnOnce(Response) + 'static) -> bool {
-        if scheme == HOST_SCHEME {
-            respond(self.read_host_file(path));
-            return true;
-        }
         if scheme != "https" || !is_subdomain(host, RESOURCE_AUTHORITY) {
             return false;
         }
@@ -379,7 +392,7 @@ impl Resources {
     }
 }
 
-/// The standard reason phrase of a status `Resources::serve` answers with; 405 is the Linux proxy's other answer.
+/// The standard reason phrase for responses from `Resources::serve_host` and `Resources::serve`.
 #[cfg(not(target_os = "macos"))]
 fn reason(status: u16) -> &'static str {
     match status {
@@ -395,12 +408,10 @@ fn is_subdomain(host: &str, site: &str) -> bool {
     host.strip_suffix(site).is_some_and(|rest| rest.ends_with('.'))
 }
 
-/// Compare the sender with the `vscode-webview:` origin assigned to this webview by `host_page_url`.
-/// `url::Url::origin()` returns a fresh `Origin::Opaque` on every parse of a non-special scheme, so compare the
-/// scheme, host and port directly.
-#[cfg(any(target_os = "linux", target_os = "macos", test))]
-fn is_host_page(expected: &url::Url, sender: &str) -> bool {
-    url::Url::parse(sender).is_ok_and(|url| url.scheme() == HOST_SCHEME && url.host_str().is_some() && url.host_str() == expected.host_str() && url.port() == expected.port())
+/// Panels of the same extension and view type share an origin. Match the serialized URL from
+/// `host_page_url` through the query (including id and mountId). A fragment stays in the same document.
+fn is_host_page(expected: &url::Url, actual: &str) -> bool {
+    actual.split_once('#').map_or(actual, |(page, _)| page) == &expected[..url::Position::AfterQuery]
 }
 
 /// base/browser/iframe.ts `parentOriginHash`: SHA-256 of `{"parentOrigin":…,"salt":…}` in base 32, 52 digits.
@@ -434,22 +445,16 @@ fn query_escape(value: &str) -> String {
     out
 }
 
-/// The scheme (`https` or `vscode-webview`), lowercase host, and percent-decoded path and query of a webview URL,
-/// as NSURL's `scheme`, `host`, `path` and `query` give them to macos.rs.
+/// The lowercase host and decoded path and query of an HTTPS resource, as NSURL gives them to macos.rs.
+/// A host file must go to `Resources::serve_host` with its original URL.
 #[cfg(any(target_os = "windows", test))]
-fn webview_url_parts(url: &str) -> Option<(&'static str, String, String, String)> {
-    let (scheme, rest) = if let Some(rest) = url.strip_prefix("https://") {
-        ("https", rest)
-    } else if let Some(rest) = url.strip_prefix("vscode-webview://") {
-        (HOST_SCHEME, rest)
-    } else {
-        return None;
-    };
+fn webview_url_parts(url: &str) -> Option<(String, String, String)> {
+    let rest = url.strip_prefix("https://")?;
     let rest = rest.split_once('#').map_or(rest, |(rest, _)| rest);
     let (host, target) = rest.find(['/', '?']).map_or((rest, ""), |index| rest.split_at(index));
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
     let path = if path.is_empty() { "/" } else { path };
-    Some((scheme, host.to_ascii_lowercase(), crate::uri::percent_decode(path), crate::uri::percent_decode(query)))
+    Some((host.to_ascii_lowercase(), crate::uri::percent_decode(path), crate::uri::percent_decode(query)))
 }
 
 /// The resource an `asWebviewUri` URL names, `https://{scheme}+{authority}.vscode-resource.vscode-cdn.net{path}`,
@@ -598,7 +603,7 @@ pub fn mime_type(path: &Path) -> &'static str {
 }
 
 /// The host page's URL, with the query webviewElement.ts `_initElement` gives the iframe.
-fn host_page_url(id: &str, origin: &str, extension_id: &str) -> String {
+fn host_page_url(id: &str, origin: &str, extension_id: &str) -> url::Url {
     let params = [
         ("id", id),
         ("parentId", "1"),
@@ -612,7 +617,7 @@ fn host_page_url(id: &str, origin: &str, extension_id: &str) -> String {
         ("disableServiceWorker", "true"),
     ];
     let query: Vec<String> = params.iter().map(|(key, value)| format!("{key}={}", query_escape(value))).collect();
-    format!("{HOST_SCHEME}://{}/index.html?{}", parent_origin_hash(PARENT_ORIGIN, origin), query.join("&"))
+    url::Url::parse(&format!("{HOST_SCHEME}://{}/index.html?{}", parent_origin_hash(PARENT_ORIGIN, origin), query.join("&"))).expect("generated webview URL")
 }
 
 /// A `{ channel, data }` the bridge script posted to the native message handler, as the event of webview `id`.
@@ -768,6 +773,9 @@ const SIZES: [(&str, &str); 49] = [
 const BRIDGE_SCRIPT: &str = concat!(
     r#"(() => {
   const native = window.webkit.messageHandlers.vscodeWebviewHost;
+  const send = native.postMessage.bind(native);
+  // Only WebKitGTK wraps this script in a closure with a per-view token.
+  const post = typeof webviewBridgeToken === 'undefined' ? send : text => send(webviewBridgeToken + text);
   const viewTypes = [, Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array, Float32Array, Float64Array, BigInt64Array, BigUint64Array];
   const toBase64 = buffer => {
     const bytes = new Uint8Array(buffer);
@@ -824,11 +832,15 @@ const BRIDGE_SCRIPT: &str = concat!(
       if (channel === 'did-mouse-move') {
         return;
       }
-      native.postMessage(JSON.stringify({ channel, data: channel === 'onmessage' ? serialize(data.message) : data }));
+      post(JSON.stringify({ channel, data: channel === 'onmessage' ? serialize(data.message) : data }));
     };
-    native.postMessage(JSON.stringify({ channel: 'webview-ready', data: message.data }));
+    post(JSON.stringify({ channel: 'webview-ready', data: message.data }));
   };
   globalThis.__vscodeWebviewHost = {
+    findHidden: () => post('{"channel":"find-hidden","data":null}'),
+    findFocus: focused => post(focused
+      ? '{"channel":"find-focus","data":{"focused":true}}'
+      : '{"channel":"find-focus","data":{"focused":false}}'),
     post: (channel, args) => {
       if (channel !== 'message') {
         port.postMessage({ channel, args });
@@ -878,8 +890,7 @@ const FIND_SCRIPT: &str = r#"(theme, icons, labels) => {
     setTheme(globalThis.__vscodeFind.wrapper);
     return globalThis.__vscodeFind;
   }
-  const native = window.webkit.messageHandlers.vscodeWebviewHost;
-  const post = (channel, data) => native.postMessage(JSON.stringify({ channel, data }));
+  const { findHidden, findFocus } = globalThis.__vscodeWebviewHost;
   const style = document.createElement('style');
   style.textContent = `
     .simple-find-part-wrapper { overflow: hidden; z-index: 10; position: absolute; top: 0; right: 18px; max-width: calc(100% - 28px - 28px - 8px); pointer-events: none; padding: 0 10px 10px; font-family: -apple-system, BlinkMacSystemFont, sans-serif; }
@@ -966,7 +977,7 @@ const FIND_SCRIPT: &str = r#"(theme, icons, labels) => {
       part.classList.remove('visible-transition');
       setTimeout(() => part.classList.contains('visible-transition') || part.classList.remove('visible'), 200);
       started = false;
-      post('find-hidden', null);
+      findHidden();
     },
     find(previous) {
       search(previous);
@@ -988,8 +999,8 @@ const FIND_SCRIPT: &str = r#"(theme, icons, labels) => {
       updateButtons(false);
     }
   });
-  part.addEventListener('focusin', () => post('find-focus', { focused: true }));
-  part.addEventListener('focusout', () => post('find-focus', { focused: false }));
+  part.addEventListener('focusin', () => findFocus(true));
+  part.addEventListener('focusout', () => findFocus(false));
   // Runs before index.html's keydown listener: the widget's own keys stay in the page; the others go on to the
   // workbench as the host page forwards them.
   window.addEventListener('keydown', e => {
@@ -1018,15 +1029,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn host_messages_use_the_origin_assigned_to_the_view() {
-        let page = host_page_url("view", "salt", "extension");
-        let expected = url::Url::parse(&page).unwrap();
-        assert!(is_host_page(&expected, &page));
-        assert!(!is_host_page(&expected, &host_page_url("other", "other-salt", "extension")));
-        assert!(!is_host_page(&expected, &page.replace("vscode-webview:", "https:")));
-        assert!(!is_host_page(&expected, &page.replace("vscode-webview:", "http:")));
-        assert!(!is_host_page(&expected, &page.replace("/index.html", ":8443/index.html")));
-        assert!(!is_host_page(&expected, "about:blank"));
+    fn host_messages_require_the_page_assigned_to_the_view() {
+        let expected = host_page_url("view", "salt", "extension");
+        let page = expected.as_str();
+        let accepts = |sender: &str| is_host_page(&expected, sender);
+        assert!(accepts(page));
+        assert!(accepts(&format!("{page}#top")));
+        assert!(!accepts(host_page_url("other", "salt", "extension").as_str()));
+        assert!(!accepts(host_page_url("view", "other-salt", "extension").as_str()));
+        assert!(!accepts(&expected[..url::Position::AfterPath]));
+        assert!(!accepts(&page.replace("id=view&", "")));
+        assert!(!accepts(&page.replace("mountId=view", "mountId=other")));
+        assert!(!accepts(&format!("{page}&id=other")));
+        assert!(!accepts(&page.replace("vscode-webview:", "https:")));
+        assert!(!accepts(&page.replace("vscode-webview:", "http:")));
+        assert!(!accepts(&page.replace("://", "://user@")));
+        for suffix in [":8443/index.html", ".example.org/index.html", "@example.org/index.html", "/fake.html", "/service-worker.js", "/%69ndex.html", "/./index.html", "//index.html"] {
+            assert!(!accepts(&page.replace("/index.html", suffix)), "{suffix}");
+        }
+        assert!(!accepts("about:blank"));
+    }
+
+    #[test]
+    fn host_messages_keep_escaped_query_delimiters_in_the_id() {
+        let expected = host_page_url("view #&/é", "salt", "extension");
+        assert!(expected.as_str().contains("?id=view%20%23%26%2F%C3%A9&"));
+        assert!(is_host_page(&expected, &format!("{expected}#anchor")));
+        assert!(!is_host_page(&expected, &expected.as_str().replace("%23", "#")));
     }
 
     #[test]
@@ -1095,25 +1124,40 @@ mod tests {
             std::fs::create_dir_all(folder).unwrap();
         }
         std::fs::write(pre_dir.join("index.html"), "host").unwrap();
+        std::fs::write(pre_dir.join("fake.html"), "frame").unwrap();
+        std::fs::write(pre_dir.join("service-worker.js"), "worker").unwrap();
         std::fs::write(pre_dir.join("a..b.js"), "dots").unwrap();
         std::fs::write(root.join("a.png"), "inside").unwrap();
         std::fs::write(outside.join("secret"), "secret").unwrap();
         #[cfg(unix)]
         std::os::unix::fs::symlink(outside.join("secret"), root.join("link")).unwrap();
         let (events, _receiver) = futures::channel::mpsc::unbounded();
-        let resources = Resources { id: "1".into(), pre_dir, roots: RefCell::new(file_roots(std::slice::from_ref(&root))), events };
+        let resources = Resources::new("1", "salt", "extension", pre_dir, file_roots(std::slice::from_ref(&root)), events);
+        let page = resources.host_url.as_str();
+        assert_eq!(resources.serve_host("GET", page).2, b"host");
+        assert_eq!(resources.serve_host("GET", resources.host_url.join("fake.html?id=1").unwrap().as_str()).2, b"frame");
+        assert_eq!(resources.serve_host("GET", resources.host_url.join("service-worker.js?v=1").unwrap().as_str()).2, b"worker");
+        for method in ["POST", "HEAD", "get", ""] {
+            assert_eq!(resources.serve_host(method, page).0, 405, "{method}");
+        }
+        for path in ["a..b.js", "/index.html", "%69ndex.html", "nested/../index.html", "../outside/secret", "%2e%2e%2foutside/secret", "C:/outside/secret"] {
+            assert_eq!(resources.serve_host("GET", &page.replace("index.html", path)).0, 404, "{path}");
+        }
+        assert_eq!(resources.serve_host("GET", host_page_url("2", "other", "extension").as_str()).0, 404);
+        assert_eq!(resources.serve_host("GET", &page.replace("vscode-webview:", "https:")).0, 404);
+        assert_eq!(resources.serve_host("GET", &page.replace("/index.html", ":8443/index.html")).0, 404);
+        assert_eq!(resources.serve_host("GET", &page.replace("://", "://user@")).0, 404);
+
         let status = |scheme: &str, host: &str, path: &str| {
             let answer = Rc::new(RefCell::new(None));
             let sink = answer.clone();
             let served = resources.serve(scheme, host, path, "", None, move |(status, _, body): Response| *sink.borrow_mut() = Some((status, String::from_utf8(body).unwrap())));
             served.then(|| answer.take().expect("a synchronous answer"))
         };
-        assert_eq!(status(HOST_SCHEME, "x", "/index.html"), Some((200, "host".into())));
-        assert_eq!(status(HOST_SCHEME, "x", "/a..b.js"), Some((200, "dots".into())), "a name with dots is no parent component");
-        // NSURL, WebKitGTK and `webview_url_parts` percent-decode first, so `%2e%2e%2f` arrives as `../`.
-        assert_eq!(status(HOST_SCHEME, "x", "/../outside/secret").map(|(status, _)| status), Some(404));
-        assert_eq!(status(HOST_SCHEME, "x", &format!("/{}", outside.join("secret").display())).map(|(status, _)| status), Some(404));
+        assert_eq!(status(HOST_SCHEME, "x", "/index.html"), None, "decoded resource paths cannot select host files");
+        assert_eq!(status("https", "x.vscode-webview.vscode-cdn.net", "/index.html"), None);
         let resource_host = format!("file+.{RESOURCE_AUTHORITY}");
+        assert_eq!(status(HOST_SCHEME, &resource_host, "/a.png"), None);
         let root_path = root.to_string_lossy().replace('\\', "/");
         assert_eq!(status("https", &resource_host, &format!("/{}/a.png", root_path.trim_start_matches('/'))), Some((200, "inside".into())));
         assert_eq!(status("https", &resource_host, &format!("/{}/../outside/secret", root_path.trim_start_matches('/'))).map(|(status, _)| status), Some(401));
@@ -1127,19 +1171,17 @@ mod tests {
     #[test]
     fn host_page_uses_desktop_vscode_webview_scheme() {
         let url = host_page_url("id1", "abc", "google.google-antigravity");
-        assert!(url.starts_with(&format!("{HOST_SCHEME}://{}/index.html?", parent_origin_hash(PARENT_ORIGIN, "abc"))), "{url}");
+        assert!(url.as_str().starts_with(&format!("{HOST_SCHEME}://{}/index.html?", parent_origin_hash(PARENT_ORIGIN, "abc"))), "{url}");
     }
 
     #[test]
     fn splits_webview_urls_as_nsurl_does() {
-        let parts = |url: &str| webview_url_parts(url).map(|(scheme, host, path, query)| [scheme.into(), host, path, query]);
-        assert_eq!(
-            parts("https://File+.VSCODE-resource.vscode-cdn.net/c%3A/a%20b.png?v=%31#top"),
-            Some(["https".into(), "file+.vscode-resource.vscode-cdn.net".into(), "/c:/a b.png".into(), "v=1".into()])
-        );
-        assert_eq!(parts("vscode-webview://Abc123?id=1"), Some([HOST_SCHEME.into(), "abc123".into(), "/".into(), "id=1".into()]));
+        let parts = |url: &str| webview_url_parts(url).map(|(host, path, query)| [host, path, query]);
+        assert_eq!(parts("https://File+.VSCODE-resource.vscode-cdn.net/c%3A/a%20b.png?v=%31#top"), Some(["file+.vscode-resource.vscode-cdn.net".into(), "/c:/a b.png".into(), "v=1".into()]));
+        assert_eq!(parts("https://Abc123?id=1"), Some(["abc123".into(), "/".into(), "id=1".into()]));
+        assert_eq!(parts("vscode-webview://abc123/%69ndex.html"), None);
         // A wildcard filter matches this URL; its host is example.com.
-        assert_eq!(parts("https://example.com/.vscode-resource.vscode-cdn.net/a").map(|[_, host, ..]| host), Some("example.com".into()));
+        assert_eq!(parts("https://example.com/.vscode-resource.vscode-cdn.net/a").map(|[host, ..]| host), Some("example.com".into()));
         assert_eq!(parts("http://x.vscode-webview.vscode-cdn.net/"), None);
     }
 

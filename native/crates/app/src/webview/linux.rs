@@ -1703,8 +1703,7 @@ impl Native {
         context.website_data_manager().expect("a context has a data manager").set_network_proxy_settings(NetworkProxyMode::Custom, Some(&mut settings));
         let host_resources = resources.clone();
         context.register_uri_scheme(HOST_SCHEME, move |request| {
-            let path = request.path().map(|path| crate::uri::percent_decode(path.as_str())).unwrap_or_default();
-            let (status, headers, body) = host_resources.read_host_file(&path);
+            let (status, headers, body) = host_resources.serve_host(request.http_method().as_deref().unwrap_or_default(), request.uri().as_deref().unwrap_or_default());
             let length = body.len() as i64;
             let stream = gio::MemoryInputStream::from_bytes(&glib::Bytes::from_owned(body));
             let response = URISchemeResponse::new(&stream, length);
@@ -1722,31 +1721,35 @@ impl Native {
 
         let content = UserContentManager::new();
         content.register_script_message_handler(MESSAGE_HANDLER);
-        content.add_script(&UserScript::new(BRIDGE_SCRIPT, UserContentInjectedFrames::TopFrame, UserScriptInjectionTime::Start, &[], &[]));
+        let token = random_token();
+        let script = bridge_script(&resources.host_url, &token);
+        content.add_script(&UserScript::new(&script, UserContentInjectedFrames::TopFrame, UserScriptInjectionTime::Start, &[], &[]));
         content.register_script_message_handler_in_world(press_order::PRESS_HANDLER, press_order::PRESS_WORLD);
         content.add_script(&UserScript::for_world(press_order::PRESS_SCRIPT, UserContentInjectedFrames::AllFrames, UserScriptInjectionTime::Start, press_order::PRESS_WORLD, &[], &[]));
 
         let web = webkit2gtk::WebView::builder().web_context(&context).user_content_manager(&content).build();
-        // The host of the committed page: `uri()` names a requested page from the start of its load, while the old document
+        // The URL of the committed page: `uri()` names a requested page from the start of its load, while the old document
         // still runs, so only `Committed` says which document is the one posting.
-        let origin = url::Url::parse(&url).expect("host page URL");
         let committed = Rc::new(Cell::new(false));
         web.connect_load_changed({
+            let resources = resources.clone();
             let committed = committed.clone();
             move |web, event| {
                 if event == webkit2gtk::LoadEvent::Committed {
-                    committed.set(web.uri().is_some_and(|uri| is_host_page(&origin, &uri)));
+                    committed.set(web.uri().is_some_and(|uri| is_host_page(&resources.host_url, &uri)));
                 }
             }
         });
         content.connect_script_message_received(Some(MESSAGE_HANDLER), move |_, result| {
-            // Only the host page talks to the workbench, not a site the top frame navigated to, as windows.rs checks the source.
-            // shortcut: WebKitGTK 2.x gives no sender frame, so a cross-origin subframe of the host page is not told apart; check the frame once the API has it.
+            // shortcut: WebKitGTK gives no sender frame. The token checks the bridge, but the committed URI
+            // identifies only the top document. A live subframe rejection check is still needed.
             if !committed.get() {
                 return;
             }
             let Some(text) = result.js_value().map(|value| value.to_string()) else { return };
-            resources.receive(&text);
+            if let Some(message) = bridge_message(&text, &token) {
+                resources.receive(message);
+            }
         });
         // The page background shows until the host page paints, as the transparent iframe does upstream.
         web.set_background_color(&gdk::RGBA::new(0., 0., 0., 0.));
@@ -1815,6 +1818,24 @@ impl Native {
         self.view.web.evaluate_javascript(script, None, None, None::<&gio::Cancellable>, |_| {});
         pump::nudge_pump();
     }
+}
+
+/// WebKitGTK exposes the handler to subframes too. Keep the token in the top-frame script's closure and
+/// install the bridge only on the assigned page, including its query as in `is_host_page`. The token is base64url.
+fn bridge_script(host_url: &url::Url, token: &str) -> String {
+    let page = serde_json::to_string(&host_url[..url::Position::AfterQuery]).expect("a string serializes");
+    format!(
+        r#"(() => {{
+  if (location.href.split('#', 1)[0] !== {page}) return;
+  const webviewBridgeToken = '{token}';
+  {BRIDGE_SCRIPT}
+}})();"#
+    )
+}
+
+fn bridge_message<'a>(text: &'a str, token: &str) -> Option<&'a str> {
+    let (prefix, message) = text.split_at_checked(token.len())?;
+    constant_time_eq(prefix.as_bytes(), token.as_bytes()).then_some(message)
 }
 
 /// The hosts of a view's local resource roots, the only hosts it can load resources from: each is trusted before the
@@ -1963,11 +1984,15 @@ struct ProxyState {
 /// Per-proxy random token and its expected `Proxy-Authorization` header value, used when a transparent local proxy
 /// (e.g. corporate AV) rewrites the loopback client socket UID so `/proc/net/tcp` no longer matches ours.
 fn proxy_credentials() -> (String, String) {
-    let mut bytes = [0u8; 16];
-    getrandom::fill(&mut bytes).expect("the OS random source is readable");
-    let token = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+    let token = random_token();
     let header = format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(format!("rscode:{token}")));
     (token, header)
+}
+
+fn random_token() -> String {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).expect("the OS random source is readable");
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
@@ -2294,6 +2319,31 @@ mod tests {
 
     fn root(scheme: &str, authority: &str, path: &str) -> files::Resource {
         files::Resource { scheme: scheme.into(), authority: authority.into(), path: path.into(), query: String::new() }
+    }
+
+    #[test]
+    fn the_bridge_checks_the_assigned_page_and_tags_find_and_port_messages() {
+        let url = url::Url::parse("vscode-webview://abc123/index.html?id=1").unwrap();
+        let script = super::bridge_script(&url, "first");
+        assert!(script.contains(r#"location.href.split('#', 1)[0] !== "vscode-webview://abc123/index.html?id=1""#));
+        assert!(script.contains("const webviewBridgeToken = 'first'"));
+        assert!(script.contains("send(webviewBridgeToken + text)"));
+        assert!(script.contains("findHidden: () => post("));
+        assert!(script.contains("findFocus: focused => post("));
+        assert!(!super::super::FIND_SCRIPT.contains("messageHandlers"));
+    }
+
+    #[test]
+    fn the_bridge_rejects_untagged_messages_and_another_views_token() {
+        use super::bridge_message;
+
+        let message = r#"{"channel":"find-focus","data":{"focused":true}}"#;
+        let tagged = format!("first{message}");
+        assert_eq!(bridge_message(&tagged, "first"), Some(message));
+        assert_eq!(bridge_message(&tagged, "other"), None);
+        assert_eq!(bridge_message(message, "first"), None);
+        assert_eq!(bridge_message("{}", "first"), None);
+        assert_eq!(bridge_message("aaaaé{}", "first"), None, "the prefix may end inside a UTF-8 character");
     }
 
     #[test]

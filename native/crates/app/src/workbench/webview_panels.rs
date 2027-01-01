@@ -713,24 +713,31 @@ impl Workbench {
                 }
                 page_keydown(&data, element, window, cx);
             }
-            "find-focus" => {
-                panel.find_focused = data["focused"] == true;
-                // show_find's take_keyboard reaches an element's view only while its focus handle is focused.
-                if panel.find_focused {
-                    match panel.webview.as_ref().and_then(|webview| webview.focus_handle(cx)) {
-                        Some(focus) => window.focus(&focus, cx),
-                        None => window.blur(cx),
-                    }
+            "find-focus" | "find-hidden" if panel.find_enabled && panel.find_visible => {
+                let hidden = event.channel == "find-hidden";
+                panel.find_focused = false;
+                if hidden {
+                    panel.find_visible = false;
+                } else if data["focused"] != true {
+                    return;
                 }
-            }
-            "find-hidden" => {
-                (panel.find_visible, panel.find_focused) = (false, false);
-                // `WebviewFindWidget.hide` gives the focus back to the webview.
-                if let Some(webview) = &mut panel.webview {
-                    if let Some(focus) = webview.focus_handle(cx) {
-                        window.focus(&focus, cx);
-                    }
+                // A late hide still clears the widget state. Only the active editor that took the keyboard
+                // in show_find may move focus, even if a hidden panel retained its webview.
+                if panel.covered || !window.is_window_active() || self.context_menu.is_some() {
+                    return;
+                }
+                let Some(panel) = self.active_webview_panel_mut().filter(|panel| panel.handle == event.id) else { return };
+                let Some(webview) = panel.webview.as_mut().filter(|webview| webview.has_keyboard()) else { return };
+                if let Some(focus) = webview.focus_handle(cx) {
+                    window.focus(&focus, cx);
+                } else if !hidden {
+                    window.blur(cx);
+                }
+                if hidden {
+                    // `WebviewFindWidget.hide` gives the focus back to the content frame.
                     webview.focus();
+                } else {
+                    panel.find_focused = true;
                 }
             }
             "did-context-menu" => {
@@ -1386,6 +1393,68 @@ mod tests {
         request("$disposeWebview", vec![json!("h1")], cx);
         assert!(workbench.read_with(cx, |workbench, _| workbench.webview_panels.panels.is_empty()));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn late_webview_find_messages_leave_focus_with_the_active_editor(cx: &mut gpui::TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        workbench.update_in(cx, |workbench, window, cx| {
+            let init = json!({ "title": "Preview", "panelOptions": { "retainContextWhenHidden": true }, "webviewOptions": {} });
+            workbench.create_webview_panel(&[json!({ "id": "ext" }), json!("h1"), json!("preview"), init, json!({ "viewColumn": 0 })], window, cx);
+            let focus = |focused: bool| WebviewEvent { id: "h1".into(), channel: "find-focus".into(), data: json!({ "focused": focused }), read: None };
+            let hide = || WebviewEvent { id: "h1".into(), channel: "find-hidden".into(), data: Value::Null, read: None };
+            window.focus(&workbench.editor_focus, cx);
+            #[cfg(target_os = "windows")]
+            let keyboard = Rc::new(Cell::new(true));
+            #[cfg(target_os = "windows")]
+            {
+                workbench.webview_panels.panels[0].webview = Some(Webview::for_focus_test("h1", Rc::default(), keyboard.clone()));
+            }
+            for (enabled, visible) in [(false, false), (false, true), (true, false)] {
+                let panel = &mut workbench.webview_panels.panels[0];
+                (panel.find_enabled, panel.find_visible) = (enabled, visible);
+                workbench.handle_webview_event(focus(true), window, cx);
+                assert!(!workbench.webview_panels.panels[0].find_focused);
+                workbench.handle_webview_event(hide(), window, cx);
+                assert_eq!(workbench.webview_panels.panels[0].find_visible, visible);
+                assert!(workbench.editor_focus.is_focused(window));
+            }
+
+            let panel = &mut workbench.webview_panels.panels[0];
+            (panel.find_enabled, panel.find_visible, panel.find_focused) = (true, true, true);
+            workbench.handle_webview_event(focus(false), window, cx);
+            assert!(!workbench.webview_panels.panels[0].find_focused);
+            assert!(workbench.webview_panels.panels[0].find_visible);
+            workbench.webview_panels.panels[0].covered = true;
+            workbench.handle_webview_event(focus(true), window, cx);
+            assert!(workbench.editor_focus.is_focused(window));
+            workbench.webview_panels.panels[0].covered = false;
+            #[cfg(target_os = "windows")]
+            {
+                keyboard.set(false);
+                workbench.handle_webview_event(focus(true), window, cx);
+                assert!(workbench.editor_focus.is_focused(window));
+                keyboard.set(true);
+                workbench.handle_webview_event(focus(true), window, cx);
+                assert!(workbench.webview_panels.panels[0].find_focused);
+                assert!(window.focused(cx).is_none());
+            }
+
+            workbench.open_untitled(None, window, cx);
+            assert!(workbench.editor_focus.is_focused(window));
+            workbench.handle_webview_event(focus(true), window, cx);
+            assert!(!workbench.webview_panels.panels[0].find_focused);
+            workbench.handle_webview_event(hide(), window, cx);
+            assert!(!workbench.webview_panels.panels[0].find_visible);
+            workbench.handle_webview_event(hide(), window, cx);
+            workbench.handle_webview_event(focus(true), window, cx);
+            assert!(workbench.editor_focus.is_focused(window));
+        });
     }
 
     /// A custom dialog covers the webviews: their native views would draw over its modal block (rscode#135). Where GPUI
