@@ -775,9 +775,9 @@ fn prepare_window(request: WindowRequest, cx: &mut App) -> anyhow::Result<(Prepa
     let flag_value = |flag: &str| args.iter().position(|arg| arg == flag).and_then(|i| args.get(i + 1)).cloned();
     let user_extensions_folder = app.user_extensions_folder.clone();
     let (profile, default_profile, profiles_home) = cx.update_global(|service: &mut user_data_profile::UserDataProfilesService, _| {
-        let profile = service.resolve(workspace.as_ref(), cli_profile.name.as_deref(), cli_profile.temp, development.is_some());
-        (profile, service.profiles.default_profile().clone(), service.profiles.profiles_home.clone())
-    });
+        let profile = service.resolve(workspace.as_ref(), cli_profile.name.as_deref(), cli_profile.temp, development.is_some())?;
+        Ok::<_, String>((profile, service.profiles.default_profile().clone(), service.profiles.profiles_home.clone()))
+    }).map_err(anyhow::Error::msg)?;
     let user_extensions = UserExtensions { global_storage: Some(user_data.join("User/globalStorage")), extensions_file: profile.current.extensions_resource.clone(), profiles_home: Some(profiles_home), ..UserExtensions::new(user_extensions_folder, &VERSION) };
     let mut extensions = builtins.clone();
     add_user_extensions(&mut extensions, user_extensions.scan()?);
