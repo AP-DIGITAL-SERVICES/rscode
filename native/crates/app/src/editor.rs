@@ -30,6 +30,7 @@ pub mod clipboard;
 pub mod commands;
 pub mod cursor_undo;
 pub mod decoration_types;
+pub mod gutter_icon;
 mod comment;
 pub(crate) mod cursor;
 pub mod drag_and_drop;
@@ -211,7 +212,17 @@ impl TextDocument {
     }
 
     pub fn is(&self, scheme: &str, path: &Path) -> bool {
-        self.scheme == scheme && self.path == path
+        if self.scheme != scheme || self.path != path {
+            return false;
+        }
+        if scheme == "file" || self.path.as_os_str() == path.as_os_str() {
+            return true;
+        }
+        // resources.ts ExtUri.getComparisonKey keeps a provider's query and fragment verbatim.
+        // Path comparison alone would fold separators even inside a query containing a URL.
+        let (stored, stored_fragment) = split_fragment(scheme, &self.path);
+        let (requested, fragment) = split_fragment(scheme, path);
+        stored_fragment == fragment && split_query(scheme, stored).1 == split_query(scheme, requested).1
     }
 
     /// For a Windows file tab, URI.toString folds the UNC host but preserves the share and file path.
@@ -1170,6 +1181,8 @@ pub struct EditorGroup {
     pub drawn: Option<u32>,
     /// `$registerTextEditorDecorationType` render options by decoration type key, read once.
     pub decoration_types: HashMap<String, decoration_types::DecorationType>,
+    /// A late icon read belongs to one registration, even when the host reuses its key.
+    pub next_decoration_order: usize,
     pub disposed: model_service::DisposedModels,
     /// The workbench's `IUndoRedoService`, shared by its text models and its file edits.
     pub undo_redo: edit_stack::UndoService,

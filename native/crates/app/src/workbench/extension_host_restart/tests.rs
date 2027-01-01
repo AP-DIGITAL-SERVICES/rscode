@@ -160,10 +160,12 @@ fn a_host_stop_keeps_the_workbench_s_own_providers(cx: &mut TestAppContext) {
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
     workbench.update(cx, |workbench, cx| {
         workbench.language_features.register("$registerHoverProvider", vec![json!(1), json!("*")]);
+        workbench.register_decoration_type("type1", &json!({}), cx);
         workbench.stop_extension_host(cx);
     });
     workbench.read_with(cx, |workbench, _| {
         assert!(workbench.language_features.registration(1).is_none(), "the host's provider goes");
+        assert!(workbench.editors.decoration_types.is_empty(), "the host's decoration type goes (MainThreadTextEditors)");
         for handle in [crate::workbench::links::WORKER_LINK_PROVIDER, crate::workbench::links::OUTPUT_LINK_PROVIDER, crate::workbench::suggest_controller::WORD_BASED_PROVIDER] {
             assert!(workbench.language_features.registration(handle).is_some(), "provider {handle} outlives the extension host");
         }

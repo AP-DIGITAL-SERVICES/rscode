@@ -28,10 +28,12 @@ use crate::editor::{
     on_disk, selections_after, split_fragment, split_query, text_between, uri_string,
 };
 use crate::commands::Outcome;
-use crate::editor::decoration_types::TextDecoration;
+use crate::editor::decoration_types::{DecorationType, TextDecoration};
+use crate::editor::gutter_icon::{GutterIcon, IconSource, icon_rule};
 use crate::editor::injected_text::InjectionOwner;
 use crate::languages::Languages;
 use crate::host_sync::snapshot_id;
+use crate::main_thread::normalize_document_uri;
 
 #[cfg(test)]
 mod tests;
@@ -58,8 +60,78 @@ fn cannot_open(scheme: &str, path: &Path, detail: &str) -> Value {
 }
 
 impl Workbench {
+    pub(crate) fn register_decoration_type(&mut self, key: &str, options: &Value, cx: &mut Context<Self>) {
+        let order = self.editors.next_decoration_order;
+        self.editors.next_decoration_order += 1;
+        if let Some(replaced) = self.editors.decoration_types.insert(key.to_string(), DecorationType::new(options, order)) {
+            self.release_gutter_icons(replaced.gutter_icons, cx);
+        }
+        // The base icon shows under the theme kinds whose own object has none.
+        let themed = [icon_rule(&options["light"]), icon_rule(&options["dark"])];
+        let unthemed = themed.each_ref().map(Option::is_none);
+        let rules = [(icon_rule(options), unthemed, false)].into_iter().chain(themed.into_iter().zip([[true, false], [false, true]]).map(|(rule, kinds)| (rule, kinds, true)));
+        for (rule, kinds, themed) in rules {
+            let Some((source, size)) = rule.filter(|_| kinds != [false, false]) else { continue };
+            match source {
+                IconSource::Bytes(bytes) => self.set_gutter_icon(key, kinds, GutterIcon::new(bytes, size, themed), cx),
+                // shortcut: the file service reads no `https` icon, which upstream's CSS loads; fetch it if an extension uses one.
+                IconSource::File(resource) => {
+                    let (key, bytes, start) = (key.to_string(), self.host.read_file(resource), self.extension_host_starts);
+                    cx.spawn(async move |workbench, cx| {
+                        let Ok(Ok(bytes)) = bytes.await else { return };
+                        let icon = GutterIcon::new(bytes, size, themed);
+                        let _ = workbench.update(cx, |workbench, cx| {
+                            // A restarted host counts its keys from the start again.
+                            if !workbench.is_current_host(start) || workbench.editors.decoration_types.get(&key).is_none_or(|current| current.order != order) {
+                                return;
+                            }
+                            workbench.set_gutter_icon(&key, kinds, icon, cx);
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// Sets the icon of a registered type under the light and the dark theme kinds of `kinds`.
+    fn set_gutter_icon(&mut self, key: &str, kinds: [bool; 2], icon: Option<GutterIcon>, cx: &mut Context<Self>) {
+        let Some(decoration_type) = self.editors.decoration_types.get_mut(key) else { return };
+        let mut replaced = [None, None];
+        for ((slot, old), _) in decoration_type.gutter_icons.iter_mut().zip(&mut replaced).zip(kinds).filter(|(_, shown)| *shown) {
+            if let Some(icon) = &icon {
+                icon.image.claim_asset(cx);
+            }
+            *old = std::mem::replace(slot, icon.clone());
+        }
+        self.release_gutter_icons(replaced, cx);
+    }
+
+    /// Frees the decoded images of icons no type has any more: GPUI keeps both an image it decoded and its texture
+    /// until told otherwise.
+    pub(super) fn release_gutter_icons(&self, icons: [Option<GutterIcon>; 2], cx: &mut gpui::App) {
+        for image in icons.into_iter().flatten().map(|icon| icon.image) {
+            let used = self.editors.decoration_types.values().flat_map(|decoration_type| decoration_type.gutter_icons.iter().flatten()).any(|icon| icon.image.id() == image.id());
+            // Deferred, because the texture is found through a window, and this one is being updated.
+            cx.defer(move |cx| {
+                if let Some(window) = cx.windows().first().filter(|_| !used) {
+                    let _ = window.update(cx, |_, window, cx| {
+                        if let Some(rendered) = image.clone().get_render_image(window, cx) {
+                            cx.drop_image(rendered, Some(window));
+                        }
+                    });
+                }
+                image.release_asset(cx);
+            });
+        }
+    }
+
     pub(crate) fn remove_decoration_type(&mut self, key: &str, cx: &mut Context<Self>) {
-        self.editors.decoration_types.remove(key);
+        if let Some(removed) = self.editors.decoration_types.remove(key) {
+            self.release_gutter_icons(removed.gutter_icons, cx);
+        }
         for editor in self.editors.all_editors_mut() {
             editor.replace_decorations(key, Vec::new());
         }
@@ -173,6 +245,17 @@ impl Workbench {
         self.host_model_release = Some((next_expiry, task));
     }
 
+    /// textEditorService.ts `createTextEditor` and textModelResolverService.ts `createModelReference` use the
+    /// same URI as mainThreadDocuments.ts. A text content provider alone does not give a scheme file semantics.
+    fn has_document_file_system(&self, scheme: &str) -> bool {
+        self.has_file_system_provider(scheme) || matches!(scheme, "vscode" | config::service::layout::LAYOUT_SETTINGS_SCHEME | exthost::main_thread_files::DEBUG_MEMORY_SCHEME)
+    }
+
+    fn normalized_editor_uri(&self, uri: &Value) -> Option<Value> {
+        uri["scheme"].as_str().filter(|scheme| self.has_document_file_system(scheme))?;
+        normalize_document_uri(uri)
+    }
+
     /// `$tryOpenDocument`: the model of a file, of the bytes an extension's file system provider read
     /// (`provider_content` an array) or of a content provider's text (a string), opened without an editor and kept
     /// while the host references it. `options.encoding` decodes a new model, or a clean open one again.
@@ -183,19 +266,33 @@ impl Workbench {
     /// `try_open_document` for an extension's `openTextDocument` and `showTextDocument`, which reject a file that seems
     /// binary (textFileEditorModel.ts `acceptTextOnly`). The diff editors keep such a file open as text.
     pub(crate) fn try_open_text_document(&mut self, uri: &Value, options: &Value, provider_content: &Value, ignore_path_case: bool, cx: &mut Context<Self>) -> HostResult {
-        self.open_document_model(uri, options, provider_content, ignore_path_case, true, cx)
+        let normalized = if provider_content.is_array() { normalize_document_uri(uri) } else { self.normalized_editor_uri(uri) };
+        self.open_document_model(normalized.as_ref().unwrap_or(uri), options, provider_content, ignore_path_case, true, cx)
     }
 
     fn open_document_model(&mut self, uri: &Value, options: &Value, provider_content: &Value, ignore_path_case: bool, accept_text_only: bool, cx: &mut Context<Self>) -> HostResult {
         let (scheme, ref path) = uri_parts(uri)?;
         // uriIdentityService.ts `asCanonicalUri`: where the provider ignores path case, the casing opened first wins.
         if ignore_path_case {
-            let lowercase = path.to_string_lossy().to_lowercase();
-            let first_casing = self.editors.all_editors().map(|model| model.document()).find(|document| document.scheme == scheme && document.path != *path && document.path.to_string_lossy().to_lowercase() == lowercase).map(|document| document.uri());
+            let (name, query) = split_query(scheme, path);
+            let lowercase = name.to_string_lossy().to_lowercase();
+            let first_casing = self.editors.all_editors().find_map(|model| {
+                let document = model.document();
+                if document.scheme != scheme || document.path == *path {
+                    return None;
+                }
+                let (name, other_query) = split_query(scheme, &document.path);
+                (other_query == query && name.to_string_lossy().to_lowercase() == lowercase).then(|| document.uri())
+            });
             if let Some(uri) = first_casing {
                 return self.open_document_model(&uri, options, provider_content, false, accept_text_only, cx);
             }
         }
+        // `Path` compares `/ws//a` and `/ws/a` equal. extHostDocuments.ts looks up the exact URI sent by
+        // HostSync, including the spelling of a model another entry point already opened. Content-only schemes
+        // keep the URI their provider was given.
+        let provider = provider_content.is_array() || self.has_document_file_system(scheme);
+        let opened_uri = |document: &TextDocument| if provider { document.uri() } else { uri.clone() };
         let too_large = || cannot_open(scheme, path, TOO_LARGE_FOR_SYNCING);
         let binary = || {
             let detail = crate::nls::localize_key(Some("vs/workbench/services/textfile/browser/textFileService#fileBinaryError"), "File seems to be binary and cannot be opened as text");
@@ -225,12 +322,13 @@ impl Workbench {
                 return Err(too_large());
             }
             model.text_model_mut().add_host_reference(Instant::now());
+            let opened = opened_uri(&model.document());
             if let Some(requested) = requested {
                 let provider_bytes = provider_content.is_array().then(|| serde_json::from_value(provider_content.clone()).expect("bytes from main_thread.rs"));
-                self.set_model_encoding(uri, scheme, path, requested, provider_bytes, cx)
+                self.set_model_encoding(&opened, scheme, path, requested, provider_bytes, cx)
                     .map_err(|detail| serialized_error(&format!("cannot open {}. Detail: {detail}", uri_string(scheme, path))))?;
             }
-            return Ok(uri.clone());
+            return Ok(opened);
         }
         let document = match (scheme, provider_content) {
             (config::service::layout::LAYOUT_SETTINGS_SCHEME, _) => self.layout_settings_document(path).map_err(|error| serialized_error(&error))?,
@@ -277,14 +375,15 @@ impl Workbench {
         }
         let index = self.editors.open_model(document);
         let model = &mut self.editors.models[index];
+        let opened = opened_uri(&model.document());
         model.text_model_mut().add_host_reference(Instant::now());
         model.text_model_mut().associated_file = scheme == "untitled";
         self.editors_changed(cx);
         // `_handleUntitledScheme` ends in `_doCreateUntitled`, which marks the host's document dirty.
         if scheme == "untitled" {
-            self.host.send("ExtHostDocuments", "$acceptDirtyStateChanged", vec![uri.clone(), json!(true)]);
+            self.host.send("ExtHostDocuments", "$acceptDirtyStateChanged", vec![opened.clone(), json!(true)]);
         }
-        Ok(uri.clone())
+        Ok(opened)
     }
 
     /// editorExtensions.ts `registerModelAndPositionCommand`: `handler` runs with a model of its first argument, which
@@ -737,6 +836,8 @@ impl Workbench {
 
     /// Open the text model in the requested group, preview unless pinned.
     fn open_text_document_tab(&mut self, uri: &Value, options: &Value, window: &mut Window, cx: &mut Context<Self>) -> Result<(), Value> {
+        let normalized = self.normalized_editor_uri(uri);
+        let uri = normalized.as_ref().unwrap_or(uri);
         let (scheme, ref path) = uri_parts(uri)?;
         let matches = |editor: &OpenEditor| editor.document().matches_tab_resource(scheme, path);
         let position = &options["position"];
@@ -819,6 +920,7 @@ impl Workbench {
     /// the workbench resolves itself runs `then` now. A provider that fails leaves no model, so `then` shows the error
     /// `try_show_text_document` gives for it.
     pub(super) fn with_host_text(&mut self, resource: Value, window: &mut Window, cx: &mut Context<Self>, then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static) {
+        let resource = self.normalized_editor_uri(&resource).unwrap_or(resource);
         if !self.needs_host_text(&resource) {
             return then(self, window, cx);
         }
@@ -827,11 +929,15 @@ impl Workbench {
             let content = content.await.ok().and_then(Result::ok);
             workbench
                 .update_in(cx, |workbench, window, cx| {
-                    // Another open may have made the model meanwhile.
-                    if let Some(content) = content.filter(|_| workbench.needs_host_text(&resource))
-                        && let Err(error) = workbench.try_open_document(&resource, &Value::Null, &content, false, cx)
-                    {
-                        eprintln!("[Text Model] cannot open {resource}: {error}");
+                    // The read may have activated a file system provider, or another open made the model meanwhile.
+                    if let Some(content) = content {
+                        let normalized = if content.is_array() { normalize_document_uri(&resource) } else { None };
+                        let resource = normalized.as_ref().unwrap_or(&resource);
+                        if workbench.needs_host_text(resource)
+                            && let Err(error) = workbench.try_open_document(resource, &Value::Null, &content, false, cx)
+                        {
+                            eprintln!("[Text Model] cannot open {resource}: {error}");
+                        }
                     }
                     then(workbench, window, cx);
                 })

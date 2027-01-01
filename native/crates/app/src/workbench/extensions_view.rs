@@ -12,7 +12,7 @@ use anyhow::Context as _;
 use exthost::extension_management::{Job, UserExtensions, add_user_extensions};
 use exthost::stores::{ExtensionInfo, GalleryExtension, QueryOptions, StoreKind};
 use exthost::scan::ScannedExtension;
-use gpui::{App, Context, FocusHandle, Image, ImageFormat, Task, UniformListScrollHandle, Window};
+use gpui::{App, Context, FocusHandle, Image, Task, UniformListScrollHandle, Window};
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -1685,7 +1685,7 @@ impl Workbench {
                 if response.status != 200 {
                     return None;
                 }
-                Some(Arc::new(Image::from_bytes(image_format(&response.body)?, response.body)))
+                Some(Arc::new(Image::from_bytes(crate::editor::gutter_icon::image_format(&response.body)?, response.body)))
             };
             let fallback = (!icon.fallback_uri.is_empty() && icon.fallback_uri != icon.uri).then_some(icon.fallback_uri.as_str());
             let image = get(&icon.uri).or_else(|| fallback.and_then(get));
@@ -1742,18 +1742,6 @@ fn gallery_options(query: &Query) -> QueryOptions {
 /// stores rank so; none keeps each store's relevance.
 fn merge_order(options: &QueryOptions) -> Option<exthost::stores::SortBy> {
     options.sort_by.or(options.text.is_empty().then_some(exthost::stores::SortBy::InstallCount))
-}
-
-/// The image format by its magic bytes; gallery icons are PNG, JPEG or SVG.
-fn image_format(bytes: &[u8]) -> Option<ImageFormat> {
-    match bytes {
-        [0x89, b'P', b'N', b'G', ..] => Some(ImageFormat::Png),
-        [0xFF, 0xD8, ..] => Some(ImageFormat::Jpeg),
-        [b'G', b'I', b'F', ..] => Some(ImageFormat::Gif),
-        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => Some(ImageFormat::Webp),
-        _ if String::from_utf8_lossy(&bytes[..bytes.len().min(512)]).contains("<svg") => Some(ImageFormat::Svg),
-        _ => None,
-    }
 }
 
 /// `shouldAutoUpdateExtension` with auto update off: the extension is selected, or its publisher is and it is not skipped.

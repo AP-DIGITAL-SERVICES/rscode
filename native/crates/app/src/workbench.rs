@@ -1381,6 +1381,10 @@ impl Workbench {
         .detach();
         cx.on_release(move |workbench, cx| {
             workbench.release_kwin_blur(&kwin_window, cx);
+            // The image cache outlives a closed or reloaded window.
+            for decoration in std::mem::take(&mut workbench.editors.decoration_types).into_values() {
+                workbench.release_gutter_icons(decoration.gutter_icons, cx);
+            }
             workbench.extension_locks.dispose(cx);
             workbench.flush_environment_collections();
             workbench.store_explorer_view_state();

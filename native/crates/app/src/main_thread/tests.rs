@@ -11,7 +11,7 @@ use exthost::{ExtensionHost, Inbox, SilentPeer, Waker, proxy_id};
 use futures::channel::mpsc::{UnboundedSender, unbounded};
 use serde_json::json;
 
-use super::{WorkbenchMainThread, WorkbenchOutbox};
+use super::{WorkbenchMainThread, WorkbenchOutbox, normalize_document_uri};
 use crate::host_sync::HostSync;
 
 fn main_thread(waker: Waker, requests: UnboundedSender<super::HostRequest>, outbox: Arc<Mutex<WorkbenchOutbox>>) -> WorkbenchMainThread {
@@ -543,4 +543,22 @@ fn folder_changes_and_activations_pass_a_waiting_provider() {
     }
     assert!(matches!(&received[0], HostEvent::Request(request) if request.method == "$registerCommand"));
     assert!(matches!(received[1], HostEvent::CommandActivated(..)));
+}
+
+/// uriIdentityService.ts `asCanonicalUri`: the Bookmarks extension opens `<folder>//<file>`, and `openTextDocument`
+/// rejects when the answer is not the URI the extension host knows the document by (rscode#2090).
+#[test]
+fn a_document_uri_is_normalized_before_it_opens() {
+    let normalized = |path: &str| {
+        let uri = json!({ "$mid": 1, "scheme": "file", "path": path, "external": format!("file://{path}"), "query": "q" });
+        normalize_document_uri(&uri).unwrap_or(uri)
+    };
+    for path in ["/ws//a b.txt", "/ws/./a b.txt", "/ws/x/../a b.txt", "//ws/a b.txt"] {
+        assert_eq!(normalized(path), json!({ "$mid": 1, "scheme": "file", "path": "/ws/a b.txt", "query": "q" }));
+    }
+    let provided = json!({ "$mid": 1, "scheme": "memfs", "path": "/x:" });
+    assert!(normalize_document_uri(&provided).is_none(), "a drive is a folder name for another scheme");
+    let alias = json!({ "$mid": 1, "scheme": "memfs", "authority": "server", "path": "/x:/../A", "query": "ref=Ab//Cd", "fragment": "L2", "fsPath": "/x:/../A", "external": "memfs://server/x%3A/../A" });
+    assert_eq!(normalize_document_uri(&alias), Some(json!({ "$mid": 1, "scheme": "memfs", "authority": "server", "path": "/A", "query": "ref=Ab//Cd", "fragment": "L2" })));
+    assert_eq!(normalized("/ws/a.txt")["external"], "file:///ws/a.txt", "a normal path keeps its URI as it is");
 }

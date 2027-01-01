@@ -193,6 +193,24 @@ fn a_glyph_on_line_1_keeps_the_light_bulb_inline(cx: &mut TestAppContext) {
     });
 }
 
+/// An extension's gutter icon is such a glyph (rscode#2090): the light bulb does not cover a bookmark.
+#[gpui::test]
+fn a_gutter_icon_on_line_1_keeps_the_light_bulb_inline(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = open("let x\nlet y", cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        let id = crate::host_sync::snapshot_id(workbench.editors.active().unwrap());
+        let options = json!({ "gutterIconPath": { "scheme": "data", "path": "image/svg+xml,<svg width='16' height='16'/>" } });
+        for (method, args) in [("$registerTextEditorDecorationType", vec![json!("probe"), json!("icon"), options]), ("$trySetDecorationsFast", vec![json!(id), json!("icon"), json!([1, 1, 1, 1])])] {
+            workbench.answer_host_request("MainThreadTextEditors", method, &args, window, cx).unwrap();
+        }
+    });
+    answer(&receiver, json!([edit_action("Add a", "a")]), cx);
+    workbench.read_with(cx, |workbench, _| {
+        let lightbulb = workbench.code_actions.lightbulb.as_ref().expect("an action shows the light bulb");
+        assert_eq!((lightbulb.line, lightbulb.column), (0, Some(0)));
+    });
+}
+
 /// actionWidget.ts: the list takes the focus, so typed keys navigate it (listWidget.ts `TypeNavigationController`)
 /// rather than edit the text, and the widget hides when the focus leaves it.
 #[gpui::test]

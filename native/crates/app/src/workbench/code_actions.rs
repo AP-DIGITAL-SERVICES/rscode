@@ -687,7 +687,8 @@ impl Workbench {
     }
 
     /// `hasDecoration`: another glyph margin decoration on the 1-based line, a breakpoint
-    /// (breakpointEditorContribution.ts), a stack frame (callStackEditorContribution.ts) or a test (testingDecorations.ts).
+    /// (breakpointEditorContribution.ts), a stack frame (callStackEditorContribution.ts), a test (testingDecorations.ts) or
+    /// an extension's `gutterIconPath`.
     fn glyph_margin_decorated(&self, editor: &OpenEditor, line: u32) -> bool {
         let uri = editor.document().uri_string();
         let path = editor.document().path.to_string_lossy().into_owned();
@@ -695,6 +696,7 @@ impl Workbench {
         self.debug.model.breakpoints_in(&uri).any(|breakpoint| breakpoint.line_number() == line)
             || self.stack_frame_glyph(editor, line).is_some()
             || tests_shown && !self.tests_at_line(&path, line).is_empty()
+            || !self.gutter_icon_decorations(&Self::decorations_on(editor, line as usize - 1..=line as usize - 1)).is_empty()
     }
 
     /// `computeLightBulbInfo`: the icon for AI and preferred quick fixes and the title with the keybinding.

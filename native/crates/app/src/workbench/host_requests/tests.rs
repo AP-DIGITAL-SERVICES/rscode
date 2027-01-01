@@ -41,6 +41,13 @@ fn file_uri(path: &Path) -> Value {
     crate::editor::uri_value("file", path)
 }
 
+fn added_document_uri(messages: &std::sync::mpsc::Receiver<crate::host_sync::HostMessage>) -> Option<Value> {
+    messages
+        .try_iter()
+        .find(|message| message.method == "$acceptDocumentsAndEditorsDelta" && message.args[0]["addedDocuments"].is_array())
+        .map(|delta| delta.args[0]["addedDocuments"][0]["uri"].clone())
+}
+
 #[cfg(windows)]
 #[gpui::test]
 fn a_definition_reuses_the_unc_tab_in_the_requested_group_before_a_hidden_model(cx: &mut TestAppContext) {
@@ -495,6 +502,117 @@ fn decoration_types_set_and_remove_editor_decorations(cx: &mut TestAppContext) {
     request("$removeTextEditorDecorationType", vec![json!("TextEditorDecorationType1")], cx).unwrap();
     assert!(workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().text_decorations.is_empty()));
     assert!(workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().injected_text.is_empty()));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// abstractCodeEditorService.ts `getCSSTextForModelDecorationGlyphMarginClassName`: `gutterIconPath` is drawn in the
+/// glyph margin of each line of the decoration, centered at its own size (rscode#2090, the Bookmarks extension).
+#[gpui::test]
+fn a_decorations_gutter_icon_is_drawn_in_the_glyph_margin(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("decorations-gutter-icon", cx);
+    open(&workbench, vec![file_uri(&dir.join("far.js"))], cx).unwrap();
+    std::fs::write(dir.join("dot.svg"), "<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'/>").unwrap();
+    let id = workbench.read_with(cx, |workbench, _| crate::host_sync::snapshot_id(workbench.editors.active().unwrap()));
+    let request = |method: &str, args: Vec<Value>, cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| workbench.answer_host_request("MainThreadTextEditors", method, &args, window, cx)).unwrap();
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    };
+    let shown = |cx: &mut VisualTestContext| ["gutter-icon-0", "gutter-icon-1", "gutter-icon-2"].map(|line| cx.debug_bounds(line).is_some());
+    let icon = |dark: bool, cx: &mut VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| workbench.editors.decoration_types["bookmark"].gutter_icon(dark).map(|icon| String::from_utf8(icon.image.bytes().to_vec()).unwrap()))
+    };
+    let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16px\" height=\"16px\"/>";
+    let data = json!({ "$mid": 1, "scheme": "data", "path": format!("image/svg+xml,{svg}") });
+    let options = json!({ "gutterIconPath": data, "light": { "gutterIconPath": file_uri(&dir.join("dot.svg")) } });
+    request("$registerTextEditorDecorationType", vec![json!("probe"), json!("bookmark"), options], cx);
+    assert_eq!(icon(true, cx).as_deref(), Some(svg));
+    assert!(icon(false, cx).unwrap().contains("width='8'"), "the light object's file");
+    assert_eq!(shown(cx), [false; 3]);
+    // The empty range at column 0 the Bookmarks extension sets, then a range of two lines.
+    request("$trySetDecorationsFast", vec![json!(id), json!("bookmark"), json!([2, 1, 2, 1])], cx);
+    assert_eq!(shown(cx), [false, true, false]);
+    let cell = cx.debug_bounds("gutter-icon-1").unwrap();
+    let line_height = workbench.read_with(cx, |workbench, _| workbench.editors.viewport.line_height);
+    assert_eq!((f32::from(cell.size.width), f32::from(cell.size.height)), (line_height, line_height));
+    request("$trySetDecorationsFast", vec![json!(id), json!("bookmark"), json!([1, 2, 2, 2])], cx);
+    assert_eq!(shown(cx), [true, true, false]);
+    // The pointer's breakpoint hint leaves the icon, and a breakpoint covers it.
+    let uri = crate::debug::uri_string(&file_uri(&dir.join("far.js")));
+    workbench.update(cx, |workbench, _| workbench.debug_view.hint = Some((uri, 0)));
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    assert_eq!(shown(cx), [true, true, false]);
+    workbench.update(cx, |workbench, _| drop(workbench.debug.model.add_breakpoints(&file_uri(&dir.join("far.js")), vec![crate::debug::BreakpointData::at(1)])));
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    assert_eq!(shown(cx), [false, true, false]);
+    request("$removeTextEditorDecorationType", vec![json!("bookmark")], cx);
+    assert_eq!(shown(cx), [false; 3]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// GPUI keeps a decoded image until it is released: two types share the one of equal bytes, and the last one frees it.
+#[gpui::test]
+fn a_gutter_icons_image_goes_with_the_last_type_that_has_it(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("decorations-gutter-icon-cache", cx);
+    open(&workbench, vec![file_uri(&dir.join("far.js"))], cx).unwrap();
+    let id = workbench.read_with(cx, |workbench, _| crate::host_sync::snapshot_id(workbench.editors.active().unwrap()));
+    let request = |method: &str, args: Vec<Value>, cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| workbench.answer_host_request("MainThreadTextEditors", method, &args, window, cx)).unwrap();
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    };
+    let options = json!({ "gutterIconPath": { "$mid": 1, "scheme": "data", "path": "image/svg+xml,<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\"/>" } });
+    for key in ["one", "two"] {
+        request("$registerTextEditorDecorationType", vec![json!("probe"), json!(key), options.clone()], cx);
+        request("$trySetDecorationsFast", vec![json!(id), json!(key), json!([1, 1, 1, 1])], cx);
+    }
+    let image = workbench.read_with(cx, |workbench, _| workbench.editors.decoration_types["one"].gutter_icon(true).unwrap().image.clone());
+    let cached = |cx: &mut VisualTestContext| cx.update(|_, cx| image.is_asset_cached(cx));
+    assert!(cached(cx), "the icon is drawn");
+    request("$removeTextEditorDecorationType", vec![json!("one")], cx);
+    assert!(cached(cx), "the other type still has it");
+    // Registered again without an icon, then removed.
+    request("$registerTextEditorDecorationType", vec![json!("probe"), json!("two"), json!({})], cx);
+    assert!(!cached(cx));
+
+    request("$registerTextEditorDecorationType", vec![json!("probe"), json!("new"), options], cx);
+    request("$trySetDecorationsFast", vec![json!(id), json!("new"), json!([1, 1, 1, 1])], cx);
+    assert!(cached(cx));
+    drop(workbench);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+    assert!(!cx.cx.update(|app| image.is_asset_cached(app)), "the window released both theme claims");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The extension host's keys start again with each host: an icon file the last host asked for is not its successor's.
+#[gpui::test]
+fn a_late_gutter_icon_of_a_replaced_host_is_dropped(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("decorations-gutter-icon-late", cx);
+    std::fs::write(dir.join("dot.svg"), "<svg/>").unwrap();
+    let options = json!({ "gutterIconPath": file_uri(&dir.join("dot.svg")) });
+    let has_icon = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.decoration_types["type1"].gutter_icon(true).is_some());
+    workbench.update(cx, |workbench, cx| {
+        workbench.register_decoration_type("type1", &options, cx);
+        workbench.extension_host_starts += 1;
+        workbench.register_decoration_type("type1", &json!({}), cx);
+    });
+    cx.run_until_parked();
+    assert!(!has_icon(cx));
+    workbench.update(cx, |workbench, cx| {
+        workbench.register_decoration_type("type1", &options, cx);
+        workbench.remove_decoration_type("type1", cx);
+        workbench.register_decoration_type("type1", &json!({}), cx);
+    });
+    cx.run_until_parked();
+    assert!(!has_icon(cx), "a reused key ignores the first registration's late file");
+    workbench.update(cx, |workbench, cx| workbench.register_decoration_type("type1", &options, cx));
+    cx.run_until_parked();
+    assert!(has_icon(cx), "the running host's icon");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -1019,6 +1137,142 @@ fn open_document_with_an_encoding_decodes_a_provider_model_again(cx: &mut TestAp
     open(json!("iso88591"), cx).unwrap();
     let document = workbench.read_with(cx, |workbench, _| workbench.editors.model("fake-fs", Path::new("/a/latin.txt")).map(|model| (model.document().lines.join("\n"), model.document().encoding.clone())));
     assert_eq!(document, Some(("café".to_string(), "iso88591".to_string())));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// textEditorService.ts and mainThreadDocuments.ts both call `asCanonicalUri`. extHostDocuments.ts
+/// `ensureDocumentData` looks up the answer in the documents it received, including any unsaved edits.
+#[gpui::test]
+fn open_document_reuses_the_dirty_file_opened_by_workbench_under_an_alias(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("open-document-alias", cx);
+    std::fs::create_dir(dir.join("sub")).unwrap();
+    std::fs::write(dir.join("a.txt"), "disk").unwrap();
+    let (sender, messages) = std::sync::mpsc::channel();
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.host = HostSync::new(sender);
+        let opened = workbench.execute_command("_workbench.open", vec![file_uri(&dir.join("sub/../a.txt"))], window, cx);
+        assert!(matches!(opened, crate::commands::Outcome::Ready(Ok(_))));
+        drop(workbench.execute_command("type", vec![json!({ "text": "unsaved " })], window, cx));
+        assert!(workbench.editors.active().unwrap().is_dirty());
+    });
+    let advertised = added_document_uri(&messages).unwrap();
+    for alias in ["sub//../a.txt", "a.txt", "./a.txt"] {
+        let uri = file_uri(&dir.join(alias));
+        let opened = workbench.update_in(cx, |workbench, window, cx| workbench.answer_host_request("MainThreadDocuments", "$tryOpenDocument", &[uri], window, cx)).unwrap();
+        assert_eq!(opened, advertised);
+    }
+    workbench.read_with(cx, |workbench, _| {
+        assert_eq!(workbench.editors.all_editors().count(), 1);
+        let editor = workbench.editors.active().unwrap();
+        assert!(editor.text_model().host_reference.is_some());
+        assert!(editor.is_dirty());
+        assert_eq!(editor.document().lines, ["unsaved disk"]);
+        assert_eq!(editor.document().uri(), advertised);
+    });
+    let key = |uri: &Value| crate::uri::Uri::from_json(uri).unwrap().to_string(false);
+    assert_eq!(key(&advertised), key(&file_uri(&dir.join("a.txt"))));
+    assert!(added_document_uri(&messages).is_none());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Rust's `Path` ignores repeated separators in an existing model. The host's URI map does not.
+#[gpui::test]
+fn open_document_answers_the_uri_already_sent_for_an_equivalent_path(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("open-document-separators", cx);
+    let (sender, messages) = std::sync::mpsc::channel();
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.host = HostSync::new(sender);
+        workbench.open_file(dir.join(".//far.js"), true, window, cx);
+    });
+    let advertised = added_document_uri(&messages).unwrap();
+    let uri = file_uri(&dir.join("far.js"));
+    assert_ne!(advertised["path"], uri["path"]);
+    let opened = workbench.update_in(cx, |workbench, window, cx| workbench.answer_host_request("MainThreadDocuments", "$tryOpenDocument", &[uri], window, cx)).unwrap();
+    assert_eq!(opened, advertised);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// uriIdentityService.ts `asCanonicalUri` normalizes provider paths before the read, leaving the query and
+/// the paths of schemes with only a text content provider as supplied.
+#[gpui::test]
+fn workbench_open_normalizes_only_file_system_provider_paths(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("open-provider-alias", cx);
+    let (sender, messages) = std::sync::mpsc::channel();
+    workbench.update(cx, |workbench, _| {
+        workbench.host = HostSync::new(sender);
+        workbench.file_system_providers.insert("memfs".into(), false);
+    });
+    let path = "/dir//sub/../a.txt";
+    let normalized = "/dir/a.txt";
+    for (scheme, requested, resolved, content) in [
+        ("memfs", normalized, normalized, json!(b"file")),
+        ("late-fs", path, normalized, json!(b"file")),
+        ("text-only", path, path, json!("text")),
+    ] {
+        let mut uri = json!({ "$mid": 1, "scheme": scheme, "authority": "store", "path": path, "query": "ref=Main//x", "fragment": "" });
+        let outcome = workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("_workbench.open", vec![uri.clone()], window, cx));
+        let crate::commands::Outcome::Pending(mut opened) = outcome else { panic!("waiting for the provider") };
+        let asked = messages.try_iter().find(|message| message.method == "resolveTextContent").unwrap();
+        uri["path"] = json!(requested);
+        assert_eq!(asked.args, [uri.clone()]);
+        if scheme == "late-fs" {
+            workbench.update(cx, |workbench, _| {
+                workbench.file_system_providers.insert(scheme.into(), false);
+            });
+        }
+        asked.reply.unwrap().send(Ok(content)).unwrap();
+        cx.run_until_parked();
+        assert_eq!(opened.try_recv().unwrap(), Some(Ok(Value::Null)));
+        uri["path"] = json!(resolved);
+        assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().uri()), uri);
+        let advertised = added_document_uri(&messages).unwrap();
+        assert_eq!(advertised, uri);
+        uri["path"] = json!(path);
+        let opened = workbench.update_in(cx, |workbench, window, cx| workbench.answer_host_request("MainThreadDocuments", "$tryOpenDocument", &[uri], window, cx)).unwrap();
+        assert_eq!(opened, advertised);
+        assert!(added_document_uri(&messages).is_none());
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// ExtUri.getComparisonKey distinguishes URLs in a provider query, even for the same normalized path.
+#[gpui::test]
+fn open_document_preserves_separators_in_a_provider_query(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("open-provider-query-separators", cx);
+    let queries = ["https://example.invalid/a//b", "https://example.invalid/a/b", "https://example.invalid/a/./b"];
+    for (index, query) in queries.into_iter().enumerate() {
+        let uri = json!({ "scheme": "memfs", "authority": "store", "path": "/dir//a.txt", "query": query });
+        let args = [uri, Value::Null, json!(query.as_bytes()), json!(index != 1)];
+        let opened = workbench.update_in(cx, |w, window, cx| w.answer_host_request("MainThreadDocuments", "$tryOpenDocument", &args, window, cx)).unwrap();
+        assert_eq!(opened["path"], "/dir/a.txt");
+        assert_eq!(opened["query"], query);
+    }
+    workbench.read_with(cx, |w, _| {
+        assert_eq!(w.editors.models.len(), queries.len());
+        for query in queries {
+            let resource = PathBuf::from(format!("//store/dir/a.txt?{query}"));
+            let model = w.editors.model("memfs", &resource).unwrap();
+            assert_eq!(model.document().lines, [query]);
+        }
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// workspace.test.ts `openTextDocument, actual casing first`: case applies to the path, never to the query.
+#[gpui::test]
+fn open_document_keeps_provider_queries_distinct_when_paths_ignore_case(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("open-provider-query", cx);
+    for (scheme, authority) in [("memfs", "store"), (files::user_data::SCHEME, "")] {
+        let open = |path: &str, query: &str, cx: &mut VisualTestContext| {
+            let uri = json!({ "scheme": scheme, "authority": authority, "path": path, "query": query });
+            let args = [uri, Value::Null, json!(b"file"), json!(true)];
+            workbench.update_in(cx, |workbench, window, cx| workbench.answer_host_request("MainThreadDocuments", "$tryOpenDocument", &args, window, cx)).unwrap()
+        };
+        let first = open("/dir/A.txt", "ref=Main", cx);
+        assert_eq!(open("/dir/sub//../a.txt", "ref=Main", cx), first);
+        assert_eq!(open("/dir/a.txt", "ref=main", cx)["query"], "ref=main");
+    }
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.models.len()), 4);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

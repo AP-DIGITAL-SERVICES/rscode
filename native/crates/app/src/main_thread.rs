@@ -25,6 +25,29 @@ use crate::workbench::text_model_resolver::ContentProviders;
 #[cfg(test)]
 mod tests;
 
+/// uriIdentityService.ts `asCanonicalUri` for a file system provider. Both the editor and the extension host
+/// open `/ws//a.txt` as `/ws/a.txt` (rscode#2090). Keep the original URI when the path is already normalized.
+pub(crate) fn normalize_document_uri(uri: &Value) -> Option<Value> {
+    let path = uri["path"].as_str().filter(|path| path.starts_with('/'))?;
+    if !(path.contains("//") || path.contains("/.") || cfg!(windows) && uri["scheme"] == "file") {
+        return None;
+    }
+    let normalized = match uri["scheme"].as_str() {
+        Some("file") => config::uri::normalize_file_path(uri["authority"].as_str().unwrap_or_default(), path),
+        _ => config::uri::normalize_path(path),
+    };
+    if normalized == path {
+        return None;
+    }
+    let mut uri = uri.clone();
+    uri["path"] = Value::String(normalized);
+    // What `URI.toJSON` cached of the old path, which `URI.revive` would take over it.
+    for cached in ["external", "fsPath"] {
+        uri.as_object_mut().expect("it has a path").remove(cached);
+    }
+    Some(uri)
+}
+
 pub struct HostRequest {
     pub proxy: &'static str,
     pub method: String,
@@ -112,6 +135,9 @@ impl MainThread for WorkbenchMainThread {
         // host_requests.rs opens `vscode` documents: the default settings content lives in the workbench.
         let through_provider = scheme != "file" && scheme != "vscode" && capabilities.is_some();
         if method == "$tryOpenDocument" {
+            if capabilities.is_some() && let Some(normalized) = normalize_document_uri(&args[0]) {
+                args[0] = normalized;
+            }
             // host_requests.rs reads the provider's bytes at 2 and whether paths ignore case at 3.
             args.resize(3, Value::Null);
             args.push(json!(capabilities.is_some_and(|capabilities| capabilities & files::PATH_CASE_SENSITIVE == 0)));
@@ -376,7 +402,11 @@ impl WorkbenchMainThread {
         if self.has_content_provider(uri) {
             return self.provide_text_content(session, uri).map(Value::String).map_err(|detail| serialized_error(&format!("cannot open {}. Detail: {detail}", uri_text(uri))));
         }
-        match files::read_file(&mut Providers { session }, &resource(uri)) {
+        // The provider may register on `onFileSystem:<scheme>` during this first read.
+        let mut providers = Providers { session };
+        let normalized = providers.capabilities(uri["scheme"].as_str().unwrap_or_default()).and_then(|_| normalize_document_uri(uri));
+        let uri = normalized.as_ref().unwrap_or(uri);
+        match files::read_file(&mut providers, &resource(uri)) {
             Ok(bytes) => Ok(json!(bytes)),
             Err(error) => Err(serialized_error(&format!("cannot open {}. Detail: {error}", uri_text(uri)))),
         }

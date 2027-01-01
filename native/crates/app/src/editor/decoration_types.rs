@@ -12,6 +12,7 @@ use super::edit_batch::EditBatch;
 use super::emoji_columns;
 use super::folding::tracked;
 use super::full_width_columns;
+use super::gutter_icon::GutterIcon;
 use super::injected_text::{InjectedText, InjectionOwner};
 use super::minimap::is_full_width_character;
 
@@ -54,6 +55,8 @@ pub struct DecorationType {
     /// domStylesheets.ts `createCSSRule` inserts each rule first in the sheet, so where two types' rules tie, the
     /// one registered first (the lower `order`) wins.
     pub order: usize,
+    /// `gutterIconPath` under a light and a dark theme, once its bytes are there (`register_decoration_type`).
+    pub gutter_icons: [Option<GutterIcon>; 2],
 }
 
 impl DecorationType {
@@ -67,7 +70,12 @@ impl DecorationType {
             dark_rule: DecorationStyle::from_rule(&options["dark"]),
             stickiness,
             order,
+            gutter_icons: [None, None],
         }
+    }
+
+    pub fn gutter_icon(&self, dark: bool) -> Option<&GutterIcon> {
+        self.gutter_icons[usize::from(dark)].as_ref()
     }
 
     /// The unthemed rule and the theme kind's rule, apart.

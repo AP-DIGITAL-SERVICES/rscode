@@ -1131,7 +1131,11 @@ mod tests {
         });
         cx.run_until_parked();
         let tabs = workbench.read_with(cx, |workbench, _| workbench.editors.editors.iter().map(|editor| (editor.document().scheme.clone(), editor.document().path.clone())).collect::<Vec<_>>());
-        assert_eq!(tabs, [("file".to_owned(), image), ("file".to_owned(), text)]);
+        // The text editor opens the canonical URI, even when the preview was given a path
+        // containing "..". Assert its exact resource and position independently of normalization.
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(3).unwrap();
+        let normalized = root.join("port/fixtures/webviews/image.png");
+        assert_eq!(tabs, [("file".to_owned(), normalized), ("file".to_owned(), text)]);
     }
 
     /// editorGroupView.ts `replaceEditors` closes the text editor an image preview replaces, as Reopen as Preview does.

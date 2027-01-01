@@ -162,6 +162,10 @@ impl Workbench {
         self.dispose_custom_editor_providers(cx);
         self.urls.handlers.clear();
         self.urls.openers.clear();
+        // MainThreadTextEditors: the decoration types the host registered, with their decorations.
+        for key in self.editors.decoration_types.keys().cloned().collect::<Vec<_>>() {
+            self.remove_decoration_type(&key, cx);
+        }
         // MainThreadDiagnostics: `changeAll(owner, [])` for each owner the host used.
         let host_markers = self.diagnostics.service.read(ReadOptions::default());
         let mut owners: Vec<String> = host_markers.iter().filter(|marker| marker.origin.as_deref() == Some(super::diagnostics::EXT_HOST_ID)).map(|marker| marker.owner.clone()).collect();

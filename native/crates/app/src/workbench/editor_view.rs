@@ -2654,6 +2654,7 @@ impl Workbench {
             }
         }
         let decorations = visible_model_lines.map_or_else(Vec::new, |(start, end)| Self::decorations_on(editor, start..=end));
+        let gutter_icons = if metrics.glyph_margin { self.gutter_icon_decorations(&decorations) } else { Vec::new() };
         // wordHighlighter.ts stops on blur: a notebook cell or playground snippet without the focus has none.
         let word_highlights: Vec<_> = visible_model_lines.filter(|_| !stacked || focused).map_or_else(Vec::new, |(start, end)| {
             editor.highlights.iter().filter(|(line, _)| (start..=end).contains(line)).collect()
@@ -3119,6 +3120,8 @@ impl Workbench {
                             _ => {}
                         }
                     }));
+                let gutter_icon = Self::gutter_icon_on(&gutter_icons, &segment).map(|icon| Self::gutter_icon_element(icon, metrics.glyph_margin_width(), metrics.line_height, (metrics.font_size, metrics.char_width)));
+                let has_gutter_icon = gutter_icon.is_some();
                 div()
                     .w_full()
                     .h(px(metrics.line_height))
@@ -3133,8 +3136,9 @@ impl Workbench {
                             .relative()
                             .flex_none()
                             .on_mouse_move(cx.listener(|workbench, _: &MouseMoveEvent, _, _| workbench.debug_hover_glyph_margin_moved()))
-                            .child(self.breakpoint_glyph_margin(editor, index, metrics.glyph_margin_width(), metrics.line_height, cx))
-                            .children(self.lightbulb_glyph(editor, index, metrics.line_height, cx).map(|lightbulb| lightbulb.absolute().top_0().left_0()))
+                            .child(self.breakpoint_glyph_margin(editor, index, metrics.glyph_margin_width(), metrics.line_height, gutter_icon, cx))
+                            // An icon set on the light bulb's line after it showed: the next update hides the light bulb.
+                            .children(self.lightbulb_glyph(editor, index, metrics.line_height, cx).filter(|_| !has_gutter_icon).map(|lightbulb| lightbulb.absolute().top_0().left_0()))
                             .children(self.edit_setting_glyph(editor, index, metrics.glyph_margin_width(), metrics.line_height, edit_setting_line, cx)),
                     )
                     .child(self.gutter_mouse(number, index, cx))
