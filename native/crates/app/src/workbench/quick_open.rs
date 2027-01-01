@@ -307,7 +307,7 @@ impl Workbench {
                 let mut files = extra_files;
                 if !query.folder_queries.is_empty() {
                     let result = search::file_search::search(&query, &rg, &search_cancellation, &mut |folder, relative_path| {
-                        files.push(FileEntry { relative_path: relative_path.to_owned(), path: folder.join(relative_path) });
+                        files.push(FileEntry { relative_path: relative_path.to_owned(), path: search::ripgrep::absolute_path(folder, relative_path) });
                     });
                     if let Err(error) = result {
                         eprintln!("quick open file search: {error}");
