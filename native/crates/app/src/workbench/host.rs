@@ -23,7 +23,10 @@ use crate::commands::Outcome;
 use crate::main_thread_quick_open::Owner;
 use crate::quick_input::{Button, Entry, Event, Item, Kind, QuickInput};
 #[cfg(not(test))]
-use crate::open_window_or_log;
+pub(super) use crate::open_window_or_log;
+// main.rs `open_window` needs the app's extensions and an extension host. Tests open a bare workbench.
+#[cfg(test)]
+pub(super) use tests::open_request_window as open_window_or_log;
 use crate::{CliProfile, WindowRequest};
 
 /// native.ts `FocusMode`: whether bringing a window to the front may take the focus from another application.
@@ -37,7 +40,7 @@ pub(super) enum FocusMode {
 
 /// windowImpl.ts `focus`: brings `window` to the front, and with `Force` the application too. Does nothing in
 /// hidden-window mode: such an instance must never activate the app (launchMainService.ts `start`).
-fn activate_window(window: &mut Window, focus: FocusMode, cx: &App) {
+pub(super) fn activate_window(window: &mut Window, focus: FocusMode, cx: &App) {
     if cx.has_global::<crate::launch::HiddenWindowMode>() {
         return;
     }
@@ -385,6 +388,14 @@ impl Workbench {
     }
 }
 
+/// The stack is front to back, but can be empty before a window is ordered in. Some platforms only
+/// report the active window. Skip auxiliary windows in each case.
+pub(super) fn last_active_workbench(cx: &App) -> Option<WindowHandle<Workbench>> {
+    cx.window_stack().into_iter().flatten().find_map(|window| window.downcast::<Workbench>())
+        .or_else(|| cx.active_window()?.downcast::<Workbench>())
+        .or_else(|| cx.windows().into_iter().find_map(|window| window.downcast::<Workbench>()))
+}
+
 /// launchMainService.ts `startOpenWindow` for a second instance's command line: without paths the last active window
 /// comes to the front (the macOS default of `window.openWithoutArgumentsInNewWindow`), or an empty window opens with
 /// `on` or `--new-window`. With paths, windowsMainService.ts `open`: `--add` folders join the last active window, `--remove` folders leave it,
@@ -392,23 +403,35 @@ impl Workbench {
 /// `--wait` or `window.openFoldersInNewWindow` keep the first one in the last active window. `from_dock` is the
 /// `DOCK` context of Finder and the Dock, where files open in a new window too.
 pub(crate) fn start_open_window(args: Vec<String>, cwd: PathBuf, from_dock: bool, launched_from_cli: bool, cx: &mut App) {
-    let parsed = match crate::argv::parse_and_validate(&args[1..]) {
+    let args = crate::argv::protocol_url_args(args);
+    let Some(options) = args.get(1..) else { return };
+    let parsed = match crate::argv::parse_and_validate(options) {
         Ok((parsed, _)) => parsed,
         Err(error) => return eprintln!("[windows] {error}"),
     };
+    // launchMainService.ts `start`: the url service takes a second instance's `--open-url`. The port's flag takes one
+    // url, so paths and `--wait` can come with it: they open below, as on a first start.
+    let Ok(open_url) = parsed.protocol_url() else { return };
+    let has_url = open_url.is_some();
+    if let Some(url) = open_url {
+        super::url_handler::open_system_url(url, cx);
+        if parsed.positional.is_empty() && !parsed.flag("folder-uri") && !parsed.flag("wait") {
+            return;
+        }
+    }
     let profile = CliProfile::from_args(&args, launched_from_cli);
     let mut command_line = CommandLine::from_args(&parsed, &cwd);
-    let last_active = cx.window_stack().unwrap_or_else(|| cx.windows()).into_iter().find_map(|window| window.downcast::<Workbench>());
+    let last_active = last_active_workbench(cx);
     // Without a window to add to or remove from, `--add` and `--remove` folders open (windowsMainService.ts `open`).
     if last_active.is_none() {
         command_line.without_window();
     }
     let CommandLine { workspaces, folder_uris, folders_to_add, folders_to_remove, folder_uris_to_remove, mut files, new_window, reuse_window } = command_line;
     let setting = |key: &str, cx: &App| last_active.and_then(|handle| handle.read(cx).ok()).map(|workbench| workbench.setting(key));
-    // `--remove` folders leave the last active window, before any folder opens.
-    let mut removed_in_window = false;
+    // The last active window took the url or, before any folder opens, lost the `--remove` folders: no empty one opens.
+    let mut handled_in_window = has_url;
     if let Some(handle) = last_active.filter(|_| !folders_to_remove.is_empty() || !folder_uris_to_remove.is_empty()) {
-        removed_in_window = true;
+        handled_in_window = true;
         drop(handle.update(cx, |workbench, window, cx| {
             let existing = workbench.workspace().map(|workspace| workspace.folders.clone()).unwrap_or_default();
             let to_remove = super::workspace_editing::workspace_folders_to_remove(&existing, folders_to_remove, folder_uris_to_remove);
@@ -421,13 +444,13 @@ pub(crate) fn start_open_window(args: Vec<String>, cwd: PathBuf, from_dock: bool
         let files = std::mem::take(&mut files);
         open_window_request(None, WindowRequest { workspace: Some(Workspace::folder_uri(uri)), files, profile: profile.clone(), ..WindowRequest::default() }, FocusMode::Force, cx);
     }
-    if parsed.positional.is_empty() && (!folder_uris.is_empty() || (removed_in_window && files.wait_marker.is_none())) {
+    if parsed.positional.is_empty() && (!folder_uris.is_empty() || (handled_in_window && files.wait_marker.is_none())) {
         return;
     }
     if parsed.positional.is_empty() {
         let in_new_window = new_window || profile.is_forced() || (!reuse_window && setting("window.openWithoutArgumentsInNewWindow", cx).is_none_or(|value| value == "on"));
-        // `--remove --folder-uri .. --wait`: the marker goes to the window the folders left, not to a new empty one.
-        match last_active.filter(|_| removed_in_window || !in_new_window) {
+        // `--open-url .. --wait` and `--remove --folder-uri .. --wait`: the marker goes to that window, not to a new empty one.
+        match last_active.filter(|_| handled_in_window || !in_new_window) {
             Some(handle) => drop(handle.update(cx, |workbench, window, cx| {
                 workbench.open_command_line_files(files, None, window, cx);
                 activate_window(window, FocusMode::Force, cx);
@@ -447,7 +470,9 @@ pub(crate) fn start_open_window(args: Vec<String>, cwd: PathBuf, from_dock: bool
         }));
     }
     // `shouldOpenNewWindow`: forced by the flags, else `window.openFoldersInNewWindow`, else new unless `--wait`.
+    // The window with the url stays: a reload for the folder would drop its prompt.
     let folder_in_new_window = match (new_window, reuse_window, setting("window.openFoldersInNewWindow", cx)) {
+        _ if has_url => true,
         (_, true, _) => false,
         (true, _, _) => true,
         (_, _, Some(value)) if value == "on" || value == "off" => value == "on",
@@ -459,8 +484,8 @@ pub(crate) fn start_open_window(args: Vec<String>, cwd: PathBuf, from_dock: bool
         (_, _, Some(value)) if value == "on" || value == "off" => value == "on",
         _ => from_dock,
     };
-    // `--wait` waits on the window the folders left, not on a new empty one: a marker alone goes there.
-    let files_in_new_window = files_in_new_window && !(removed_in_window && files.is_empty());
+    // `--wait` waits on the window that took the url or lost the folders, not on a new empty one: a marker alone goes there.
+    let files_in_new_window = files_in_new_window && !(handled_in_window && files.is_empty());
     let mut files = Some(files).filter(|files| !files.is_empty() || files.wait_marker.is_some());
     for (index, path) in workspaces.into_iter().enumerate() {
         let reuse = index == 0 && !folder_in_new_window;
@@ -544,11 +569,7 @@ pub(super) fn open_window_request(openable: Option<Openable>, mut request: Windo
                 window.refresh();
                 activate_window(window, focus, cx);
             })),
-            #[cfg(not(test))]
             None => open_window_or_log(request, cx),
-            // main.rs `open_window` needs the app's extensions and an extension host; tests open a bare workbench window.
-            #[cfg(test)]
-            None => tests::open_request_window(request, cx),
         }
     });
 }
@@ -586,10 +607,7 @@ pub(super) fn open_extension_development_host_window(args: &[String], cx: &mut A
             return;
         }
         let request = WindowRequest { workspace: workspaces.into_iter().next().map(config::workspace::Workspace::open), files, development: Some(development), host_debug, ..WindowRequest::default() };
-        #[cfg(not(test))]
         open_window_or_log(request, cx);
-        #[cfg(test)]
-        tests::open_request_window(request, cx);
     });
     Ok(())
 }

@@ -198,7 +198,7 @@ use workbench::Workbench;
 
 fn main() -> anyhow::Result<()> {
     perf::mark("code/didStartMain");
-    let args: Vec<String> = std::env::args().collect();
+    let args = argv::protocol_url_args(std::env::args().collect());
     #[cfg(target_os = "macos")]
     if let Some(cwd) = std::env::var_os(update::install::RELAUNCH_CWD) {
         // SAFETY: still single-threaded. Do not pass the updater's directory to child processes.
@@ -304,8 +304,8 @@ fn main() -> anyhow::Result<()> {
     // opens an empty window with the file.
     let command_line = workbench::command_line::CommandLine::from_args(&parsed, &working_dir);
     let development = ExtensionDevelopment::from_args(&args)?;
-    // An unbundled build gets no `open-url` event: `--open-url <url>` hands the url in.
-    let open_url = flag_value("--open-url");
+    // app.ts `resolveInitialProtocolUrls`: Windows and Linux pass the URL on the command line.
+    let open_url = parsed.protocol_url().map_err(anyhow::Error::msg)?;
     let shell_env_error = apply_shell_env(args.iter().any(|arg| arg == "--force-disable-user-env"), &user_data);
     #[cfg(target_os = "linux")]
     use_shared_memory_webview_frames();
@@ -342,7 +342,7 @@ fn main() -> anyhow::Result<()> {
     touch_bar::ignore_stale_finder_observations();
     let application = application();
     application.on_reopen(reopen);
-    // app.ts `open-url` and `open-file`: the bundle's CFBundleURLTypes route `code-oss://` urls here, its
+    // app.ts `open-url` and `open-file`: the bundle's CFBundleURLTypes route `rscode://` urls here, its
     // CFBundleDocumentTypes the files and folders opened from Finder or dropped on the Dock as `file://` urls.
     let (url_sender, mut urls) = futures::channel::mpsc::unbounded::<Vec<String>>();
     application.on_open_urls(move |opened| drop(url_sender.unbounded_send(opened)));
@@ -454,7 +454,7 @@ pub(crate) struct WindowRequest {
     pub files: workbench::command_line::FilesToOpen,
     pub development: Option<ExtensionDevelopment>,
     pub host_debug: ExtensionHostDebug,
-    open_url: Option<String>,
+    open_url: Option<argv::ProtocolUrl>,
     screenshot: Option<PathBuf>,
     screenshot_keys: Vec<Keystroke>,
     screenshot_input: String,
@@ -693,7 +693,7 @@ struct PreparedWindow {
     files: workbench::command_line::FilesToOpen,
     development: Option<ExtensionDevelopment>,
     host_debug: ExtensionHostDebug,
-    open_url: Option<String>,
+    open_url: Option<argv::ProtocolUrl>,
     screenshot: Option<PathBuf>,
     screenshot_keys: Vec<Keystroke>,
     screenshot_input: String,
@@ -1077,7 +1077,7 @@ fn build_workbench(prepared: PreparedWindow, window: &mut Window, cx: &mut gpui:
     workbench.show_release_notes_after_update(args.iter().any(|arg| arg == "--skip-release-notes"), window, cx);
     perf::set_startup_editors(workbench.visible_editor_ids());
     perf::mark("code/didRestoreEditors");
-    if let Some(url) = &open_url {
+    if let Some(url) = open_url {
         workbench.open_protocol_url(url, window, cx);
     }
     let launch = HostLaunch { process: HostProcess::Runtime(runtime), user_data: user_data.clone() };
