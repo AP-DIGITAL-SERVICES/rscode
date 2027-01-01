@@ -1528,37 +1528,41 @@ impl Workbench {
         let minimap_enabled = self.minimap_enabled(editor);
         let viewport = self.editors.viewport;
         let lines = editor.visible_lines(viewport);
-        let zones = editor.zones_between(lines.clone());
-        let zones_above: f32 = zones.iter().filter(|zone| zone.0 == lines.start).map(|zone| zone.1).sum();
-        let lines_top = editor.line_top(lines.start, viewport) - zones_above - editor.scroll.top;
-        let first_line = lines.start;
+        let (zones_above, zones) = editor.visible_zones(viewport);
+        let lines_top = viewport.line_top(lines.start) + zones_above - editor.scroll.top;
         let mut rows = Vec::new();
         // The glide's overlay is drawn over these rows (`cursor_glide_overlay`).
         self.cursor_glide.borrow_mut().in_text_area = Some(editor.model_id);
-        let drawn_lines = self.editor_lines(editor, lines, metrics, window, cx);
+        let mut drawn_lines = self.editor_lines(editor, lines.clone(), metrics, window, cx).into_iter();
         self.cursor_glide.borrow_mut().in_text_area = None;
         // The parts no line covers, where the rulers are drawn apart from the lines.
         let mut line_top = lines_top;
         let mut uncovered = vec![(0., lines_top.max(0.))];
-        for (index, row) in drawn_lines.into_iter().enumerate() {
-            let zones_height: f32 = zones.iter().filter(|zone| zone.0 == first_line + index).map(|zone| zone.1).sum();
-            uncovered.push((line_top, zones_height));
-            line_top += zones_height + metrics.line_height;
-            // mouseHandler.ts: a press on a view zone (CONTENT_VIEW_ZONE) leaves the cursor and, not prevented, blurs the textarea.
-            rows.extend(zones.iter().filter(|zone| zone.0 == first_line + index).map(|zone| {
-                let body = self.view_zone_body(editor, zone.2, zone.1, metrics.content_left(), cx);
-                if self.suppresses_mouse_down(editor, zone.2) {
-                    // mouseTarget.ts `_getZoneAtCoord`: the upper half presses the end of the line above, the lower half the start of the line below.
-                    let line_below = zone.0;
-                    let (upper, lower) = if line_below > 0 { ((line_below - 1, f32::MAX), (line_below, 0.)) } else { ((line_below, 0.), (line_below, 0.)) };
-                    return body.child(self.zone_press_half(upper, cx).top_0()).child(self.zone_press_half(lower, cx).bottom_0());
-                }
-                body.on_mouse_down(MouseButton::Left, |_, window, cx| {
-                    cx.stop_propagation();
-                    window.blur(cx);
-                })
-            }));
-            rows.push(row);
+        let mut zones = zones.into_iter().peekable();
+        // A zone can be visible above the first line or below the last one drawn.
+        for line_below in lines.start..=lines.end {
+            while let Some((_, height, id)) = zones.next_if(|zone| zone.0 == line_below) {
+                uncovered.push((line_top, height));
+                line_top += height;
+                let body = self.view_zone_body(editor, id, height, metrics.content_left(), cx);
+                let body = if self.suppresses_mouse_down(editor, id) {
+                    // mouseTarget.ts `getZoneAtCoord`: both halves target the only adjacent line at either end.
+                    let upper = line_below.checked_sub(1).map_or_else(|| (editor.model_line(0), 0.), |line| (editor.model_line(line), f32::MAX));
+                    let lower = if line_below < view_line_count { (editor.model_line(line_below), 0.) } else { upper };
+                    body.child(self.zone_press_half(upper, cx).top_0()).child(self.zone_press_half(lower, cx).bottom_0())
+                } else {
+                    // mouseHandler.ts: a press on a view zone (CONTENT_VIEW_ZONE) leaves the cursor and, not prevented, blurs the textarea.
+                    body.on_mouse_down(MouseButton::Left, |_, window, cx| {
+                        cx.stop_propagation();
+                        window.blur(cx);
+                    })
+                };
+                rows.push(body);
+            }
+            if let Some(row) = drawn_lines.next() {
+                rows.push(row);
+                line_top += metrics.line_height;
+            }
         }
         uncovered.push((line_top, (self.editors.viewport.height - line_top).max(0.)));
         let minimap_width = self.minimap.info.as_ref().map_or(0., |(info, _)| info.width as f32);

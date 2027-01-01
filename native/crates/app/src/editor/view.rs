@@ -13,7 +13,7 @@ pub const LINE_HEIGHT: f32 = 18.;
 pub const VERTICAL_SCROLLBAR_WIDTH: f32 = 14.;
 pub const HORIZONTAL_SCROLLBAR_HEIGHT: f32 = 12.;
 /// `editor.scrollBeyondLastColumn`, in typical halfwidth characters.
-const SCROLL_BEYOND_LAST_COLUMN: f32 = 4.;
+pub const SCROLL_BEYOND_LAST_COLUMN: f32 = 4.;
 /// scrollableElement.ts `SCROLL_WHEEL_SENSITIVITY`.
 const SCROLL_WHEEL_SENSITIVITY: f32 = 50.;
 /// viewLines.ts `HORIZONTAL_EXTRA_PX` and `editor.revealHorizontalRightPadding`.
@@ -91,14 +91,15 @@ impl OpenEditor {
         viewport.height.max(lines + (viewport.height - viewport.line_height).max(0.))
     }
 
-    /// `_computeContentWidth` without wrapping: the widest line drawn so far, 4 columns and the vertical scrollbar.
-    // shortcut: a view zone's `minWidthInPx` (renderLines.ts, the inline deleted lines of a diff) does not widen it (rscode#1297).
+    /// `_computeContentWidth` without wrapping: the widest line drawn so far, 4 columns and the vertical scrollbar, or
+    /// the widest view zone (`getWhitespaceMinWidth`).
     pub fn scroll_width(&self, viewport: Viewport) -> f32 {
         // With viewport wrapping the lines fit, so only the widest drawn line counts.
         if self.word_wrap.options().is_some_and(|options| options.viewport_wrapping) {
             return viewport.width.max(self.max_line_width);
         }
-        viewport.width.max(self.max_line_width + SCROLL_BEYOND_LAST_COLUMN * viewport.char_width + viewport.vertical_scrollbar_width)
+        let zones = self.max_zone_columns * viewport.char_width;
+        viewport.width.max(self.max_line_width + SCROLL_BEYOND_LAST_COLUMN * viewport.char_width + viewport.vertical_scrollbar_width).max(zones)
     }
 
     /// `ViewLines._ensureMaxLineWidth`: the content width grows with the lines that were drawn.
@@ -441,6 +442,26 @@ mod tests {
         assert_eq!(editor.scroll_height(viewport), 100. * 18. + 12.);
         editor.set_scroll(1e9, 0., viewport);
         assert_eq!(editor.scroll.top, 100. * 18. + 12. - 360.);
+    }
+
+    /// viewLayout.ts `_computeContentWidth`: the widest view zone (`getWhitespaceMinWidth`) counts beside the lines.
+    #[test]
+    fn a_wide_view_zone_scrolls_to_its_end() {
+        let mut editor = editor_with("a\nb");
+        assert_eq!(editor.scroll_width(VIEWPORT), 400.);
+        let widest = editor.add_wide_view_zone(None, 18., 125.);
+        let narrower = editor.add_wide_view_zone(Some(Position::new(0, 0)), 18., 70.);
+        editor.add_view_zone(None, 18.);
+        assert_eq!(editor.scroll_width(VIEWPORT), 900.);
+        assert_eq!(editor.scroll_width(Viewport { char_width: 9., ..VIEWPORT }), 1125.);
+        editor.set_scroll(0., 1e9, VIEWPORT);
+        assert_eq!(editor.scroll.left, 900. - 400.);
+        editor.remove_view_zone(widest);
+        assert_eq!(editor.scroll_width(VIEWPORT), 70. * VIEWPORT.char_width);
+        editor.remove_view_zones([narrower].into_iter());
+        assert_eq!(editor.scroll_width(VIEWPORT), VIEWPORT.width);
+        editor.saw_line_width(500.);
+        assert_eq!(editor.scroll_width(VIEWPORT), 500. + 4. * 7.2 + 14.);
     }
 
     #[test]
