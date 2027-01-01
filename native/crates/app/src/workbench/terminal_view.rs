@@ -5,6 +5,7 @@ pub(super) mod grid;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod ime;
 mod pty_turn;
+pub(super) use self::pty_turn::yield_once;
 mod tabs_sash;
 #[cfg(test)]
 pub(super) mod tests;
@@ -1064,6 +1065,7 @@ impl Workbench {
         self.terminal_view.cancel_smooth_scroll(id);
         self.clear_terminal_notifications(id, window, cx);
         self.prepare_terminal_launch(&mut launch);
+        self.terminal_view.quick_fixes.clear(id);
         self.terminal_view.sync_output_timers.remove(&id);
         let colors = TerminalColors::new(&self.theme);
         let Some(instance) = self.terminal_view.instance_mut(id) else { return };
@@ -1302,7 +1304,9 @@ impl Workbench {
     fn apply_terminal_data(&mut self, id: u32, bytes: &[u8], colors: &TerminalColors, auto_replies: &Value, window: &mut Window, cx: &mut Context<Self>) -> AppliedTerminalData {
         let Some(instance) = self.terminal_view.instance_mut(id) else { return AppliedTerminalData::default() };
         let sequence_before = instance.sequence_title.clone();
+        let previous_command = instance.last_nonempty_command;
         let processed = instance.process(bytes, colors);
+        let nonempty_command_finished = instance.last_nonempty_command != previous_command;
         let sequence_changed = instance.sequence_title != sequence_before;
         let input_changed = processed.input_changed;
         let render_hold_released = processed.render_hold_released;
@@ -1318,7 +1322,6 @@ impl Workbench {
         instance.bell = false;
         self.task_output(id, &processed.text, cx);
         self.record_terminal_history(id, &processed.shell_events);
-        let finished = processed.shell_events.iter().any(|event| matches!(event, crate::terminal::shell_integration::ShellEvent::CommandFinished(_)));
         // A running command's output (`ExecutionData`) goes to the host alone; a command's start or end decorates.
         let command_changed = processed.shell_events.iter().any(|event| !matches!(event, crate::terminal::shell_integration::ShellEvent::ExecutionData(_)));
         self.terminal_output_to_host(id, processed);
@@ -1327,7 +1330,7 @@ impl Workbench {
         if sequence_changed {
             self.sync_terminals_to_host();
         }
-        if finished {
+        if nonempty_command_finished {
             self.terminal_command_finished_quick_fixes(id, cx);
         }
         let notifications = self.terminal_view.instance(id).is_some_and(|instance| !instance.osc99_sequences.is_empty());
@@ -1428,6 +1431,7 @@ impl Workbench {
         view.cancel_smooth_scroll(id);
         let mut instance = view.instances.remove(index);
         instance.reset_input();
+        view.quick_fixes.clear(id);
         view.pane_bounds.remove(&id);
         view.sync_output_timers.remove(&id);
         let in_editor = view.editor_instances.contains(&id);

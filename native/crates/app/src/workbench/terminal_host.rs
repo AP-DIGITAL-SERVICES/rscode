@@ -540,7 +540,9 @@ impl Workbench {
         let started = Instant::now();
         cx.spawn_in(window, async move |workbench, cx| {
             loop {
-                let ready = workbench.read_with(cx, |workbench, _| workbench.terminal_view.instance(id).map(|instance| instance.prompt_input.state() == PromptInputState::Input));
+                let ready = workbench.read_with(cx, |workbench, _| workbench.terminal_view.instance(id).map(|instance| {
+                    matches!(instance.prompt_input.state(), PromptInputState::Input | PromptInputState::InputWithoutMarker)
+                }));
                 match ready {
                     Ok(Some(false)) if started.elapsed() < timeout => cx.background_executor().timer(Duration::from_millis(20)).await,
                     Ok(Some(_)) => break,
@@ -550,7 +552,7 @@ impl Workbench {
             // A ^C clears typed text first, then 100 ms keep its echo apart from the command.
             let interrupted = workbench.update(cx, |workbench, _| {
                 let Some(instance) = workbench.terminal_view.instance_mut(id) else { return false };
-                let interrupt = should_execute && (!instance.shell_integration.has_command_detection || !instance.prompt_input.value().is_empty());
+                let interrupt = should_execute && (!instance.shell_integration.has_command_detection || instance.prompt_input.has_pending_input());
                 if interrupt {
                     instance.send_text("\x03", false);
                 }
