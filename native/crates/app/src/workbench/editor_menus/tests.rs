@@ -267,6 +267,49 @@ fn pinned_editors_go_first_and_survive_the_mass_closes(cx: &mut TestAppContext) 
     assert!(open_names(&workbench, cx).is_empty());
 }
 
+/// extHostEditorTabs.ts sends the exact published id back, even after the duplicate moves before the original.
+#[gpui::test]
+fn the_host_can_move_and_close_each_duplicate_by_its_published_id(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("editor-duplicate-tabs", &["a.txt", "b.txt"], cx);
+    let (raw, alias, original, duplicate) = workbench.update(cx, |w, cx| {
+        let doc = crate::editor::TextDocument::from_text("file", &dir.join("a.txt"), "", "utf8".into(), None, &w.languages, &w.settings.lock().unwrap());
+        w.editors.open(doc, true);
+        w.editors_changed(cx);
+        let tabs = &w.editors.editors;
+        assert_eq!(tabs.len(), 3);
+        assert!(tabs[2].preview);
+        let ids = [0, 2].map(|i| w.host.published_tab_id(w.editors.id, &tabs[i]).unwrap());
+        assert_eq!(ids[0], crate::host_sync::tab_id(w.editors.id, &tabs[0]));
+        assert_ne!(ids[0], ids[1]);
+        (ids[0].to_owned(), ids[1].to_owned(), tabs[0].model_id, tabs[2].model_id)
+    });
+    let request = |method: &str, args: Vec<serde_json::Value>, cx: &mut VisualTestContext| {
+        let request = exthost::session::ForwardedRequest { req: 1, proxy: "MainThreadEditorTabs", method: method.into(), args };
+        let outcome = workbench.update_in(cx, |w, window, cx| w.handle_host_request(request, window, cx));
+        let crate::commands::Outcome::Ready(result) = outcome else { panic!("{method} waits") };
+        result
+    };
+    assert_eq!(request("$moveTab", vec![json!(alias), json!(0), json!(0)], cx), Ok(json!(null)));
+    workbench.read_with(cx, |w, _| {
+        let tabs = &w.editors.editors;
+        assert_eq!((tabs[0].model_id, tabs[1].model_id), (duplicate, original));
+        assert_eq!(w.editors.active_index(), Some(0));
+        assert!(!tabs[0].preview && !tabs[0].sticky && !tabs[0].is_dirty());
+        let ids = [0, 1].map(|i| w.host.published_tab_id(w.editors.id, &tabs[i]).unwrap());
+        assert_eq!(ids[0], alias);
+        assert_eq!(ids[1], raw);
+    });
+    assert_eq!(request("$closeTab", vec![json!([raw])], cx), Ok(json!(true)));
+    workbench.read_with(cx, |w, _| {
+        assert_eq!(w.editors.editors.len(), 2);
+        assert_eq!(w.editors.active_tab().unwrap().model_id, duplicate);
+        assert_eq!(w.host.published_tab_id(w.editors.id, &w.editors.editors[0]), Some(alias.as_str()));
+    });
+    assert_eq!(request("$closeTab", vec![json!([alias])], cx), Ok(json!(true)));
+    assert_eq!(open_names(&workbench, cx), ["b.txt"]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[gpui::test]
 fn the_host_moves_and_closes_tabs_by_their_ids(cx: &mut TestAppContext) {
     let (_dir, workbench, cx) = workbench_with("editor-tabs", &["a.txt", "b.txt", "c.txt"], cx);

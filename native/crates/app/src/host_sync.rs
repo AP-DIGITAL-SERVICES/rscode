@@ -119,6 +119,8 @@ pub struct HostSync {
     /// The groups the host has in view column order with their tabs, and the active group; session.rs starts
     /// with one empty group 0.
     tabs: Vec<(u32, Vec<Value>)>,
+    /// View id to the last published tab. A shared text model can have several independent views.
+    tab_positions: HashMap<u32, (usize, usize)>,
     active_group: u32,
     /// The search editors' tabs by their model's path; the workbench keeps them current.
     pub search_tabs: HashMap<PathBuf, SearchTab>,
@@ -164,7 +166,7 @@ const CODE_EDITOR_ID: &str = "vs.editor.ICodeEditor:1";
 
 impl HostSync {
     pub fn new(sender: impl Into<WakingSender<HostMessage>>) -> Self {
-        HostSync { sender: sender.into(), documents: Vec::new(), readonly_documents: HashSet::new(), editors: Vec::new(), editor_documents: HashMap::new(), added_editor_ids: Vec::new(), editor_positions: serde_json::Map::new(), editor_options: HashMap::new(), active_editor: None, visible_lines: HashMap::new(), tabs: vec![(0, Vec::new())], active_group: 0, search_tabs: HashMap::new(), terminal_tabs: HashMap::new(), webview_tabs: HashMap::new(), walkthrough_tabs: HashMap::new(), activations: HashMap::new(), activation_events: HashSet::new(), installed_extensions_registered: false, started: false, configuration_scopes: false, untitled_names_from_content: true, notebooks: Default::default(), folder_locations_requested: false }
+        HostSync { sender: sender.into(), documents: Vec::new(), readonly_documents: HashSet::new(), editors: Vec::new(), editor_documents: HashMap::new(), added_editor_ids: Vec::new(), editor_positions: serde_json::Map::new(), editor_options: HashMap::new(), active_editor: None, visible_lines: HashMap::new(), tabs: vec![(0, Vec::new())], tab_positions: HashMap::new(), active_group: 0, search_tabs: HashMap::new(), terminal_tabs: HashMap::new(), webview_tabs: HashMap::new(), walkthrough_tabs: HashMap::new(), activations: HashMap::new(), activation_events: HashSet::new(), installed_extensions_registered: false, started: false, configuration_scopes: false, untitled_names_from_content: true, notebooks: Default::default(), folder_locations_requested: false }
     }
 
     pub fn editor_ids(&self) -> &[String] {
@@ -287,7 +289,16 @@ impl HostSync {
         let mut groups: Vec<(u32, Vec<Value>)> = group.column_ids().into_iter().map(|id| (id, self.group_tab_dtos(group, id))).collect();
         let same_groups = groups.iter().map(|(id, _)| *id).eq(self.tabs.iter().map(|(id, _)| *id));
         if !same_groups {
-            self.send_closed_tabs(&groups);
+            self.send_closed_tabs(group, &groups);
+        }
+        // Keep only indices into the existing snapshot, in column order before the destination is sent first.
+        self.tab_positions.clear();
+        for (column, (id, _)) in groups.iter().enumerate() {
+            for (index, editor) in group.group_tabs(*id).0.iter().enumerate() {
+                self.tab_positions.insert(editor.model_id, (column, index));
+            }
+        }
+        if !same_groups {
             let model: Vec<Value> = groups.iter().enumerate().map(|(column, (id, tabs))| json!({ "groupId": id, "isActive": *id == group.id, "viewColumn": column, "tabs": tabs })).collect();
             self.send("ExtHostEditorTabs", "$acceptEditorTabModel", vec![Value::Array(model)]);
             self.tabs = groups;
@@ -321,22 +332,26 @@ impl HostSync {
     /// in `onDidChangeTabs` keeps a file whose tab is gone.
     /// A tab that moved to another group is left to the model: its close without the TAB_OPEN upstream sends first
     /// would take an open file from TypeScript's TabResourceTracker.
-    fn send_closed_tabs(&self, groups: &[(u32, Vec<Value>)]) {
-        // `_generateTabId` without its group.
-        fn input(tab: &Value) -> &str {
-            tab["id"].as_str().and_then(|id| id.split_once('~')).map_or("", |(_, input)| input)
+    fn send_closed_tabs(&self, group: &EditorGroup, groups: &[(u32, Vec<Value>)]) {
+        let mut kept: HashSet<_> = groups.iter().flat_map(|(_, tabs)| tabs.iter().filter_map(|tab| tab["id"].as_str())).collect();
+        // An input moving between groups changes its id. Match the view, even when it was one of
+        // several tabs for this resource and no longer needs a suffix in its new group.
+        for (id, _) in groups {
+            for editor in group.group_tabs(*id).0 {
+                if let Some(&(column, index)) = self.tab_positions.get(&editor.model_id)
+                    && self.tabs[column].0 != *id
+                    && let Some(previous) = self.tabs[column].1[index]["id"].as_str()
+                {
+                    kept.insert(previous);
+                }
+            }
         }
-        fn inputs(groups: &[(u32, Vec<Value>)]) -> HashSet<(u32, &str)> {
-            groups.iter().flat_map(|(id, tabs)| tabs.iter().map(|tab| (*id, input(tab)))).collect()
-        }
-        let (before, after) = (inputs(&self.tabs), inputs(groups));
         for (id, tabs) in &self.tabs {
             // A single editor-limit pass may evict tabs from both surviving and removed groups.
             // Retained and moved tabs remain in the old host group until the model arrives.
             let mut index = 0;
             for tab in tabs {
-                let kept = after.contains(&(*id, input(tab))) || groups.iter().map(|(open, _)| (*open, input(tab))).any(|tab| after.contains(&tab) && !before.contains(&tab));
-                if kept {
+                if tab["id"].as_str().is_some_and(|id| kept.contains(id)) {
                     index += 1;
                 } else {
                     self.send_tab_operation(*id, TAB_CLOSE, index, tab.clone(), None);
@@ -345,10 +360,21 @@ impl HostSync {
         }
     }
 
+    /// mainThreadEditorTabs.ts _tabInfoLookup. Use the id sent for this view, including aliases and
+    /// non-text inputs. A moved or replaced tab cannot answer a request for its old group.
+    pub fn published_tab_id(&self, group: u32, editor: &OpenEditor) -> Option<&str> {
+        let &(column, index) = self.tab_positions.get(&editor.model_id)?;
+        let (sent_group, tabs) = self.tabs.get(column)?;
+        if *sent_group != group {
+            return None;
+        }
+        tabs.get(index)?["id"].as_str()
+    }
+
     fn group_tab_dtos(&self, group: &EditorGroup, id: u32) -> Vec<Value> {
         let (editors, active) = group.group_tabs(id);
         let dirty = |editor: &OpenEditor, diff: &DiffInput| group.model(&diff.modified.scheme, &diff.modified.path).unwrap_or(editor).is_dirty();
-        editors
+        let mut tabs: Vec<_> = editors
             .iter()
             .enumerate()
             .map(|(index, editor)| {
@@ -364,7 +390,32 @@ impl HostSync {
                 }
                 tab_dto(id, editor, active, self)
             })
-            .collect()
+            .collect();
+        // extHostEditorTabs.ts updates and activates the first tab with an id. Keep the upstream
+        // id for its owner and give only colliding views a stable suffix (rscode#1629). Normal
+        // ids end in a space. An alias survives reorder and the closing of its original sibling.
+        let mut owners = HashMap::new();
+        let mut aliases = Vec::new();
+        for (index, (editor, tab)) in editors.iter().zip(&tabs).enumerate() {
+            let raw = tab["id"].as_str().expect("a tab dto has an id");
+            let previous = self.published_tab_id(id, editor);
+            if previous.is_some_and(|sent| sent.rsplit_once('~').is_some_and(|(base, suffix)| base == raw && suffix.starts_with("rscode:"))) {
+                aliases.push(index);
+            } else if previous == Some(raw) {
+                if let Some(other) = owners.insert(raw, index) {
+                    aliases.push(other);
+                }
+            } else if *owners.entry(raw).or_insert(index) != index {
+                aliases.push(index);
+            }
+        }
+        for index in aliases {
+            if let Value::String(id) = &mut tabs[index]["id"] {
+                use std::fmt::Write;
+                write!(id, "~rscode:{}", editors[index].model_id).unwrap();
+            }
+        }
+        tabs
     }
 
     fn send_group_tabs(&mut self, group: u32, tabs: Vec<Value>) {
@@ -380,7 +431,8 @@ impl HostSync {
             }
         }
         for (index, tab) in tabs.iter().enumerate() {
-            match sent.iter().position(|old| old["id"] == tab["id"]) {
+            // The prefix already belongs to earlier rows. Never remove an entry from it.
+            match sent[index..].iter().position(|old| old["id"] == tab["id"]).map(|offset| index + offset) {
                 None => {
                     sent.insert(index, tab.clone());
                     self.send_tab_operation(group, TAB_OPEN, index, tab.clone(), None);
@@ -1610,6 +1662,77 @@ mod tests {
             assert_eq!(op["tabDto"]["label"], label);
         }
         assert_eq!(sent[2].args[0][0]["tabs"][0]["label"], "kept.txt");
+    }
+
+    /// rscode#1629: a second occurrence used to remove an already placed tab and insert past the end.
+    #[test]
+    fn duplicate_tabs_keep_distinct_ids_for_updates_reorders_and_closes() {
+        let (sender, receiver) = channel();
+        let mut sync = HostSync::new(sender);
+        let mut group = EditorGroup::default();
+        for path in ["/w/a.txt", "/w/b.txt", "/w/a.txt"] {
+            group.open(document(path, "plaintext"), false);
+        }
+        let raw = tab_id(0, &group.editors[0]);
+        assert_eq!(tab_id(0, &group.editors[2]), raw);
+        sync.send_tabs(&group);
+        let opened = drain(&receiver);
+        assert_eq!(opened.len(), 3);
+        let alias = opened[2].args[0]["tabDto"]["id"].as_str().unwrap().to_owned();
+        assert_ne!(raw, alias);
+        assert_eq!(opened[0].args[0]["tabDto"]["id"], raw);
+        assert_eq!(opened[2].args[0]["tabDto"]["isActive"], true);
+        group.move_editor(2, 0);
+        sync.send_tabs(&group);
+        let moved = drain(&receiver);
+        assert_eq!(moved[0].args[0]["kind"], TAB_MOVE);
+        assert_eq!(moved[0].args[0]["oldIndex"], 2);
+        assert_eq!(moved[0].args[0]["tabDto"]["id"], alias);
+        assert_eq!(sync.tabs[0].1[1]["id"], raw);
+
+        group.editors[1].preview = true;
+        sync.send_tabs(&group);
+        let update = drain(&receiver);
+        assert_eq!(update.len(), 1);
+        assert_eq!(update[0].args[0]["kind"], TAB_UPDATE);
+        assert_eq!(update[0].args[0]["tabDto"]["id"], raw);
+        assert_eq!(update[0].args[0]["tabDto"]["isActive"], false);
+        assert_eq!(sync.tabs[0].1[0]["isActive"], true);
+        group.close(1);
+        sync.send_tabs(&group);
+        let closed = drain(&receiver);
+        assert_eq!(closed.len(), 1);
+        assert_eq!(closed[0].args[0]["kind"], TAB_CLOSE);
+        assert_eq!(closed[0].args[0]["index"], 1);
+        assert_eq!(closed[0].args[0]["tabDto"]["id"], raw);
+        assert_eq!(sync.tabs[0].1[0]["id"], alias);
+        group.close(0);
+        sync.send_tabs(&group);
+        let closed = drain(&receiver);
+        assert_eq!(closed[0].args[0]["tabDto"]["id"], alias);
+        assert_eq!(sync.tab_positions.len(), 1);
+    }
+
+    #[test]
+    fn a_moved_duplicate_does_not_hide_the_close_of_its_sibling() {
+        let (mut sync, mut group, second, receiver) = a_custom_editor_in_a_second_group();
+        group.open(document("/w/b.pdf", "plaintext"), false);
+        sync.send_tabs(&group);
+        drain(&receiver);
+        let first = sync.tabs[1].1[0]["id"].clone();
+        assert_ne!(first, sync.tabs[1].1[1]["id"]);
+        let moved = group.take_editor(1);
+        group.close(0);
+        group.activate_group(0);
+        group.editors.push(moved);
+        group.remove_group(second);
+        group.columns = vec![0];
+        sync.send_tabs(&group);
+        let sent = drain(&receiver);
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[0].args[0]["kind"], TAB_CLOSE);
+        assert_eq!(sent[0].args[0]["tabDto"]["id"], first);
+        assert_eq!(sent[1].method, "$acceptEditorTabModel");
     }
 
     #[test]
