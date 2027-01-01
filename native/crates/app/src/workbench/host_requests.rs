@@ -655,7 +655,7 @@ impl Workbench {
     pub(crate) fn try_show_text_document(&mut self, uri: &Value, options: &Value, window: &mut Window, cx: &mut Context<Self>) -> HostResult {
         let shown = if options["activation"] == ACTIVATION_RESTORE {
             let active = self.editors.id;
-            self.show_preserving_group(|workbench| {
+            self.show_preserving_group(cx, |workbench, cx| {
                 let shown = workbench.open_text_editor(uri, options, window, cx)?;
                 // snippetController2.ts listens to its own editor, but the suggest widget belongs to the active one.
                 if shown.group != active && shown.moved {

@@ -796,14 +796,14 @@ impl Workbench {
 
     /// editorGroupView.ts `EditorActivation.RESTORE`: reveal the group on success, leave the original group
     /// and part active even on error. Replacing a preview can close its focused secondary side.
-    pub(super) fn show_preserving_group<T>(&mut self, show: impl FnOnce(&mut Self) -> Result<T, Value>) -> Result<T, Value> {
+    pub(super) fn show_preserving_group<T>(&mut self, cx: &mut Context<Self>, show: impl FnOnce(&mut Self, &mut Context<Self>) -> Result<T, Value>) -> Result<T, Value> {
         let (focused, part) = (self.editors.id, self.editor_groups.part);
         let order = self.editors.group_ids_mru();
         let had_modal = focused == MODAL_GROUP || self.editors.group(MODAL_GROUP).is_some();
         let previous_focus = self.editor_groups.modal_previous_focus.clone();
         self.leave_panel_group();
         let active = self.editors.id;
-        let result = show(self);
+        let result = show(self, cx);
         let group = self.editors.id;
         if result.is_ok() && self.part_of_group(group).is_some() && let Some(grid) = self.editor_groups.grid.as_mut() {
             let maximized = grid.is_maximized();
@@ -815,7 +815,7 @@ impl Workbench {
         self.activate_group(active);
         // `enter_modal_group` can create a detached group before the first file read fails.
         if result.is_err() && !had_modal && self.editors.group(MODAL_GROUP).is_some_and(|group| group.editors.is_empty()) {
-            self.remove_group(MODAL_GROUP);
+            self.remove_group(MODAL_GROUP, cx);
             self.editor_groups.modal_previous_focus = previous_focus;
         }
         if focused != active && (is_panel_group(focused) || self.editors.side_group() == Some(focused)) {

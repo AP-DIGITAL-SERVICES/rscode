@@ -189,7 +189,7 @@ fn a_background_show_preserves_group_recency_on_success_and_failure(cx: &mut Tes
     assert!(show_from_host(&workbench, &file_uri(&dir.join("missing.js")), options, cx).is_err());
     assert_eq!(order(cx), groups);
     workbench.update(cx, |workbench, cx| {
-        workbench.remove_group(groups[0]);
+        workbench.remove_group(groups[0], cx);
         assert_eq!(workbench.editors.id, groups[1]);
         // Make the remaining groups' recency differ from grid order.
         workbench.activate_group(groups[2]);

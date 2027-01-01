@@ -1265,7 +1265,9 @@ fn moving_a_terminal_tab_to_another_window_cancels_its_scrollbar_drag(cx: &mut g
     workbench.update(cx, |workbench, cx| {
         assert!(workbench.terminal_drag_active(main), "opening another window preserves the drag");
         let groups = workbench.groups_in_grid_order();
-        let tab = crate::host_sync::tab_id(groups[0], workbench.editors.group_active_tab(groups[0]).unwrap());
+        // The extension host moves this terminal by its published terminal input id.
+        let terminal = workbench.editors.group_active_tab(groups[0]).unwrap();
+        let tab = workbench.host.published_tab_id(groups[0], terminal).expect("the terminal tab was published").to_owned();
         assert!(matches!(workbench.move_tab(&tab, 0, 1, cx), crate::commands::Outcome::Ready(Ok(_))));
         assert_eq!(workbench.editors.group_active_tab(groups[1]).and_then(terminal_editor_id), Some(id));
         assert!(workbench.terminal_view.scrollbar_drag.is_none());
