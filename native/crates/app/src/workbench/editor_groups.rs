@@ -613,7 +613,7 @@ impl Workbench {
                 _ => true,
             };
             if empty && removable {
-                self.remove_group(group);
+                self.remove_group(group, cx);
             }
         }
         self.focus_group(self.editors.id, window, cx);
@@ -712,6 +712,22 @@ impl Workbench {
         let bounds = self.editor_groups.part_bounds.get();
         let grid = self.editor_groups.grid.get_or_insert_with(|| EditorGrid::new(reference, bounds.size.width, bounds.size.height));
         grid.add_group(reference, direction, group, sizing);
+    }
+
+    /// Whether `group` still exists and has a code editor to receive a press.
+    pub(super) fn group_has_active_code_editor(&self, group: u32) -> bool {
+        if group == self.editors.id {
+            self.editors.active().is_some()
+        } else {
+            self.editors.group(group).is_some() && self.editors.group_active(group).is_some()
+        }
+    }
+
+    /// A press on a group's own scrollbar, minimap or context menu activates that group when it still has an editor.
+    pub(super) fn focus_group_for_press(&mut self, group: u32, window: &mut Window, cx: &mut Context<Self>) {
+        if group != self.editors.id && self.group_has_active_code_editor(group) {
+            self.focus_group(group, window, cx);
+        }
     }
 
     /// `activateGroup` and the focus of its editor (`IEditorGroup.focus`).
@@ -852,7 +868,7 @@ impl Workbench {
         let editor = self.editors.take_editor(index);
         self.activate_group(target);
         self.insert_moved_editor(editor);
-        self.close_group_if_empty(source);
+        self.close_group_if_empty(source, cx);
         self.focus_group(target, window, cx);
     }
 
@@ -870,7 +886,7 @@ impl Workbench {
                 }
             });
         });
-        self.remove_group(source);
+        self.remove_group(source, cx);
         self.focus_group(target, window, cx);
     }
 
@@ -889,12 +905,12 @@ impl Workbench {
         if has_editors {
             return self.merge_group(group, next, window, cx);
         }
-        self.remove_group(group);
+        self.remove_group(group, cx);
         self.focus_group(self.editors.id, window, cx);
     }
 
     /// editorGroupView.ts `doCloseEditor`: the last editor of a group closed with `workbench.editor.closeEmptyGroups`.
-    pub(super) fn close_group_if_empty(&mut self, group: u32) {
+    pub(super) fn close_group_if_empty(&mut self, group: u32, cx: &mut Context<Self>) {
         let empty = if group == self.editors.id { self.editors.editors.is_empty() } else { self.editors.group(group).is_some_and(|state| state.editors.is_empty()) };
         // The main part keeps its last group; an auxiliary part's last group goes with its window
         // (auxiliaryEditorPart.ts `removeGroup`).
@@ -905,17 +921,18 @@ impl Workbench {
         };
         // The modal part enforces `closeEmptyGroups`: its group goes with its last editor.
         if empty && (group == MODAL_GROUP || removable && self.setting("workbench.editor.closeEmptyGroups") != json!(false)) {
-            self.remove_group(group);
+            self.remove_group(group, cx);
         }
     }
 
     /// `removeGroup`: the group's editors close; the most recent other group becomes active when it was.
-    pub(super) fn remove_group(&mut self, group: u32) {
+    pub(super) fn remove_group(&mut self, group: u32, cx: &mut Context<Self>) {
         let part = self.part_of_group(group);
         if group == self.editors.id {
             let next = self.editors.group_ids_mru()[1];
             self.activate_group(next);
         }
+        self.cancel_pointer_drags_for_group(group, cx);
         self.editors.remove_group(group);
         self.editor_groups.views.remove(&group);
         self.remove_extension_page_scroll(group);
@@ -1648,7 +1665,7 @@ impl Workbench {
                     workbench.editors.move_editor(from, index);
                 }
             });
-            self.close_group_if_empty(dragged.group);
+            self.close_group_if_empty(dragged.group, cx);
         }
         self.focus_group(target, window, cx);
     }

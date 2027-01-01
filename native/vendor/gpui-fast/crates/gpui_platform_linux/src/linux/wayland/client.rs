@@ -360,6 +360,16 @@ pub(crate) struct Output {
     pub(super) refresh_interval: Option<Duration>,
 }
 
+/// The single pressed button GPUI reports for a move: Left wins while it is held, so pressing another button does not
+/// masquerade as releasing an active left drag.
+fn pointer_pressed_button(buttons: &[MouseButton]) -> Option<MouseButton> {
+    if buttons.contains(&MouseButton::Left) {
+        Some(MouseButton::Left)
+    } else {
+        buttons.last().copied()
+    }
+}
+
 pub(crate) struct WaylandClientState {
     serial_tracker: SerialTracker,
     globals: Globals,
@@ -410,7 +420,7 @@ pub(crate) struct WaylandClientState {
     scroll_event_received: bool,
     axis_stop_received: bool,
     enter_token: Option<()>,
-    button_pressed: Option<MouseButton>,
+    pressed_buttons: Vec<MouseButton>,
     mouse_focused_window: Option<WaylandWindowStatePtr>,
     keyboard_focused_window: Option<WaylandWindowStatePtr>,
     loop_handle: LoopHandle<'static, ()>,
@@ -1145,7 +1155,7 @@ impl WaylandConnection {
             discrete_scroll_delta: None,
             vertical_modifier: -1.0,
             horizontal_modifier: -1.0,
-            button_pressed: None,
+            pressed_buttons: Vec::new(),
             mouse_focused_window: None,
             keyboard_focused_window: None,
             loop_handle: handle.clone(),
@@ -2773,7 +2783,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                 );
                 state.serial_tracker.update(SerialKind::MouseEnter, serial);
                 state.mouse_location = Some(position);
-                state.button_pressed = None;
+                state.pressed_buttons.clear();
 
                 if let Some(window) =
                     crate::fast::composition::wayland::get_pointer_window(&mut state, &surface.id())
@@ -2812,12 +2822,12 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                 if let Some(focused_window) = state.mouse_focused_window.clone() {
                     let input = PlatformInput::MouseExited(MouseExitEvent {
                         position: state.mouse_location.unwrap(),
-                        pressed_button: state.button_pressed,
+                        pressed_button: pointer_pressed_button(&state.pressed_buttons),
                         modifiers: state.modifiers,
                     });
                     state.mouse_focused_window = None;
                     state.mouse_location = None;
-                    state.button_pressed = None;
+                    state.pressed_buttons.clear();
                     state.cursor_hidden_window = None;
 
                     drop(state);
@@ -2875,7 +2885,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                     }
                     let input = PlatformInput::MouseMove(MouseMoveEvent {
                         position: state.mouse_location.unwrap(),
-                        pressed_button: state.button_pressed,
+                        pressed_button: pointer_pressed_button(&state.pressed_buttons),
                         modifiers: state.modifiers,
                     });
                     drop(state);
@@ -2946,7 +2956,9 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                         state.click.last_mouse_button = Some(button);
                         state.click.last_location = state.mouse_location.unwrap();
 
-                        state.button_pressed = Some(button);
+                        if !state.pressed_buttons.contains(&button) {
+                            state.pressed_buttons.push(button);
+                        }
 
                         if let Some(window) = state.mouse_focused_window.clone() {
                             let input = PlatformInput::MouseDown(MouseDownEvent {
@@ -2961,7 +2973,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                         }
                     }
                     wl_pointer::ButtonState::Released => {
-                        state.button_pressed = None;
+                        state.pressed_buttons.retain(|pressed| *pressed != button);
 
                         if let Some(window) = state.mouse_focused_window.clone() {
                             let input = PlatformInput::MouseUp(MouseUpEvent {
@@ -3795,6 +3807,18 @@ mod tests {
     fn ascii_ranges_map_one_to_one() {
         assert_eq!(utf8_byte_range_to_utf16_range("abc", 1, 2), Some(1..2));
         assert_eq!(utf8_byte_range_to_utf16_range("abc", 0, 3), Some(0..3));
+    }
+
+    #[test]
+    fn left_stays_the_pressed_button_through_another_button() {
+        let mut buttons = vec![MouseButton::Left, MouseButton::Right];
+        assert_eq!(pointer_pressed_button(&buttons), Some(MouseButton::Left));
+        buttons.retain(|button| *button != MouseButton::Right);
+        assert_eq!(pointer_pressed_button(&buttons), Some(MouseButton::Left));
+        buttons.retain(|button| *button != MouseButton::Left);
+        assert_eq!(pointer_pressed_button(&buttons), None);
+        let other = vec![MouseButton::Middle, MouseButton::Right];
+        assert_eq!(pointer_pressed_button(&other), Some(MouseButton::Right), "the most recent non-Left button wins");
     }
 
     #[test]

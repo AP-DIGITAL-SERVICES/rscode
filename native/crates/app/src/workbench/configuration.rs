@@ -354,7 +354,7 @@ impl Workbench {
         if affects(change, exthost::stores::REQUEST_TIMEOUT_SETTING) {
             self.apply_extensions_request_timeout();
         }
-        if affects(change, "workbench.editor.limit") && self.ensure_editor_limit(None) {
+        if affects(change, "workbench.editor.limit") && self.ensure_editor_limit(None, cx) {
             self.editors_changed(cx);
         }
         self.settings_editor_configuration_changed(cx);

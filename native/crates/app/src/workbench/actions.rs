@@ -303,7 +303,7 @@ impl Workbench {
                     workbench.editors.move_editor(at, (index as usize).min(last));
                 }
             });
-            self.close_group_if_empty(group);
+            self.close_group_if_empty(group, cx);
         }
         self.editors_changed(cx);
         Outcome::done()
@@ -474,7 +474,7 @@ impl Workbench {
                         std::mem::take(&mut w.editors.closed_last_editor)
                     };
                     let last = if group == w.editors.id { finish(w) } else { w.with_group(group, finish) };
-                    if last { w.close_group_if_empty(group); }
+                    if last { w.close_group_if_empty(group, cx); }
                     w.editors_changed(cx);
                 });
             }

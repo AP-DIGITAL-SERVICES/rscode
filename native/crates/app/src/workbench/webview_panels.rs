@@ -132,7 +132,7 @@ impl Workbench {
             "$disposeWebview" => {
                 if let Some((group, index)) = self.webview_editor_group(&handle) {
                     self.with_group(group, |workbench| workbench.editors.close(index));
-                    self.close_group_if_empty(group);
+                    self.close_group_if_empty(group, cx);
                     self.editors_changed(cx);
                 }
             }
@@ -240,7 +240,7 @@ impl Workbench {
             workbench.insert_moved_editor(editor);
         });
         if target != group {
-            self.close_group_if_empty(group);
+            self.close_group_if_empty(group, cx);
         }
         self.editors_changed(cx);
         if !preserve_focus {

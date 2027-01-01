@@ -875,6 +875,62 @@ fn the_diff_overview_track_and_slider_scroll_the_modified_editor(cx: &mut TestAp
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A scrollbar press on either side of a side-by-side diff scrolls that side's editor and focuses that side.
+#[gpui::test]
+fn a_scrollbar_press_on_either_diff_side_targets_that_side(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton, point, px};
+    let (dir, workbench, _receiver, cx) = workbench_in("diff-side-scrollbar-press", cx);
+    let text: String = (1..=300).map(|line| format!("line {line}\n")).collect();
+    std::fs::write(dir.join("a.txt"), &text).unwrap();
+    std::fs::write(dir.join("b.txt"), text.replace("line 2\n", "line 2 changed\n")).unwrap();
+    let args = vec![file_uri(&dir.join("a.txt")), file_uri(&dir.join("b.txt"))];
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.diff", args, window, cx)));
+    cx.run_until_parked();
+    workbench.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    let (original, modified) = workbench.read_with(cx, |workbench, _| {
+        let diff = workbench.editors.active_diff().unwrap();
+        (diff.original_editor.as_ref().unwrap().model_id, diff.modified_editor.as_ref().unwrap().model_id)
+    });
+    let drag = |model_id: u32, cx: &mut VisualTestContext| {
+        let bounds = cx.debug_bounds(format!("text-area-{model_id}").leak()).expect("the diff side draws");
+        let (viewport, bar) = workbench.read_with(cx, |workbench, _| {
+            let viewport = workbench.editors.viewport;
+            let diff = workbench.editors.active_diff().unwrap();
+            let editor = diff.original_editor.as_ref().filter(|editor| editor.model_id == model_id).or(diff.modified_editor.as_ref()).unwrap();
+            (viewport, editor.vertical_scrollbar(viewport))
+        });
+        let x = bounds.right() - px(viewport.vertical_scrollbar_width / 2.);
+        let start = point(x, bounds.top() + px(bar.slider_position + bar.slider_size / 2.));
+        cx.simulate_mouse_move(start, None, Modifiers::none());
+        cx.run_until_parked();
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        let end = point(start.x, start.y + px(40.));
+        cx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::none());
+        cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+    };
+    let state = |cx: &mut VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| {
+            let diff = workbench.editors.active_diff().unwrap();
+            (diff.original_focused, diff.original_editor.as_ref().unwrap().scroll.top, diff.modified_editor.as_ref().unwrap().scroll.top)
+        })
+    };
+    assert!(!state(cx).0, "the modified side starts focused");
+    drag(original, cx);
+    let (original_focused, original_top, modified_top) = state(cx);
+    assert!(original_focused, "the original scrollbar press focuses the original side");
+    assert!(original_top > 0. && modified_top > 0., "the paired diff sides scroll together: {original_top} {modified_top}");
+
+    let before = original_top;
+    drag(modified, cx);
+    let (original_focused, original_top, _) = state(cx);
+    assert!(!original_focused, "the modified scrollbar press focuses the modified side");
+    assert!(original_top > before, "the modified scrollbar drags the modified side");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// Regression for #477: scrolling right on a longer modified line must not snap back when the shorter
 /// original side clamps `scroll.left` to 0, and vertical scrolling on one side must keep the other's `left`.
 #[gpui::test]

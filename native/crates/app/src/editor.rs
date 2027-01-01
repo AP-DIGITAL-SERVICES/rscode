@@ -1047,8 +1047,12 @@ pub struct GroupState {
 }
 
 impl GroupState {
+    pub fn active_tab_id(&self) -> Option<u32> {
+        self.recent.first().copied()
+    }
+
     pub fn active_index(&self) -> Option<usize> {
-        let id = *self.recent.first()?;
+        let id = self.active_tab_id()?;
         self.editors.iter().position(|editor| editor.model_id == id)
     }
 }

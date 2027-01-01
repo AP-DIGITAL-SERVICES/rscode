@@ -674,6 +674,12 @@ impl Workbench {
 
     /// testResultsViewContent.ts `reveal`: the subject's content and its call stack.
     pub(super) fn show_results_subject(&mut self, subject: InspectSubject) {
+        // A new subject reuses the detached terminal, but the old slider belongs to its previous output.
+        if self.testing_view.results_subject.as_ref() != Some(&subject)
+            && let Some((id, _)) = self.testing_view.results_terminal.as_ref()
+        {
+            self.cancel_terminal_scrollbar_drag(*id);
+        }
         self.testing_view.results_subject = Some(subject);
         self.text_selection.collapse_in(super::markdown_view::MARKDOWN_TEXTS);
         self.show_message_editor();
@@ -843,22 +849,38 @@ impl Workbench {
         Some(div().h(px(height)).relative().child(label))
     }
 
-    /// TerminalMessagePeek `update`: what its terminal shows for a task, a test's output or an output message: the
-    /// output, else once the run completed the notice that there is none.
-    pub(super) fn terminal_output(&self) -> Option<String> {
-        let (result_id, task, test) = match self.testing_view.results_subject.as_ref()? {
-            InspectSubject::Task { result, task } => (result, *task, None),
-            InspectSubject::Output { result, task, test } => (result, *task, Some(test)),
-            InspectSubject::Message { result, task, test, message } => {
-                let result = self.result_by_id(result)?;
-                (result.items[test].tasks[*task].messages[*message]["type"] == 1).then_some(())?;
-                (&result.id, *task, Some(test))
-            }
+    /// TerminalMessagePeek `update`: resolve the subject without copying the output when checking scrollbar ownership.
+    fn terminal_output_source(&self) -> Option<(&TestResult, usize, Option<&str>)> {
+        let (result, task, test, message) = match self.testing_view.results_subject.as_ref()? {
+            InspectSubject::Task { result, task } => (result, *task, None, None),
+            InspectSubject::Output { result, task, test } => (result, *task, Some(test.as_str()), None),
+            InspectSubject::Message { result, task, test, message } => (result, *task, Some(test.as_str()), Some(*message)),
         };
-        let result = self.result_by_id(result_id)?;
+        let result = self.result_by_id(result)?;
+        if let Some(test) = test {
+            let state = result.items.get(test)?.tasks.get(task)?;
+            if let Some(message) = message {
+                (state.messages.get(message)?["type"] == 1).then_some(())?;
+            }
+        } else {
+            result.tasks.get(task)?;
+        }
+        Some((result, task, test))
+    }
+
+    /// The detached output terminal is reused even while a different subject occupies its pane.
+    pub(super) fn results_terminal_visible(&self) -> bool {
+        self.panel_view_visible(super::testing_view::TEST_RESULTS_VIEW_ID)
+            && (self.testing_view.call_stack.is_empty() || !self.testing_view.call_stack_collapsed.contains(&0))
+            && self.terminal_output_source().is_some()
+    }
+
+    /// The task's output, else once the run completed the notice that there is none.
+    pub(super) fn terminal_output(&self) -> Option<String> {
+        let (result, task, test) = self.terminal_output_source()?;
         let output = match test {
-            None => result.tasks.get(task)?.output.clone(),
-            Some(test) => result.items.get(test)?.tasks[task].messages.iter().filter(|message| message["type"] == 1).map(message_text).collect(),
+            None => result.tasks[task].output.clone(),
+            Some(test) => result.items[test].tasks[task].messages.iter().filter(|message| message["type"] == 1).map(message_text).collect(),
         };
         if output.is_empty() && result.completed_at.is_some() {
             let notice = match test {

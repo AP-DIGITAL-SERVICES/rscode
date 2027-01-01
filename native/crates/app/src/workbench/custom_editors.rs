@@ -1071,7 +1071,7 @@ impl Workbench {
                 let editor = self.with_group(group, |workbench| workbench.editors.take_editor(index));
                 self.insert_moved_editor(editor);
                 if !keep_group {
-                    self.close_group_if_empty(group);
+                    self.close_group_if_empty(group, cx);
                 }
             }
             let (_, index) = self.webview_editor_group(&handle).expect("the panel's editor is open");
