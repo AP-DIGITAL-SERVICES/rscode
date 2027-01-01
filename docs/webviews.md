@@ -85,6 +85,7 @@ A panel outlives its webview. `WebviewPanel` holds the HTML, options and state; 
 - Created when the panel first shows, in `update_webview_panels`, which runs each render.
 - Hidden panel: released (`webview = None`) unless `retainContextWhenHidden`, when it is only hidden. The release happens as the editor hides (`release_hidden_webview_panels`), not at the next frame, so a reveal right after loads the page again. An editor inset keeps its webview while hidden.
 - State: `do-update-state` stores what `vscode.setState` gave in the panel, and the next `content` message hands it back to the reloaded page.
+- On macOS `app/src/webview/macos.rs::UIDelegate` opens a file input as a sheet on the view's own window through `app/src/file_dialog/macos.rs::show_webview_open_panel`. The input can belong to `active-frame` or to a same-origin descendant such as an iframe with `srcdoc`. The delegate checks the frame's security origin and walks the visible frames up to `active-frame` in WebKit's isolated client world. It repeats the checks before returning URLs and requires the original document and root element, even when a replacement has the same URL. Explicitly hiding or detaching the view, replacing the content, hiding the document, losing the content process or dropping `Native` cancels the request with nil. A clipped native view cannot return a selection while hidden. A late reply cannot complete a newer request.
 - Dropping the `Native` removes the native view, gives the keyboard back and, on Linux and Windows, closes the proxy or the controller. Drop a `Webview` on the main thread.
 - A theme change sends `styles` again to the live webviews of panels and editor insets (`restyle_webviews`). The extension editor refreshes both `styles` and the rendered README or changelog with its embedded token colors (`refresh_extension_markdown`). The welcome page makes its webview again. The notebook back layer gets `styles` only when made.
 
@@ -103,7 +104,8 @@ A panel outlives its webview. `WebviewPanel` holds the HTML, options and state; 
 
 ## Check a change
 
-- `port/tools/checks/cargo-test -p app webview::tests`: the protocol and the boundary (`serves_only_files_inside_pre_dir_and_the_roots`, `maps_resource_urls_to_resources_inside_the_roots`, `splits_webview_urls_as_nsurl_does`).
+- `port/tools/checks/cargo-test -p app webview file_dialog` covers the chooser callbacks only on macOS. It also runs the shared checks for the protocol and the boundary (`serves_only_files_inside_pre_dir_and_the_roots`, `maps_resource_urls_to_resources_inside_the_roots`, `splits_webview_urls_as_nsurl_does`).
+- On a Mac with a window server, `swift port/tools/extensions/file-input-check.swift native/crates/app/src/webview/file_input.js` runs the chooser's document check in real WebKit frames. It covers direct and nested inputs, hidden frames, foreign or inaccessible ancestors and same-URL replacement.
 - `port/tools/checks/cargo-test -p app webview_panels`: panels, restore, the context menu, resource reads through the file service.
 - `port/tools/checks/cargo-test -p app webview_views` and `port/tools/checks/cargo-test -p app custom_documents`: the other panel kinds.
 - `port/tools/infra/studio --lane 'port/tools/extensions/webview-check'`: the fixture extension `port/fixtures/extensions/webview-tests` in the port and in the reference, one line per check. It covers messages with ArrayBuffers both ways and resource loads in a real view.

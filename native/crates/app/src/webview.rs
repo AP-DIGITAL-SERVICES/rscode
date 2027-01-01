@@ -195,6 +195,12 @@ impl Webview {
 
     /// `webviewElement.ts` `_send`: posts `{ channel, args }` on the host page's port.
     pub fn send(&mut self, channel: &str, data: Value) {
+        // The message port replaces the iframe asynchronously. Retire a file input
+        // before any pending WebKit reply can reach the document being replaced.
+        #[cfg(target_os = "macos")]
+        if channel == "content" {
+            self.native.cancel_open_panel();
+        }
         let script = format!("globalThis.__vscodeWebviewHost.post({}, {})", json!(channel), data);
         match &mut self.pending {
             Some(pending) => pending.push(script),
