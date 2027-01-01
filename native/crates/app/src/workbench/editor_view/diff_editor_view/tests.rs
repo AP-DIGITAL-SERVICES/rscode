@@ -46,6 +46,19 @@ fn tab_operations(receiver: &Receiver<HostMessage>) -> Vec<Value> {
     receiver.try_iter().filter(|message| message.method == "$acceptTabOperation").map(|message| message.args[0].clone()).collect()
 }
 
+/// mainThreadEditorTabs.ts `$moveTab` and `$closeTab` find a tab in `_tabInfoLookup`, under the id its DTO carried. A
+/// diff tab's id names both sides, so the file editor id of its modified side finds no tab.
+#[gpui::test]
+fn the_host_moves_and_closes_a_diff_tab_by_its_id(cx: &mut TestAppContext) {
+    let (dir, workbench, receiver, cx) = workbench_in("diff-tab-id", cx);
+    let (a, b) = (file_uri(&dir.join("a.txt")), file_uri(&dir.join("b.txt")));
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.diff", vec![a, b, json!("DIFF")], window, cx)));
+    cx.run_until_parked();
+    let opened = tab_operations(&receiver).into_iter().rfind(|operation| operation["kind"] == 0).unwrap();
+    let id = opened["tabDto"]["id"].as_str().expect("the diff tab was published");
+    crate::workbench::actions::check_tab_commands_by_id(&workbench, id, cx);
+}
+
 #[gpui::test]
 fn workbench_diff_opens_a_diff_editor_of_two_files(cx: &mut TestAppContext) {
     let (dir, workbench, receiver, cx) = workbench_in("diff-open", cx);

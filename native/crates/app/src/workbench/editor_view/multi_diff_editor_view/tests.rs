@@ -39,6 +39,21 @@ fn off_the_sash(bounds: gpui::Bounds<gpui::Pixels>) -> gpui::Point<gpui::Pixels>
 }
 
 #[gpui::test]
+fn the_host_moves_and_closes_a_multi_diff_tab_by_its_id(cx: &mut TestAppContext) {
+    let (dir, workbench, _receiver, cx) = workbench_in("multi-diff-tab-id", cx);
+    let options = json!({
+        "multiDiffSourceUri": { "scheme": "scm-history-item", "path": "/repo/1..2" },
+        "title": "Changes",
+        "resources": [{ "originalUri": file_uri(&dir.join("a.txt")), "modifiedUri": file_uri(&dir.join("b.txt")) }],
+    });
+    workbench.update_in(cx, |w, window, cx| drop(w.execute_command("_workbench.openMultiDiffEditor", vec![options], window, cx)));
+    cx.run_until_parked();
+    assert!(workbench.read_with(cx, |w, _| w.editors.active_multi_diff().is_some()));
+    crate::workbench::actions::check_published_tab_commands(&workbench, cx);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
 fn open_multi_diff_editor_shows_every_file_and_collapses_them(cx: &mut TestAppContext) {
     let (dir, workbench, receiver, cx) = workbench_in("multi-diff-open", cx);
     let (a, b, c) = (file_uri(&dir.join("a.txt")), file_uri(&dir.join("b.txt")), file_uri(&dir.join("c.txt")));

@@ -140,6 +140,15 @@ fn workbench_with_terminals(terminals: usize, cx: &mut gpui::TestAppContext) -> 
     (workbench, cx)
 }
 
+#[gpui::test]
+fn the_host_moves_and_closes_a_terminal_tab_by_its_id(cx: &mut gpui::TestAppContext) {
+    let (workbench, id, cx) = workbench_with_extension_terminal(cx);
+    workbench.update_in(cx, |w, window, cx| drop(w.execute_command("workbench.action.terminal.moveToEditor", Vec::new(), window, cx)));
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, |w, _| w.active_terminal_editor()), Some(id));
+    crate::workbench::actions::check_published_tab_commands(&workbench, cx);
+}
+
 pub(in crate::workbench) fn workbench_with_extension_terminal(cx: &mut gpui::TestAppContext) -> (gpui::Entity<Workbench>, u32, &mut gpui::VisualTestContext) {
     let (workbench, cx) = workbench_with_terminals(0, cx);
     let id = workbench.update_in(cx, |workbench, window, cx| {

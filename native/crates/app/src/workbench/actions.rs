@@ -658,6 +658,50 @@ pub(super) fn file_names_message(names: &[String]) -> String {
     lines.join("\n")
 }
 
+/// mainThreadEditorTabs.ts uses the published ID for both operations. Move past a real neighbour so
+/// a successful no-op cannot mask a lookup failure. Closing must leave that neighbour in place.
+#[cfg(test)]
+pub(super) fn check_published_tab_commands(workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext) {
+    let id = workbench.read_with(cx, |w, _| {
+        w.host.published_tab_id(w.editors.id, w.editors.active_tab().unwrap()).expect("a published tab").to_owned()
+    });
+    check_tab_commands_by_id(workbench, &id, cx);
+}
+
+#[cfg(test)]
+pub(super) fn check_tab_commands_by_id(workbench: &gpui::Entity<Workbench>, id: &str, cx: &mut gpui::VisualTestContext) {
+    use serde_json::json;
+    let tab = workbench.update_in(cx, |w, window, cx| {
+        let tab = w.editors.active_tab().unwrap();
+        assert_ne!(id, crate::host_sync::tab_id(w.editors.id, tab), "a non-file input has its own ID");
+        let model = tab.model_id;
+        drop(w.execute_command("workbench.action.files.newUntitledFile", Vec::new(), window, cx));
+        model
+    });
+    cx.run_until_parked();
+    let tabs = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |w, _| {
+        w.editors.editors.iter().map(|editor| editor.model_id).collect::<Vec<_>>()
+    });
+    let request = |method: &str, args: Vec<Value>, cx: &mut gpui::VisualTestContext| {
+        let request = exthost::session::ForwardedRequest { req: 1, proxy: "MainThreadEditorTabs", method: method.into(), args };
+        let outcome = workbench.update_in(cx, |w, window, cx| w.handle_host_request(request, window, cx));
+        let Outcome::Ready(result) = outcome else { panic!("{method} waits") };
+        result
+    };
+    let mut expected = tabs(cx);
+    let at = expected.iter().position(|&model| model == tab).unwrap();
+    let last = expected.len() - 1;
+    assert_ne!(at, last);
+    assert_eq!(request("$moveTab", vec![json!(id), json!(last), json!(0)], cx), Ok(Value::Null));
+    expected.remove(at);
+    expected.push(tab);
+    assert_eq!(tabs(cx), expected);
+    assert_eq!(request("$closeTab", vec![json!([id])], cx), Ok(json!(true)));
+    cx.run_until_parked();
+    expected.pop();
+    assert_eq!(tabs(cx), expected);
+}
+
 #[cfg(test)]
 mod tests {
     use super::{retain_close_targets, save_confirm_text};

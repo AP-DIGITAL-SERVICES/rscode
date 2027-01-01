@@ -118,6 +118,30 @@ fn the_editor_limit_keeps_a_dirty_custom_document_with_short_auto_save(cx: &mut 
 }
 
 #[gpui::test]
+fn the_host_moves_and_closes_a_custom_editor_tab_by_its_id(cx: &mut TestAppContext) {
+    let dir = scratch();
+    let (workbench, receiver, cx) = open(cx, &dir);
+    register_provider(&workbench, cx);
+    open_document(&workbench, &receiver, &dir, cx);
+    crate::workbench::actions::check_published_tab_commands(&workbench, cx);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn the_host_moves_and_closes_a_webview_tab_by_its_id(cx: &mut TestAppContext) {
+    let dir = scratch();
+    let (workbench, _receiver, cx) = open(cx, &dir);
+    let init = json!({ "title": "Preview", "panelOptions": {}, "webviewOptions": {} });
+    workbench.update_in(cx, |w, window, cx| {
+        let args = [json!({ "id": "ext" }), json!("h1"), json!("preview"), init, json!({ "viewColumn": 0 })];
+        drop(w.handle_webview_request("$createWebviewPanel", &args, window, cx));
+    });
+    cx.run_until_parked();
+    crate::workbench::actions::check_published_tab_commands(&workbench, cx);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
 fn edits_undo_redo_save_and_revert_through_the_host(cx: &mut TestAppContext) {
     let dir = scratch();
     let (workbench, receiver, cx) = open(cx, &dir);
