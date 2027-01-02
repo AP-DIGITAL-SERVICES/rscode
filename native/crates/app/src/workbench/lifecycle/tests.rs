@@ -123,14 +123,21 @@ fn closing_the_last_window_saves_it_before_quitting_from_the_dock(cx: &mut TestA
 
 /// Windows ends the session (shutdown, restart, logoff) and macOS quits from the Dock through the app's quit
 /// callback, not the workbench's Quit command: the open windows are saved there so the next start restores them
-/// (windowsMainService.ts `getWindowsToOpen` with `window.restoreWindows` `all`).
+/// (windowsMainService.ts `getWindowsToOpen` with `window.restoreWindows` `all`), and the storages are flushed.
 #[gpui::test]
 fn app_quit_saves_the_last_open_window(cx: &mut TestAppContext) {
     let (_, window, dir) = open(cx, r#"{ "window.restoreWindows": "one" }"#);
     use_app_state(&dir, window);
     window.update(|_, cx| watch_app_quit(cx));
+    let state = dir.join("state.vscdb");
+    let mut storage = storage::Storage::open(&state);
+    storage.set("pub.ext", "last change".into());
 
+    // The test scheduler can give the quit observers no tick at all.
+    cx.executor().set_block_on_ticks(1000..=1000);
     cx.quit();
+    assert_eq!(storage::read_item(&state, "pub.ext").as_deref(), Some("last change"), "a storage nobody drops is flushed");
+    drop(storage);
 
     let restored = crate::last_session_windows(&dir, false, false);
     assert_eq!(restored.len(), 1);
@@ -185,7 +192,7 @@ fn quit_the_only_window((workbench, cx, dir): (gpui::Entity<Workbench>, &mut Vis
 fn use_app_state(dir: &Path, cx: &mut VisualTestContext) {
     std::fs::create_dir_all(dir.join("User/globalStorage")).unwrap();
     let shared_storage = Arc::new(Mutex::new(storage::Storage::in_memory()));
-    let app_state = crate::AppState { args: Vec::new(), runtime: exthost::Runtime::Bun, user_data: dir.to_path_buf(), app_root: dir.to_path_buf(), builtins: Vec::new(), user_extensions_folder: dir.join("extensions"), shared_storage };
+    let app_state = crate::AppState { args: Vec::new(), user_data: dir.to_path_buf(), app_root: dir.to_path_buf(), builtins: Vec::new(), user_extensions_folder: dir.join("extensions"), shared_storage };
     cx.update(|_, cx| cx.set_global(app_state));
 }
 

@@ -73,7 +73,7 @@ Layer labels, from the tree the change edits: `layer:native` (`native`), `layer:
 
 Signal labels, set by a person or an agent, not by path: `risk:high` when the change touches `unsafe`, the extension-host protocol, updates, signing, or a hot path in `docs/performance.md`; `needs-repro` when a bug has no minimal reproduction and no clear expected behavior.
 
-`.github/workflows/labeler.yml` adds `layer:*` and the high-confidence `area:*` labels on a pull request, including a pull request from a fork. It reads `.github/labeler.yml` from the base branch and does not check out the pull request. `area:ai` and `area:remote` have no path rule: those parts are removed (`port/notes.md`, Copilot Chat).
+Pull request labeling (`layer:*` and the high-confidence `area:*` labels) follows the path rules in `.github/labeler.yml`; the workflow that applied it was removed upstream (rscode#2150), so the file is the taxonomy's record of the rules. `area:ai` and `area:remote` have no path rule: those parts are removed (`port/notes.md`, Copilot Chat).
 
 #### Area-to-codebase map
 

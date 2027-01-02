@@ -6,6 +6,7 @@
 use gpui::{Context, PromptLevel, Window};
 
 use super::Workbench;
+use super::activity::Badge;
 use super::lifecycle::quit_all_windows;
 use crate::commands::Outcome;
 use crate::notifications::Severity;
@@ -81,6 +82,26 @@ impl Workbench {
         }
         self.update_title_bar_state_changed(window, cx);
         cx.notify();
+    }
+
+    /// `updateBadge` on the Manage item: 1 while an update waits, a progress badge while checking or downloading;
+    /// its description joins the item's hover title. `UpdateGlobalActivityBadgeVisibleContext`: none while the title
+    /// bar entry shows beside the activity bar on top (macOS menus are native, so the menu bar counts as visible).
+    pub(super) fn update_badge(&self) -> Option<(Badge, String)> {
+        if self.update_title_bar_entry_visible() && self.setting("workbench.activityBar.location") == "top" {
+            return None;
+        }
+        let name = crate::product::get("nameShort").as_str().unwrap_or("RSCode");
+        match &self.update_state {
+            State::AvailableForDownload { .. } | State::Downloaded { .. } | State::Ready { .. } => {
+                Some((Badge::Number(1), crate::nls::localize_args("vs/workbench/contrib/update/browser/update#updateIsReady", "New {0} update available.", &[name])))
+            }
+            State::CheckingForUpdates { .. } => {
+                Some((Badge::Progress, crate::nls::localize_args("vs/workbench/contrib/update/browser/update#checkingForUpdates", "Checking for {0} updates...", &[name])))
+            }
+            State::Downloading { .. } => Some((Badge::Progress, crate::nls::localize_args("vs/workbench/contrib/update/browser/update#downloading", "Downloading {0} update...", &[name]))),
+            _ => None,
+        }
     }
 
     /// `ProductContribution`: after an update to a new major or minor version, with `update.showReleaseNotes` on,
@@ -175,7 +196,7 @@ pub(super) mod tests {
         let settings = Arc::new(Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
         let host = crate::host_sync::HostSync::new(std::sync::mpsc::channel().0);
         let shared_storage = Arc::new(Mutex::new(storage::Storage::in_memory()));
-        cx.update(|cx| cx.set_global(crate::AppState { args: vec!["rscode".into()], runtime: exthost::Runtime::Bun, user_data: dir.clone(), app_root: app_root.clone(), builtins: Vec::new(), user_extensions_folder: dir.join("extensions"), shared_storage }));
+        cx.update(|cx| cx.set_global(crate::AppState { args: vec!["rscode".into()], user_data: dir.clone(), app_root: app_root.clone(), builtins: Vec::new(), user_extensions_folder: dir.join("extensions"), shared_storage }));
         let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), settings, host, cx));
         cx.run_until_parked();
         (workbench, cx)

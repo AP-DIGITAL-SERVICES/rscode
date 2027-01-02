@@ -262,6 +262,20 @@ impl Workbench {
         self.keybindings.repeat = None;
     }
 
+    /// windowsKeyboardMapper.ts `resolveKeyboardEvent`: text produced by AltGr only counts as a Ctrl+Alt
+    /// binding when requested. GPUI gives its interceptors the key even when the input accepts the character.
+    pub(super) fn leave_altgr_to_input(&mut self, key: &Keystroke, preference: gpui::InputPreference, cx: &mut Context<Self>) -> bool {
+        let modifiers = key.modifiers;
+        if preference != gpui::InputPreference::CharacterInput || !modifiers.control || !modifiers.alt || modifiers.platform || self.setting("keyboard.mapAltGrToCtrlAlt") == true {
+            return false;
+        }
+        self.cancel_keybinding_repeat();
+        if !self.keybindings.chords.is_empty() {
+            self.leave_chord_mode(cx);
+        }
+        true
+    }
+
     /// GPUI reports a modifier press as a change and a lone tap as a keystroke on release. Releasing Ctrl/Cmd
     /// after a focus chord does not end the repeat, pressing a different modifier does.
     pub(super) fn keybinding_modifiers_changed(&mut self, modifiers: gpui::Modifiers, cx: &mut Context<Self>) {

@@ -50,10 +50,14 @@ pub struct LlrtEngine {
     tokio: tokio::runtime::Runtime,
     vm: Vm,
     interrupted: InterruptHandle,
+    #[cfg(test)]
+    _test_guard: crate::test_support::EngineGuard,
 }
 
 impl LlrtEngine {
     pub fn new(host_version: &str) -> Self {
+        #[cfg(test)]
+        let test_guard = crate::test_support::lock();
         // llrt's Vm init installs a spawn error handler that prints and exits the process — a timer
         // callback throwing would kill the host (FR-005). The handler slot is a first-write-wins
         // OnceLock, so installing a non-exiting handler before the Vm exists neutralizes llrt's.
@@ -90,6 +94,8 @@ impl LlrtEngine {
             tokio,
             vm,
             interrupted,
+            #[cfg(test)]
+            _test_guard: test_guard,
         };
         let stamp = format!(
             "globalThis.__hostVersion = {}; globalThis.__nodeCompatVersion = {};",

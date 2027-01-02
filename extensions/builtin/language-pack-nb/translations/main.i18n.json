@@ -17,6 +17,9 @@
 		"rscode/editor/comment": {
 			"blockCommentLines": "Veksle blokkommentar rundt linjer"
 		},
+		"rscode/mediaPreview": {
+			"copyImageError": "Kunne ikke kopiere bildet til utklippstavlen."
+		},
 		"rscode/update": {
 			"downloadCanceled": "Nedlastingen ble avbrutt",
 			"downloadFailed": "Kunne ikke laste ned oppdateringen: {0}",
@@ -172,6 +175,9 @@
 			"destinationUnavailable": "Kan ikke lagre «{0}» på en sikker måte under lukking. Målet er åpent, skrivebeskyttet eller endret. Prøv Lagre som, eller velg et annet mål.",
 			"draftSaving": "Dette utkastet blir allerede lagret.",
 			"sourceActionStopped": "Lagre som stoppet fordi en kildehandling ikke kunne brukes på en sikker måte på dette utkastet."
+		},
+		"rscode/workbench/workspaceEditing": {
+			"backupMoveFailed": "Kan ikke åpne arbeidsområdet «{0}». Sikkerhetskopimappen «{1}» er utilgjengelig ({2}). Gjeldende arbeidsområde er fortsatt åpent."
 		},
 		"vs/base/browser/ui/button/button": {
 			"button dropdown more actions": "Flere handlinger..."

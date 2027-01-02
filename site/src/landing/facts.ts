@@ -13,13 +13,13 @@ export const measured = { firstWindow: 0.86, idle: 0.2, host: 76, wincReady: 1.0
 // README.md, Coverage: parts by area, verified and with open gaps.
 export const areas = [
   ["Built-in extensions", 89, 1],
-  ["Workbench features", 68, 6],
-  ["Platform services", 65, 5],
-  ["Workbench services", 62, 6],
-  ["Extension API", 58, 2],
+  ["Workbench features", 68, 5],
+  ["Platform services", 65, 4],
+  ["Workbench services", 62, 5],
+  ["Extension API", 56, 3],
   ["Editor features", 57, 0],
   ["Window parts", 9, 3],
-  ["Extension host", 6, 2],
+  ["Extension host", 6, 1],
   ["Whole-app checks", 5, 0],
   ["Text editor core", 1, 1],
   ["Settings import", 1, 0],

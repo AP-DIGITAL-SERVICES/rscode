@@ -33,6 +33,34 @@ pub mod spawn;
 pub use native_load::NativeLoad;
 pub use rpc::GuestCall;
 
+/// Tests create independent engines, while the production process deliberately owns one. The
+/// process-wide RPC queues therefore need test-only exclusion; a plain `MutexGuard` cannot be used
+/// because the interruption test moves its engine to a worker thread.
+#[cfg(test)]
+pub(crate) mod test_support {
+    use std::sync::{Condvar, Mutex};
+
+    static BUSY: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+
+    pub(crate) struct EngineGuard;
+
+    impl Drop for EngineGuard {
+        fn drop(&mut self) {
+            *BUSY.0.lock().expect("engine test state locks") = false;
+            BUSY.1.notify_one();
+        }
+    }
+
+    pub(crate) fn lock() -> EngineGuard {
+        let mut busy = BUSY.0.lock().expect("engine test state locks");
+        while *busy {
+            busy = BUSY.1.wait(busy).expect("engine test state waits");
+        }
+        *busy = true;
+        EngineGuard
+    }
+}
+
 /// The state of an in-flight extension-tests run (SC-002, rust-exthost task 41). The engine starts
 /// the runner and reports `Settled` once the run's outcome lands, or `Pending` when the guest is
 /// parked on facade→parent calls whose wire replies only the session can deliver — the session then
@@ -155,11 +183,9 @@ mod tests {
             handle.interrupt();
             std::thread::sleep(Duration::from_millis(25));
         }
-        assert!(
-            done.load(Ordering::Relaxed),
-            "the looping script never died to the interrupt"
-        );
+        let interrupted = done.load(Ordering::Relaxed);
         let (result, engine) = worker.join().expect("eval thread joins");
+        assert!(interrupted, "the looping script never died to the interrupt");
         let error = result.unwrap_err();
         assert!(
             error.to_string().to_lowercase().contains("interrupt"),

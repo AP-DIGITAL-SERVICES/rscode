@@ -62,6 +62,10 @@ onig = { path = "vendor/onig" }
 # 'copyFile'`). Only declare/export lines differ from upstream 0.8.1-beta (see copy_file.rs header).
 llrt_fs = { path = "vendor/llrt_fs" }
 
+# Backtraces keep file:line, a debugger shows no variables: a full compile of app takes 184 -> 102 s of CPU (port/notes.md "Build speed").
+[profile.dev]
+debug = "line-tables-only"
+
 # Dependencies (GPUI included) at opt-level 1, the port's crates at 0: settings_editor tests 21.5 s -> 4.3 s (port/notes.md "Build speed").
 [profile.dev.package."*"]
 opt-level = 1
@@ -71,3 +75,10 @@ opt-level = 1
 debug = "limited"
 lto = "fat"
 codegen-units = 1
+
+# To run the app by hand, never to ship or to measure: a rebuild of app takes 2 to 3.5 min instead of 11 (port/notes.md "Build speed").
+[profile.release-fast]
+inherits = "release"
+lto = "off"
+codegen-units = 256
+incremental = true
