@@ -10,6 +10,7 @@ export const collections = [
         files: [
           ["AppIcon.png", "512 × 512"],
           ["assets/icon.png", "256 × 256"],
+          ["AppIcon.icns", "macOS"],
           ["AppIcon.ico", "Windows"],
         ],
       },
@@ -41,8 +42,30 @@ export const collections = [
           ["assets/dmg@2x.png", "1634 × 1044"],
         ],
       },
-      { name: "Windows Sidebar", files: [["assets/wizard.bmp", "492 × 906"]] },
-      { name: "Windows Header", files: [["assets/wizard-small.bmp", "165 × 159"]] },
+      {
+        name: "Windows Installer Sidebar",
+        files: [
+          ["assets/win32/inno-big-100.bmp", "164 × 314"],
+          ["assets/win32/inno-big-125.bmp", "192 × 386"],
+          ["assets/win32/inno-big-150.bmp", "246 × 459"],
+          ["assets/win32/inno-big-175.bmp", "273 × 556"],
+          ["assets/win32/inno-big-200.bmp", "328 × 604"],
+          ["assets/win32/inno-big-225.bmp", "355 × 700"],
+          ["assets/win32/inno-big-250.bmp", "410 × 797"],
+        ],
+      },
+      {
+        name: "Windows Installer Header",
+        files: [
+          ["assets/win32/inno-small-100.bmp", "55 × 55"],
+          ["assets/win32/inno-small-125.bmp", "64 × 68"],
+          ["assets/win32/inno-small-150.bmp", "83 × 80"],
+          ["assets/win32/inno-small-175.bmp", "92 × 97"],
+          ["assets/win32/inno-small-200.bmp", "110 × 106"],
+          ["assets/win32/inno-small-225.bmp", "119 × 123"],
+          ["assets/win32/inno-small-250.bmp", "138 × 140"],
+        ],
+      },
     ],
   },
   {

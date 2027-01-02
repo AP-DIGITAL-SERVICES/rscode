@@ -124,7 +124,6 @@ async function prepare() {
 		CFBundleName: product.nameShort,
 		CFBundleExecutable: executableName,
 		CFBundleIconFile: 'AppIcon',
-		CFBundleIconName: 'AppIcon',
 		CFBundleIdentifier: product.darwinBundleIdentifier,
 		CFBundleInfoDictionaryVersion: '6.0',
 		CFBundlePackageType: 'APPL',
@@ -149,11 +148,12 @@ async function prepare() {
 	await Bun.$`plutil -convert xml1 -o ${join(contents, 'Info.plist')} ${join(contents, 'Info.plist.json')}`;
 	rmSync(join(contents, 'Info.plist.json'));
 	writeFileSync(join(contents, 'PkgInfo'), 'APPL????');
-	// actool writes Assets.car (the Liquid Glass icon in every appearance) and AppIcon.icns (macOS 15 and older); it
-	// exits 0 without writing either when the .icon folder is not named AppIcon.icon, and fails on a relative path.
-	await Bun.$`xcrun actool ${join(root, 'port/AppIcon.icon')} --compile ${join(contents, 'Resources')} --platform macosx --minimum-deployment-target ${plist.LSMinimumSystemVersion} --app-icon AppIcon --output-partial-info-plist /dev/null --errors`;
-	if (!existsSync(join(contents, 'Resources/Assets.car')) || !existsSync(join(contents, 'Resources/AppIcon.icns'))) {
-		throw new Error('actool wrote no app icon');
+	// The app icon is port/AppIcon.icns, the brand mark at every size (16-1024), shipped as it is: the same asset the
+	// CFly Factory IDE's macOS build uses, so the two apps look alike in Finder, Launchpad and the Dock. CFBundleIconFile
+	// names it; there is no asset catalog (CFBundleIconName would name one).
+	cpSync(join(root, 'port/AppIcon.icns'), join(contents, 'Resources/AppIcon.icns'));
+	if (!existsSync(join(contents, 'Resources/AppIcon.icns'))) {
+		throw new Error('no app icon');
 	}
 	for (const icon of new Set<string>(reference.CFBundleDocumentTypes.map((type: { CFBundleTypeIconFile: string }) => type.CFBundleTypeIconFile))) {
 		cpSync(join(vscodeSrc, 'resources/darwin', icon), join(contents, 'Resources', icon));

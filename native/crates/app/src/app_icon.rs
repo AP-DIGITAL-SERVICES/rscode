@@ -1,10 +1,10 @@
 //! `window.appIcon`, a RSCode setting: the Dock icon look, its light or dark rendering following the system
 //! appearance. Finder and Launchpad keep the bundle's icon; only `NSApplication.applicationIconImage` changes.
 
+/// The default look is the brand mark itself, `port/AppIcon.png`: the same asset the bundle's `AppIcon.icns` and every
+/// other platform carry, so an unbundled run's Dock icon matches the packaged app.
 #[cfg(target_os = "macos")]
-const DEFAULT_LIGHT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/AppIcon-Default.png"));
-#[cfg(target_os = "macos")]
-const DEFAULT_DARK: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/AppIcon-Dark.png"));
+const DEFAULT: &[u8] = include_bytes!("../../../../port/AppIcon.png");
 #[cfg(target_os = "macos")]
 pub const BARS_LIGHT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/AppIconBars-Default.png"));
 #[cfg(target_os = "macos")]
@@ -14,8 +14,8 @@ pub const BARS_CREAM_LIGHT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/Ap
 #[cfg(target_os = "macos")]
 pub const BARS_CREAM_DARK: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/AppIconBarsCream-Dark.png"));
 
-/// The PNG the Dock shows for the setting's `look`; `None` is the bundle's own icon (its Assets.car follows the
-/// appearance itself), which a run outside RSCode.app does not have.
+/// The PNG the Dock shows for the setting's `look`; `None` is the bundle's own icon, which a run outside RSCode.app
+/// does not have.
 #[cfg(target_os = "macos")]
 pub fn image(look: &str, dark: bool, bundled: bool) -> Option<&'static [u8]> {
     match (look, dark) {
@@ -24,8 +24,7 @@ pub fn image(look: &str, dark: bool, bundled: bool) -> Option<&'static [u8]> {
         ("barsCream", false) => Some(BARS_CREAM_LIGHT),
         ("barsCream", true) => Some(BARS_CREAM_DARK),
         _ if bundled => None,
-        (_, false) => Some(DEFAULT_LIGHT),
-        (_, true) => Some(DEFAULT_DARK),
+        (_, _) => Some(DEFAULT),
     }
 }
 

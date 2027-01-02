@@ -79,14 +79,15 @@ fn embed_info_plist() {
     println!("cargo::rustc-link-arg-bins=-Wl,-sectcreate,__TEXT,__info_plist,{}", path.display());
 }
 
-/// port/AppIcon.icon, port/AppIconBars.icon and port/AppIconBarsCream.icon rendered by Icon Composer's ictool, light (`Default`) and `Dark`,
-/// as `<icon>-<rendition>.png`: the Dock icons app_icon.rs sets. 412 px in a 512 px canvas, Apple's 824/1024 icon grid.
+/// port/AppIconBars.icon and port/AppIconBarsCream.icon rendered by Icon Composer's ictool, light (`Default`) and `Dark`,
+/// as `<icon>-<rendition>.png`: the alternative Dock icons app_icon.rs offers. 412 px in a 512 px canvas, Apple's
+/// 824/1024 icon grid. The default look needs no render: app_icon.rs embeds `port/AppIcon.png` as it ships.
 fn render_app_icons() {
     let developer = std::process::Command::new("xcode-select").arg("-p").output().expect("xcode-select runs (Xcode installed)");
     let developer = String::from_utf8(developer.stdout).unwrap();
     let ictool = Path::new(developer.trim()).parent().unwrap().join("Applications/Icon Composer.app/Contents/Executables/ictool");
     let out = std::env::var("OUT_DIR").unwrap();
-    for name in ["AppIcon", "AppIconBars", "AppIconBarsCream"] {
+    for name in ["AppIconBars", "AppIconBarsCream"] {
         let icon = manifest_dir().join(format!("../../../port/{name}.icon"));
         println!("cargo::rerun-if-changed={}", icon.display());
         for rendition in ["Default", "Dark"] {

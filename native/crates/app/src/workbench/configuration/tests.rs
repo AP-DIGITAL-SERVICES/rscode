@@ -124,7 +124,7 @@ fn the_app_icon_setting_swaps_the_dock_icon_and_follows_the_appearance(cx: &mut 
 
     std::fs::write(&user_settings, r#"{ "window.appIcon": "default" }"#).unwrap();
     workbench.update(cx, |workbench, cx| workbench.reload_changed_settings_files(cx));
-    assert!(icon(cx).is_some_and(|image| image != default_light && image != crate::app_icon::BARS_DARK), "the dark default");
+    assert_eq!(icon(cx), Some(default_light), "the default is one asset, `port/AppIcon.png`, in both appearances");
     assert_eq!(crate::app_icon::image("default", true, true), None, "the bundle's own icon in RSCode.app");
     assert_eq!(Some(logo(cx).as_slice()), icon(cx), "the update tooltip shows the default icon, not VS Code's code-icon.svg");
     std::fs::remove_dir_all(dir).unwrap();

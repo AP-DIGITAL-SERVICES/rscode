@@ -43,9 +43,10 @@ VersionInfoVersion={#RawVersion}
 ArchitecturesAllowed={#Arch == "arm64" ? "arm64" : "x64compatible and not arm64"}
 ArchitecturesInstallIn64BitMode={#Arch == "arm64" ? "arm64" : "x64compatible"}
 WizardStyle=modern
-WizardImageFile={#RepoDir}\port\assets\wizard.bmp
-WizardSmallImageFile={#RepoDir}\port\assets\wizard-small.bmp
-WizardImageStretch=yes
+; The brand mark at each DPI scale, as upstream's build/win32/code.iss: the mark on white, generated from the same
+; master logo as port/AppIcon.ico and the Linux icon (see port/notes.md, "Branding").
+WizardImageFile="{#RepoDir}\port\assets\win32\inno-big-100.bmp,{#RepoDir}\port\assets\win32\inno-big-125.bmp,{#RepoDir}\port\assets\win32\inno-big-150.bmp,{#RepoDir}\port\assets\win32\inno-big-175.bmp,{#RepoDir}\port\assets\win32\inno-big-200.bmp,{#RepoDir}\port\assets\win32\inno-big-225.bmp,{#RepoDir}\port\assets\win32\inno-big-250.bmp"
+WizardSmallImageFile="{#RepoDir}\port\assets\win32\inno-small-100.bmp,{#RepoDir}\port\assets\win32\inno-small-125.bmp,{#RepoDir}\port\assets\win32\inno-small-150.bmp,{#RepoDir}\port\assets\win32\inno-small-175.bmp,{#RepoDir}\port\assets\win32\inno-small-200.bmp,{#RepoDir}\port\assets\win32\inno-small-225.bmp,{#RepoDir}\port\assets\win32\inno-small-250.bmp"
 DisableWelcomePage=no
 CloseApplications=force
 DefaultDirName={autopf}\{#NameLong}

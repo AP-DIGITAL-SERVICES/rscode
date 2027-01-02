@@ -21,9 +21,11 @@ fn window_icon_is_the_desktop_files_picture_at_256_px() {
     for (scaled, original) in scaled.into_iter().zip(original) {
         assert!(scaled.abs_diff(original) <= 2, "mean RGBA {scaled:?} vs source {original:?}");
     }
-    // An app icon: opaque in the middle, not an empty property.
-    let center = icon.get_pixel(WINDOW_ICON_SIZE / 2, WINDOW_ICON_SIZE / 2);
-    assert_eq!(center.0[3], 255, "center pixel {center:?}");
+    // An app icon: real artwork, not an empty property. The mark is four diamonds, so the middle pixel is canvas —
+    // the opaque share of the picture is what proves the icon.
+    let opaque = icon.pixels().filter(|pixel| pixel.0[3] == 255).count();
+    let share = opaque as f64 / f64::from(WINDOW_ICON_SIZE * WINDOW_ICON_SIZE);
+    assert!(share > 0.2, "opaque share {share:.2}");
 }
 
 #[cfg(target_os = "linux")]
