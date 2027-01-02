@@ -14,7 +14,8 @@ export function fill(product: Record<string, string>, text: string, executable?:
 		.replaceAll('@@APPNAME@@', name)
 		.replaceAll('@@EXEC@@', executable ?? `/usr/share/${name}/${name}`)
 		.replaceAll('@@ICON@@', product.linuxIconName)
-		.replaceAll('@@URLPROTOCOL@@', product.urlProtocol);
+		.replaceAll('@@URLPROTOCOL@@', product.urlProtocol)
+		.replaceAll('@@HOMEPAGE@@', product.homepageUrl);
 }
 
 // Not upstream (port/notes.md "Open With for folders"): folders in the main entry's MimeType, as VSCodium's code.desktop.

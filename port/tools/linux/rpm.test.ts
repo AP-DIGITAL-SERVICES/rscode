@@ -47,6 +47,12 @@ test.skipIf(skip)('the header names the package, its version, arch and dependenc
 	expect(query('--info')).not.toMatch(/microsoft|visual-studio/i);
 });
 
+test.skipIf(skip)('the header takes the product\'s homepage', () => {
+	const { code, query } = build({ ...stable, homepageUrl: 'https://factory.cfly.ai' });
+	expect(code).toBe(0);
+	expect(query('--qf', '%{URL}')).toBe('https://factory.cfly.ai');
+});
+
 test.skipIf(skip)('an insider build sorts before the stable build of the same version', () => {
 	const { code, query } = build({ ...stable, version: '1.150.0-insider', release: 2, quality: 'insider' });
 	expect(code).toBe(0);

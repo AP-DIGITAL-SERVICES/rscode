@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { displayVersion, writeFeedEntries } from '../package/app-files.ts';
 import { vscodeSrc } from '../lib/vscode-src.ts';
+import { installerIdentity } from './installer-identity.ts';
 
 const target = process.argv[2] ?? 'user';
 if (target !== 'system' && target !== 'user') throw new Error('Expected user or system');
@@ -16,6 +17,7 @@ const out = process.env.OUT ?? targetDir;
 const productPath = join(source, 'resources/app/product.json');
 const product = JSON.parse(readFileSync(productPath, 'utf8'));
 if (typeof product.urlProtocol !== 'string' || !/^[a-z][a-z0-9+.-]*$/i.test(product.urlProtocol)) throw new Error('Expected a product URL scheme');
+const identity = installerIdentity(product);
 product.target = target;
 if (process.env.RELEASE) {
 	product.release = Number(process.env.RELEASE);
@@ -30,7 +32,14 @@ const temp = mkdtempSync(join(tmpdir(), 'rscode-setup-'));
 try {
 	const manifest = join(temp, 'product.json');
 	writeFileSync(manifest, JSON.stringify(product, null, '\t'));
-	await Bun.$`iscc -Q -DInstallTarget=${target} -DProductFile=${manifest} -DSourceDir=${source} -DOutputDir=${out} -DArch=${arch} -DVersion=${version} -DRawVersion=${rawVersion} -DNameLong=${product.nameLong} -DNameShort=${product.nameShort} -DApplicationName=${product.applicationName} -DUrlProtocol=${product.urlProtocol} -DRepoDir=${process.cwd()} -DUpstream=${vscodeSrc} port/tools/windows/code.iss`;
+	const defines = [
+		`-DInstallTarget=${target}`, `-DProductFile=${manifest}`, `-DSourceDir=${source}`, `-DOutputDir=${out}`,
+		`-DArch=${arch}`, `-DVersion=${version}`, `-DRawVersion=${rawVersion}`,
+		`-DNameLong=${product.nameLong}`, `-DNameShort=${product.nameShort}`, `-DApplicationName=${product.applicationName}`, `-DUrlProtocol=${product.urlProtocol}`,
+		...Object.entries(identity).map(([key, value]) => `-D${key}=${value}`),
+		`-DRepoDir=${process.cwd()}`, `-DUpstream=${vscodeSrc}`,
+	];
+	await Bun.$`iscc -Q ${defines} port/tools/windows/code.iss`;
 } finally {
 	rmSync(temp, { recursive: true, force: true });
 }

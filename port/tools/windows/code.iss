@@ -3,13 +3,13 @@
 #if InstallTarget == "system"
   #define SetupName "SystemSetup"
   #define PathFlags "; Flags: preservestringtype"
-  #define AppId Arch == "arm64" ? "{{96309A7C-9550-4B14-A754-BD1BA9B82DC8}" : "{{CD9DBE94-3332-47DC-BB79-B1254C595EE0}"
+  #define AppId Arch == "arm64" ? AppIdSystemArm64 : AppIdSystemX64
   #define EnvKey "System\CurrentControlSet\Control\Session Manager\Environment"
   #define OwnershipKey "Software\" + NameShort + "\SystemSetup"
 #else
   #define SetupName "UserSetup"
   #define PathFlags ""
-  #define AppId Arch == "arm64" ? "{{F8F0DCDE-7FF8-4EA7-ACCD-EC89BD74389B}" : "{{E0BD6F48-F8CA-41CD-B30A-442D302CE819}"
+  #define AppId Arch == "arm64" ? AppIdUserArm64 : AppIdUserX64
   #define EnvKey "Environment"
 #endif
 #define RegValueName NameShort
@@ -20,9 +20,9 @@ AppId={#AppId}
 AppName={#NameLong}
 AppVerName={#NameLong} {#Version}
 AppPublisher={#NameLong}
-AppPublisherURL=https://github.com/rokartur/rscode
-AppSupportURL=https://github.com/rokartur/rscode/issues
-AppUpdatesURL=https://github.com/rokartur/rscode/releases
+AppPublisherURL={#PublisherUrl}
+AppSupportURL={#SupportUrl}
+AppUpdatesURL={#UpdatesUrl}
 DefaultGroupName={#NameLong}
 AllowNoIcons=yes
 OutputDir={#OutputDir}
@@ -160,7 +160,7 @@ begin
   if FileSize(Manifest, Size) and (Size <= 65536) then
     if LoadStringFromFile(Manifest, Product) and
       (Pos(#10#9 + '"target": "{#InstallTarget}"', Product) > 0) then exit;
-  Result := 'Choose a separate folder. This folder already contains a different or unrecognized RSCode installation.';
+  Result := 'Choose a separate folder. This folder already contains a different or unrecognized {#NameShort} installation.';
 end;
 
 #if InstallTarget == "system"
