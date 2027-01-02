@@ -749,6 +749,15 @@ fn search_editor_match_foreground_follows_only_the_high_contrast_themes(cx: &mut
 }
 
 #[gpui::test]
+fn the_host_moves_and_closes_a_search_tab_by_its_id(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = search("search-tab-id", cx);
+    run(&workbench, "search.action.openNewEditor", Vec::new(), cx);
+    assert_eq!(workbench.read_with(cx, |w, _| w.editors.active_tab().unwrap().document().scheme.clone()), "search-editor");
+    crate::workbench::actions::check_published_tab_commands(&workbench, cx);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
 fn new_search_editor_runs_its_query_with_context_lines(cx: &mut TestAppContext) {
     let (_dir, workbench, cx) = search("search-new-editor", cx);
     run(&workbench, "search.action.openNewEditor", vec![json!({ "query": "Alpha", "isCaseSensitive": true, "contextLines": 1, "triggerSearch": true })], cx);

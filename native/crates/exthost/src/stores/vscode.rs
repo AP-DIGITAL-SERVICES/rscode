@@ -3,12 +3,11 @@
 //! (extensionDownloader.ts).
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use anyhow::{Context, bail};
 use serde_json::{Value, json};
 
-use super::{Asset, CURRENT_TARGET_PLATFORM, ExtensionInfo, GalleryExtension, GalleryVersion, OVERLAP, Operation, QueryOptions, SortBy, Store, UNDEFINED, UNIVERSAL, UNKNOWN, Verify, download_location, is_extension_identifier, is_store_url, overlapping, target_platform_label};
+use super::{Asset, CURRENT_TARGET_PLATFORM, ExtensionInfo, GalleryExtension, GalleryVersion, OVERLAP, Operation, QueryOptions, SortBy, Store, UNDEFINED, UNIVERSAL, UNKNOWN, Verify, download_location, is_extension_identifier, is_store_url, overlapping, replace, request_timeout, target_platform_label};
 use crate::extension_validator::{is_engine_valid, semver_version};
 use crate::request::{Request, Response, request};
 use crate::scan::ScannedExtension;
@@ -125,6 +124,7 @@ pub enum InstallError {
     Platform(String, &'static str),
     NoRelease(String),
     Incompatible(String, String),
+    MissingGalleryKey,
     Signature(&'static str),
     /// An extension and the name of its disabled store.
     StoreDisabled(String, String),
@@ -147,6 +147,7 @@ impl std::fmt::Display for InstallError {
             Self::Platform(id, platform) => write!(f, "The '{id}' extension is not available in {} for the {platform} platform.", crate::product_name()),
             Self::NoRelease(name) => write!(f, "Can't install release version of '{name}' extension because it has no release version."),
             Self::Incompatible(id, version) => write!(f, "Can't install '{id}' extension because it is not compatible with the current version of {} (version {version}).", crate::product_name()),
+            Self::MissingGalleryKey => f.write_str("RSCode cannot verify this extension. The store provided a signature without the public key required for Open VSX verification."),
             Self::Signature(code) => write!(f, "Signature verification failed with '{code}' error."),
             Self::StoreDisabled(id, store) => write!(f, "The extension '{id}' cannot be installed because its store '{store}' is disabled."),
             Self::StoreRemoved(id, store) => write!(f, "The extension '{id}' cannot be installed because its store '{store}' was removed."),
@@ -181,7 +182,7 @@ impl Gallery {
         anyhow::ensure!(is_store_url(url) && (!plain(url) || plain(&self.store.url)), "The store '{}' sent the URL '{url}', which is not https.", self.store.name);
         let [client, agent] = self.headers();
         let headers = [(client.0, client.1.as_str()), (agent.0, agent.1.as_str()), ("Accept", accept), ("Content-Type", "application/json")];
-        request(&Request { url, method: "GET", headers: &headers, body: None, timeout: Duration::from_secs(60) })
+        request(&Request { url, method: "GET", headers: &headers, body: None, timeout: request_timeout() })
     }
 
     /// `query`: the text's `category:`, `tag:` and `featured` become filters; returns the page and the total.
@@ -555,7 +556,7 @@ impl Gallery {
         let [client, agent] = self.headers();
         let headers = [(client.0, client.1.as_str()), (agent.0, agent.1.as_str()), ("Content-Type", "application/json"), ("Accept", "application/json;api-version=3.0-preview.1")];
         let url = format!("{}/extensionquery", self.store.url);
-        request(&Request { url: &url, method: "POST", headers: &headers, body: Some(body.as_bytes()), timeout: Duration::from_secs(60) })
+        request(&Request { url: &url, method: "POST", headers: &headers, body: Some(body.as_bytes()), timeout: request_timeout() })
     }
 
     /// `queryRawGalleryExtensions`: a 4xx answers no extensions.
@@ -719,18 +720,19 @@ impl Gallery {
     pub fn download(&self, extension: &GalleryExtension, operation: Operation, folder: &Path, verify_signature: bool) -> anyhow::Result<PathBuf> {
         let (location, code) = self.download_and_verify(extension, operation, folder, verify_signature)?;
         let required = self.store.signing().is_some_and(|signing| signing.requires(extension.private));
-        check_verification(code, required).inspect_err(|_| drop(std::fs::remove_file(&location)))?;
+        check_verification(code, required, extension.signature.is_some()).inspect_err(|_| drop(std::fs::remove_file(&location)))?;
         Ok(location)
     }
 
     /// `None` is "not verified": `extensions.verifySignature` is off, or the store asks for no signature.
     fn download_and_verify(&self, extension: &GalleryExtension, operation: Operation, folder: &Path, verify_signature: bool) -> anyhow::Result<(PathBuf, Option<VerificationCode>)> {
         let location = download_location(extension, folder)?;
-        let vsix = match std::fs::read(&location) {
-            Ok(vsix) => vsix,
-            Err(_) => {
+        let cached = std::fs::read(&location).ok().and_then(|vsix| Archive::open(vsix).ok()).filter(|archive| archive.entry("extension/package.json").is_some());
+        let vsix = match cached {
+            Some(archive) => archive.into_bytes(),
+            None => {
                 let vsix = self.download_vsix(extension, operation).context("Download")?;
-                std::fs::write(&location, &vsix)?;
+                replace(&location, &vsix)?;
                 vsix
             }
         };
@@ -772,7 +774,7 @@ impl Gallery {
         let mut last_error = None;
         for _ in 0..2 {
             match self.get_asset(&asset).and_then(|response| {
-                Archive::open(response.body.clone())?.entry("extension/package.json").context("extension/package.json not found in zip")?;
+                Archive::open(response.body.as_slice())?.entry("extension/package.json").context("extension/package.json not found in zip")?;
                 Ok(response.body)
             }) {
                 Ok(vsix) => return Ok(vsix),
@@ -785,10 +787,11 @@ impl Gallery {
 
 /// The check in `downloadExtension`: anything but `Success` refuses the install, `NotSigned` only when the store's
 /// signing capability `required` a signature.
-fn check_verification(code: Option<VerificationCode>, required: bool) -> anyhow::Result<()> {
+fn check_verification(code: Option<VerificationCode>, required: bool, has_signature: bool) -> anyhow::Result<()> {
     match code {
         None | Some(VerificationCode::Success) => Ok(()),
         Some(VerificationCode::NotSigned) if !required => Ok(()),
+        Some(VerificationCode::NotSigned) if has_signature => bail!(InstallError::MissingGalleryKey),
         Some(code) => bail!(InstallError::Signature(code.name())),
     }
 }

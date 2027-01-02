@@ -1056,8 +1056,8 @@ import('fs/promises').then(function (m) {
 }})()
 "#,
             glob_path = serde_json::to_string(concat!(
-                env!("HOME"),
-                "/Developer/vscode-ref-1.151.0/node_modules/glob/glob.js"
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../../upstream/node_modules/.pnpm/glob@7.2.3/node_modules/glob/glob.js"
             ))
             .unwrap(),
             cwd = serde_json::to_string(&tree.to_string_lossy().into_owned()).unwrap(),

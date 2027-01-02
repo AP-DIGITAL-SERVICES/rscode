@@ -184,12 +184,28 @@ fn extension_identifiers() {
 }
 
 #[test]
+fn a_signature_without_a_gallery_key_explains_why_installation_failed() {
+    let gallery = open_vsx("1.147.0");
+    let raw: Value = serde_json::from_str(VSCODE_YAML).unwrap();
+    let mut extension = gallery.to_extension(&raw, &raw["versions"][1], &all_target_platforms(&raw));
+    assert!(extension.signature.is_some());
+    extension.public_key = None;
+    let folder = std::env::temp_dir().join(format!("gallery-key-{}", getrandom::u64().unwrap()));
+    let path = download_location(&extension, &folder).unwrap();
+    std::fs::write(&path, crate::zip::write_stored(&[("extension/package.json", b"{}")])).unwrap();
+    let error = gallery.download(&extension, Operation::Install, &folder, true).unwrap_err();
+    assert!(!path.exists());
+    std::fs::remove_dir_all(folder).unwrap();
+    assert!(error.to_string().contains("public key"), "{error}");
+}
+
+#[test]
 fn verification_failures_refuse_the_install() {
-    assert!(check_verification(None, true).is_ok());
-    assert!(check_verification(Some(VerificationCode::Success), true).is_ok());
-    assert!(check_verification(Some(VerificationCode::NotSigned), false).is_ok());
-    assert_eq!(check_verification(Some(VerificationCode::NotSigned), true).unwrap_err().to_string(), "Signature verification failed with 'NotSigned' error.");
-    assert!(check_verification(Some(VerificationCode::EntryIsTampered), false).is_err());
+    assert!(check_verification(None, true, false).is_ok());
+    assert!(check_verification(Some(VerificationCode::Success), true, true).is_ok());
+    assert!(check_verification(Some(VerificationCode::NotSigned), false, false).is_ok());
+    assert_eq!(check_verification(Some(VerificationCode::NotSigned), true, false).unwrap_err().to_string(), "Signature verification failed with 'NotSigned' error.");
+    assert!(check_verification(Some(VerificationCode::EntryIsTampered), false, true).is_err());
 }
 
 /// abstractExtensionManagementService.ts `getAllDepsAndPackExtensions`: dependencies and pack members, recursively,

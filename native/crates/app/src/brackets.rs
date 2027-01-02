@@ -363,7 +363,7 @@ pub fn line_brackets(text: &str, spans: &[Span], languages: &HashMap<String, Lan
         while index + 1 < spans.len() && spans[index + 1].same_metadata(&span) {
             index += 1;
         }
-        let end = spans[index].end.min(text.len());
+        let end = text.ceil_char_boundary(spans[index].end);
         let mut bracket = None;
         if span.token_type == StandardTokenType::Other && span.balanced_brackets && position < end
             && let Some(brackets) = languages.get(span.language)
@@ -380,7 +380,7 @@ pub fn line_brackets(text: &str, spans: &[Span], languages: &HashMap<String, Lan
             }
             None => {
                 index += 1;
-                position = end;
+                position = position.max(end);
             }
         }
     }
@@ -852,5 +852,20 @@ mod tests {
                 assert_eq!(edited.line(line), fresh.line(line), "line {line} of {lines:?}");
             }
         }
+    }
+
+    #[test]
+    fn line_brackets_handles_non_char_boundary_span_ends() {
+        let languages = HashMap::from([("test".to_string(), LanguageBrackets::new("test", &colorized_config()))]);
+        let style_a = Style { font_style: 0, foreground: 1, background: 2 };
+        let style_b = Style { font_style: 0, foreground: 3, background: 2 };
+        let span = |end, style| Span { end, language: "test", token_type: StandardTokenType::Other, balanced_brackets: true, style };
+        // Distinct styles prevent merging adjacent spans so `line_brackets` actually stops at the mid-char offset.
+        // "é()" has 'é' in bytes 0..2, '(' at 2..3, ')' at 3..4; span end 1 is inside 'é'.
+        let brackets = line_brackets("é()", &[span(1, style_a), span(4, style_b)], &languages);
+        assert_eq!(brackets.iter().map(|b| b.range.clone()).collect::<Vec<_>>(), [2..3, 3..4]);
+        // "😀()" has '😀' in bytes 0..4; span end 2 is inside '😀'.
+        let brackets = line_brackets("😀()", &[span(2, style_a), span(6, style_b)], &languages);
+        assert_eq!(brackets.iter().map(|b| b.range.clone()).collect::<Vec<_>>(), [4..5, 5..6]);
     }
 }

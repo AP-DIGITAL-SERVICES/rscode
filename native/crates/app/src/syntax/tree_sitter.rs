@@ -598,7 +598,7 @@ impl TreeSitterBackend {
         let mut tokens = Vec::with_capacity(raw.len() / 2);
         let mut last = 0;
         for pair in raw.chunks_exact(2) {
-            let end = (pair[0] as usize).min(text.len());
+            let end = text.ceil_char_boundary(pair[0] as usize);
             if end <= last {
                 continue;
             }

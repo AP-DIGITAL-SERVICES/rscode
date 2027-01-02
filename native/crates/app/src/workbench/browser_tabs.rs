@@ -248,7 +248,7 @@ impl Workbench {
                     return Outcome::Ready(Err(crate::commands::error_value(&format!("Unknown browser id: {id}"))));
                 };
                 self.with_group(group, |workbench| workbench.editors.close(index));
-                self.close_group_if_empty(group);
+                self.close_group_if_empty(group, cx);
                 self.editors_changed(cx);
                 Outcome::done()
             }
@@ -674,7 +674,7 @@ impl Workbench {
                             let _ = workbench.update_in(cx, |workbench, _window, cx| {
                                 let Some((group, index)) = workbench.browser_editor_group(&view_id) else { return };
                                 workbench.with_group(group, |workbench| workbench.editors.close(index));
-                                workbench.close_group_if_empty(group);
+                                workbench.close_group_if_empty(group, cx);
                                 workbench.editors_changed(cx);
                             });
                         }

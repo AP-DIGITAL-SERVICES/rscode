@@ -921,7 +921,7 @@ struct Collector {
 
 impl Collector {
     fn add(&mut self, folder: &Path, result: TextSearchResult, on_file_match: &mut dyn FnMut(&Path, Vec<Value>)) {
-        let path = folder.join(result_path(&result));
+        let path = ripgrep::absolute_path(folder, result_path(&result));
         if self.current.as_ref().is_some_and(|(current, _)| *current != path) {
             self.flush(on_file_match);
         }
@@ -1192,6 +1192,17 @@ mod tests {
         // Only the files of the list are read.
         std::fs::write(folder.join("one/late.txt"), "alpha beta\n").unwrap();
         assert_eq!(run(&query("alpha beta"), files.as_deref()), narrowed);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// `URI.joinPath(rootFolder, path)`: the file of a match has the path its folder and names build, `\` between them
+    /// on Windows, as the Explorer's rows have.
+    #[test]
+    fn a_match_in_a_subfolder_has_the_path_its_names_build() {
+        let folder = folder_with("names", &[("sub/deep/a.txt", "alpha\n")]);
+        let found = run(&query(&folder, "alpha"), None).0;
+        // As text: `Path` equality reads `/` and `\` alike on Windows.
+        assert_eq!(found.keys().map(|path| path.as_os_str()).collect::<Vec<_>>(), [folder.join("sub").join("deep").join("a.txt").as_os_str()]);
         std::fs::remove_dir_all(folder).unwrap();
     }
 

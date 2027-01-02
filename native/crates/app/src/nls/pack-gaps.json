@@ -12,6 +12,9 @@
 		"rscode/editor/comment": {
 			"blockCommentLines": "Přepnout komentář k bloku kolem řádků"
 		},
+		"rscode/mediaPreview": {
+			"copyImageError": "Obrázek se nepovedlo zkopírovat do schránky."
+		},
 		"rscode/update": {
 			"downloadCanceled": "Stahování bylo zrušeno",
 			"downloadFailed": "Aktualizaci se nepovedlo stáhnout: {0}",
@@ -167,6 +170,9 @@
 			"destinationUnavailable": "{0} nejde při zavírání bezpečně uložit. Cíl je otevřený, je jen pro čtení nebo se změnil. Zkuste příkaz Uložit jako nebo zvolte jiný cíl.",
 			"draftSaving": "Tento koncept se už ukládá.",
 			"sourceActionStopped": "Příkaz Uložit jako se zastavil, protože na tento koncept nešlo bezpečně použít zdrojovou akci."
+		},
+		"rscode/workbench/workspaceEditing": {
+			"backupMoveFailed": "Pracovní prostor {0} nejde otevřít. Složka záloh {1} není dostupná ({2}). Aktuální pracovní prostor zůstává otevřený."
 		},
 		"vs/editor/common/config/editorConfigurationSchema": {
 			"editor.dirtyDiff.useDiffPackage": "Určuje, jestli příkaz Formátovat změněné řádky hledá změněné řádky pomocí balíčku @vscode/diff místo staršího porovnávacího algoritmu.",
@@ -324,6 +330,9 @@
 		"rscode/editor/comment": {
 			"blockCommentLines": "Blockkommentar um Zeilen umschalten"
 		},
+		"rscode/mediaPreview": {
+			"copyImageError": "Das Bild konnte nicht in die Zwischenablage kopiert werden."
+		},
 		"rscode/update": {
 			"downloadCanceled": "Der Download wurde abgebrochen",
 			"downloadFailed": "Das Update konnte nicht heruntergeladen werden: {0}",
@@ -479,6 +488,9 @@
 			"destinationUnavailable": "„{0}“ kann beim Schließen nicht sicher gespeichert werden. Das Ziel ist geöffnet, schreibgeschützt oder hat sich geändert. Versuchen Sie es mit „Speichern unter“, oder wählen Sie ein anderes Ziel aus.",
 			"draftSaving": "Dieser Entwurf wird bereits gespeichert.",
 			"sourceActionStopped": "„Speichern unter“ wurde beendet, weil eine Quellaktion nicht sicher auf diesen Entwurf angewendet werden konnte."
+		},
+		"rscode/workbench/workspaceEditing": {
+			"backupMoveFailed": "Der Arbeitsbereich „{0}“ kann nicht geöffnet werden. Der Sicherungsordner „{1}“ ist nicht verfügbar ({2}). Der aktuelle Arbeitsbereich ist weiterhin geöffnet."
 		},
 		"vs/editor/common/config/editorConfigurationSchema": {
 			"editor.dirtyDiff.useDiffPackage": "Steuert, ob „Geänderte Zeilen formatieren“ die geänderten Zeilen mit dem Paket @vscode/diff statt mit dem alten Diff-Algorithmus ermittelt.",
@@ -636,6 +648,9 @@
 		"rscode/editor/comment": {
 			"blockCommentLines": "Alternar comentario de bloque alrededor de las líneas"
 		},
+		"rscode/mediaPreview": {
+			"copyImageError": "No se pudo copiar la imagen al portapapeles."
+		},
 		"rscode/update": {
 			"downloadCanceled": "La descarga se canceló",
 			"downloadFailed": "No se pudo descargar la actualización: {0}",
@@ -791,6 +806,9 @@
 			"destinationUnavailable": "No se puede guardar \"{0}\" de forma segura durante el cierre. El destino está abierto, es de solo lectura o ha cambiado. Pruebe Guardar como o elija otro destino.",
 			"draftSaving": "Este borrador ya se está guardando.",
 			"sourceActionStopped": "Guardar como se detuvo porque no se pudo aplicar una acción de código fuente a este borrador de forma segura."
+		},
+		"rscode/workbench/workspaceEditing": {
+			"backupMoveFailed": "No se puede abrir el área de trabajo \"{0}\". La carpeta de copia de seguridad \"{1}\" no está disponible ({2}). El área de trabajo actual sigue abierta."
 		},
 		"vs/editor/common/config/editorConfigurationSchema": {
 			"editor.dirtyDiff.useDiffPackage": "Controla si Dar formato a las líneas modificadas busca las líneas modificadas con el paquete @vscode/diff en lugar del algoritmo de diferencias heredado.",
@@ -948,6 +966,9 @@
 		"rscode/editor/comment": {
 			"blockCommentLines": "Activer/désactiver le commentaire de bloc autour des lignes"
 		},
+		"rscode/mediaPreview": {
+			"copyImageError": "Impossible de copier l’image dans le Presse-papiers."
+		},
 		"rscode/update": {
 			"downloadCanceled": "Le téléchargement a été annulé",
 			"downloadFailed": "Impossible de télécharger la mise à jour : {0}",
@@ -1103,6 +1124,9 @@
 			"destinationUnavailable": "Impossible d’enregistrer « {0} » en toute sécurité pendant la fermeture. La destination est ouverte, en lecture seule ou a changé. Essayez Enregistrer sous ou choisissez une autre destination.",
 			"draftSaving": "Ce brouillon est déjà en cours d’enregistrement.",
 			"sourceActionStopped": "Enregistrer sous s’est arrêté, car une action source n’a pas pu être appliquée à ce brouillon en toute sécurité."
+		},
+		"rscode/workbench/workspaceEditing": {
+			"backupMoveFailed": "Impossible d’ouvrir l’espace de travail « {0} ». Le dossier de sauvegarde « {1} » n’est pas disponible ({2}). L’espace de travail actuel est toujours ouvert."
 		},
 		"vs/editor/common/config/editorConfigurationSchema": {
 			"editor.dirtyDiff.useDiffPackage": "Contrôle si Mettre en forme les lignes modifiées recherche les lignes modifiées avec le package @vscode/diff au lieu de l’ancien algorithme de comparaison.",
@@ -1260,6 +1284,9 @@
 		"rscode/editor/comment": {
 			"blockCommentLines": "Attiva/disattiva commento per il blocco intorno alle righe"
 		},
+		"rscode/mediaPreview": {
+			"copyImageError": "Non è stato possibile copiare l'immagine negli Appunti."
+		},
 		"rscode/update": {
 			"downloadCanceled": "Il download è stato annullato",
 			"downloadFailed": "Non è stato possibile scaricare l'aggiornamento: {0}",
@@ -1415,6 +1442,9 @@
 			"destinationUnavailable": "Non è possibile salvare '{0}' in modo sicuro durante la chiusura. La destinazione è aperta, di sola lettura o è cambiata. Provare Salva con nome o scegliere una destinazione diversa.",
 			"draftSaving": "Questa bozza è già in fase di salvataggio.",
 			"sourceActionStopped": "Salva con nome è stato interrotto perché non è stato possibile applicare in modo sicuro un'azione di origine a questa bozza."
+		},
+		"rscode/workbench/workspaceEditing": {
+			"backupMoveFailed": "Non è possibile aprire l'area di lavoro '{0}'. La cartella di backup '{1}' non è disponibile ({2}). L'area di lavoro corrente è ancora aperta."
 		},
 		"vs/editor/common/config/editorConfigurationSchema": {
 			"editor.dirtyDiff.useDiffPackage": "Controlla se Formatta righe modificate trova le righe modificate con il pacchetto @vscode/diff anziché con l'algoritmo diff legacy.",
@@ -1572,6 +1602,9 @@
 		"rscode/editor/comment": {
 			"blockCommentLines": "行を囲むブロック コメントの切り替え"
 		},
+		"rscode/mediaPreview": {
+			"copyImageError": "画像をクリップボードにコピーできませんでした。"
+		},
 		"rscode/update": {
 			"downloadCanceled": "ダウンロードが取り消されました",
 			"downloadFailed": "更新プログラムをダウンロードできませんでした: {0}",
@@ -1727,6 +1760,9 @@
 			"destinationUnavailable": "閉じる際に '{0}' を安全に保存できません。保存先が開かれているか、読み取り専用か、変更されています。[名前を付けて保存] を試すか、別の保存先を選択してください。",
 			"draftSaving": "この下書きは既に保存中です。",
 			"sourceActionStopped": "ソース アクションをこの下書きに安全に適用できなかったため、[名前を付けて保存] を停止しました。"
+		},
+		"rscode/workbench/workspaceEditing": {
+			"backupMoveFailed": "ワークスペース '{0}' を開けません。バックアップ フォルダー '{1}' を利用できません ({2})。現在のワークスペースは開いたままです。"
 		},
 		"vs/editor/common/config/editorConfigurationSchema": {
 			"editor.dirtyDiff.useDiffPackage": "\"変更された行のフォーマット\" で、従来の差分アルゴリズムの代わりに @vscode/diff パッケージを使用して変更された行を検索するかどうかを制御します。",
@@ -1884,6 +1920,9 @@
 		"rscode/editor/comment": {
 			"blockCommentLines": "줄 주위에 블록 주석 설정/해제"
 		},
+		"rscode/mediaPreview": {
+			"copyImageError": "이미지를 클립보드에 복사할 수 없습니다."
+		},
 		"rscode/update": {
 			"downloadCanceled": "다운로드가 취소되었습니다.",
 			"downloadFailed": "업데이트를 다운로드할 수 없습니다. {0}",
@@ -2039,6 +2078,9 @@
 			"destinationUnavailable": "닫는 동안 '{0}'을(를) 안전하게 저장할 수 없습니다. 대상이 열려 있거나 읽기 전용이거나 변경되었습니다. 다른 이름으로 저장을 사용하거나 다른 대상을 선택하세요.",
 			"draftSaving": "이 초안은 이미 저장 중입니다.",
 			"sourceActionStopped": "원본 작업을 이 초안에 안전하게 적용할 수 없어 다른 이름으로 저장이 중지되었습니다."
+		},
+		"rscode/workbench/workspaceEditing": {
+			"backupMoveFailed": "작업 영역 '{0}'을(를) 열 수 없습니다. 백업 폴더 '{1}'을(를) 사용할 수 없습니다({2}). 현재 작업 영역은 계속 열려 있습니다."
 		},
 		"vs/editor/common/config/editorConfigurationSchema": {
 			"editor.dirtyDiff.useDiffPackage": "수정된 줄 서식 지정에서 레거시 diff 알고리즘 대신 @vscode/diff 패키지로 수정된 줄을 찾을지 여부를 제어합니다.",
@@ -2196,6 +2238,9 @@
 		"rscode/editor/comment": {
 			"blockCommentLines": "Przełącz komentarz blokowy wokół wierszy"
 		},
+		"rscode/mediaPreview": {
+			"copyImageError": "Nie można skopiować obrazu do schowka."
+		},
 		"rscode/update": {
 			"downloadCanceled": "Pobieranie zostało anulowane",
 			"downloadFailed": "Nie można pobrać aktualizacji: {0}",
@@ -2351,6 +2396,9 @@
 			"destinationUnavailable": "Nie można bezpiecznie zapisać pliku „{0}” podczas zamykania. Plik docelowy jest otwarty, tylko do odczytu lub zmienił się. Użyj polecenia Zapisz jako lub wybierz inne miejsce docelowe.",
 			"draftSaving": "Ta wersja robocza jest już zapisywana.",
 			"sourceActionStopped": "Polecenie Zapisz jako zostało zatrzymane, ponieważ nie można było bezpiecznie zastosować akcji źródłowej do tej wersji roboczej."
+		},
+		"rscode/workbench/workspaceEditing": {
+			"backupMoveFailed": "Nie można otworzyć obszaru roboczego „{0}”. Folder kopii zapasowych „{1}” jest niedostępny ({2}). Bieżący obszar roboczy jest nadal otwarty."
 		},
 		"vs/editor/common/config/editorConfigurationSchema": {
 			"editor.dirtyDiff.useDiffPackage": "Określa, czy polecenie Formatuj zmodyfikowane wiersze znajduje zmodyfikowane wiersze za pomocą pakietu @vscode/diff zamiast starszego algorytmu porównywania.",
@@ -2508,6 +2556,9 @@
 		"rscode/editor/comment": {
 			"blockCommentLines": "Ativar/Desativar Comentário de Bloco ao Redor das Linhas"
 		},
+		"rscode/mediaPreview": {
+			"copyImageError": "Não foi possível copiar a imagem para a área de transferência."
+		},
 		"rscode/update": {
 			"downloadCanceled": "O download foi cancelado",
 			"downloadFailed": "Não foi possível baixar a atualização: {0}",
@@ -2663,6 +2714,9 @@
 			"destinationUnavailable": "Não é possível salvar '{0}' com segurança durante o fechamento. O destino está aberto, é somente leitura ou mudou. Tente Salvar como ou escolha outro destino.",
 			"draftSaving": "Este rascunho já está sendo salvo.",
 			"sourceActionStopped": "Salvar como foi interrompido porque uma ação de origem não pôde ser aplicada a este rascunho com segurança."
+		},
+		"rscode/workbench/workspaceEditing": {
+			"backupMoveFailed": "Não é possível abrir o espaço de trabalho '{0}'. A pasta de backup '{1}' não está disponível ({2}). O espaço de trabalho atual continua aberto."
 		},
 		"vs/editor/common/config/editorConfigurationSchema": {
 			"editor.dirtyDiff.useDiffPackage": "Controla se Formatar Linhas Modificadas localiza as linhas modificadas com o pacote @vscode/diff em vez do algoritmo de comparação herdado.",
@@ -2820,6 +2874,9 @@
 		"rscode/editor/comment": {
 			"blockCommentLines": "Переключить блочный комментарий вокруг строк"
 		},
+		"rscode/mediaPreview": {
+			"copyImageError": "Не удалось скопировать изображение в буфер обмена."
+		},
 		"rscode/update": {
 			"downloadCanceled": "Скачивание отменено",
 			"downloadFailed": "Не удалось скачать обновление: {0}",
@@ -2975,6 +3032,9 @@
 			"destinationUnavailable": "Не удается безопасно сохранить \"{0}\" при закрытии. Целевой файл открыт, доступен только для чтения или изменился. Попробуйте команду \"Сохранить как\" или выберите другое расположение.",
 			"draftSaving": "Этот черновик уже сохраняется.",
 			"sourceActionStopped": "Команда \"Сохранить как\" остановлена, так как не удалось безопасно применить действие с исходным кодом к этому черновику."
+		},
+		"rscode/workbench/workspaceEditing": {
+			"backupMoveFailed": "Не удается открыть рабочую область \"{0}\". Папка резервных копий \"{1}\" недоступна ({2}). Текущая рабочая область остается открытой."
 		},
 		"vs/editor/common/config/editorConfigurationSchema": {
 			"editor.dirtyDiff.useDiffPackage": "Определяет, находит ли команда \"Форматировать измененные строки\" измененные строки с помощью пакета @vscode/diff вместо устаревшего алгоритма сравнения.",
@@ -3132,6 +3192,9 @@
 		"rscode/editor/comment": {
 			"blockCommentLines": "Satırların Çevresindeki Blok Açıklamasını Aç/Kapat"
 		},
+		"rscode/mediaPreview": {
+			"copyImageError": "Görüntü panoya kopyalanamadı."
+		},
 		"rscode/update": {
 			"downloadCanceled": "İndirme iptal edildi",
 			"downloadFailed": "Güncelleştirme indirilemedi: {0}",
@@ -3287,6 +3350,9 @@
 			"destinationUnavailable": "'{0}' kapatılırken güvenle kaydedilemiyor. Hedef açık, salt okunur veya değişmiş. Farklı Kaydet'i deneyin veya başka bir hedef seçin.",
 			"draftSaving": "Bu taslak zaten kaydediliyor.",
 			"sourceActionStopped": "Bir kaynak eylemi bu taslağa güvenle uygulanamadığından Farklı Kaydet durduruldu."
+		},
+		"rscode/workbench/workspaceEditing": {
+			"backupMoveFailed": "'{0}' çalışma alanı açılamıyor. '{1}' yedekleme klasörü kullanılamıyor ({2}). Geçerli çalışma alanı hâlâ açık."
 		},
 		"vs/editor/common/config/editorConfigurationSchema": {
 			"editor.dirtyDiff.useDiffPackage": "Değiştirilen Satırları Biçimlendir komutunun değiştirilen satırları eski fark algoritması yerine @vscode/diff paketiyle bulup bulmayacağını denetler.",
@@ -3444,6 +3510,9 @@
 		"rscode/editor/comment": {
 			"blockCommentLines": "切换行周围的块注释"
 		},
+		"rscode/mediaPreview": {
+			"copyImageError": "无法将图像复制到剪贴板。"
+		},
 		"rscode/update": {
 			"downloadCanceled": "下载已取消",
 			"downloadFailed": "无法下载更新: {0}",
@@ -3599,6 +3668,9 @@
 			"destinationUnavailable": "关闭时无法安全地保存“{0}”。目标已打开、为只读或已更改。请尝试“另存为”或选择其他目标。",
 			"draftSaving": "此草稿已在保存中。",
 			"sourceActionStopped": "“另存为”已停止，因为无法将源操作安全地应用到此草稿。"
+		},
+		"rscode/workbench/workspaceEditing": {
+			"backupMoveFailed": "无法打开工作区“{0}”。备份文件夹“{1}”不可用({2})。当前工作区仍处于打开状态。"
 		},
 		"vs/editor/common/config/editorConfigurationSchema": {
 			"editor.dirtyDiff.useDiffPackage": "控制“设置修改过的行的格式”是否使用 @vscode/diff 包而不是旧版差异算法来查找修改过的行。",
@@ -3756,6 +3828,9 @@
 		"rscode/editor/comment": {
 			"blockCommentLines": "切換行周圍的區塊註解"
 		},
+		"rscode/mediaPreview": {
+			"copyImageError": "無法將影像複製到剪貼簿。"
+		},
 		"rscode/update": {
 			"downloadCanceled": "下載已取消",
 			"downloadFailed": "無法下載更新: {0}",
@@ -3911,6 +3986,9 @@
 			"destinationUnavailable": "關閉時無法安全地儲存 '{0}'。目的地已開啟、為唯讀或已變更。請嘗試 [另存新檔]，或選擇其他目的地。",
 			"draftSaving": "此草稿已在儲存中。",
 			"sourceActionStopped": "[另存新檔] 已停止，因為無法安全地將來源動作套用至此草稿。"
+		},
+		"rscode/workbench/workspaceEditing": {
+			"backupMoveFailed": "無法開啟工作區 '{0}'。備份資料夾 '{1}' 無法使用 ({2})。目前的工作區仍保持開啟。"
 		},
 		"vs/editor/common/config/editorConfigurationSchema": {
 			"editor.dirtyDiff.useDiffPackage": "控制 [格式化已修改的行] 是否使用 @vscode/diff 套件，而不是舊版差異演算法來尋找已修改的行。",

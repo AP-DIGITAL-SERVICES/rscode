@@ -17,6 +17,7 @@ use super::welcome_page::WALKTHROUGH_SCHEME;
 use crate::commands::Outcome;
 use crate::editor::view_state::ViewStates;
 use crate::editor::{OpenEditor, TextDocument};
+use crate::keybindings::{OS, Os, ui_modifier_labels};
 use crate::markdown::{Block, Inline, MarkdownString};
 use crate::workbench::editor_options::{FONT_SIZE, MULTI_CURSOR_MODIFIER};
 
@@ -208,7 +209,7 @@ impl Workbench {
     }
 
     /// The page's markdown after `expandMacros` and the platform's spans (`.mac-only` and the others,
-    /// `multiCursorModifier`), as the reference draws it on macOS.
+    /// `multiCursorModifier`), as the reference draws it on this platform.
     /// `decorateContent` resolves the shortcuts once, in the context of the moment, and again when the keybindings
     /// change: the labels do not follow the focus.
     fn playground_markdown(&self, window: &Window) -> Vec<Block> {
@@ -221,12 +222,7 @@ impl Workbench {
             *expanded = Some((generation, text));
         }
         let text = &expanded.as_ref().expect("set above").1;
-        // walkThroughPart.ts `multiCursorModifier`: `UILabelProvider.modifierLabels[OS]` of the add-cursor modifier.
-        let modifier = match self.setting(MULTI_CURSOR_MODIFIER.key) == json!("ctrlCmd") {
-            true => "\u{2318}",
-            false => "\u{2325}",
-        };
-        parse(&expand_spans(text, modifier))
+        parse(&expand_spans_on(text, self.setting(MULTI_CURSOR_MODIFIER.key) == "ctrlCmd", OS))
     }
 
     /// The page: `.walkThroughContent` in a scrollable element, the snippets' editors where their code blocks are.
@@ -570,12 +566,19 @@ fn expand_macros(text: &str, label: impl Fn(&str) -> Option<String>) -> String {
     expanded.push_str(rest);
     expanded
 }
-
-/// The page's `<span class="...">`s as walkThroughPart.css draws them on macOS: `.windows-only` and `.linux-only`
-/// without `.mac-only` hidden, `.multi-cursor-modifier` filled with `modifier`, `.shortcut` as a code span.
-fn expand_spans(text: &str, modifier: &str) -> String {
+/// The page's `<span class="...">`s as walkThroughPart.css draws them on `os`: spans tagged only for other
+/// platforms are hidden, `.multi-cursor-modifier` filled with the add-cursor modifier, `.shortcut` as a code span.
+fn expand_spans_on(text: &str, ctrl_cmd: bool, os: Os) -> String {
     const OPEN: &str = "<span class=\"";
     const CLOSE: &str = "</span>";
+    // walkThroughPart.ts `multiCursorModifier` uses UILabelProvider.modifierLabels[OS].
+    let ([ctrl, _, alt, meta], _) = ui_modifier_labels(os);
+    let modifier = if !ctrl_cmd { alt } else if os == Os::Macintosh { meta } else { ctrl };
+    let current_platform = match os {
+        Os::Macintosh => "mac-only",
+        Os::Windows => "windows-only",
+        Os::Linux => "linux-only",
+    };
     let mut expanded = String::new();
     // Per open span: where its content starts in `expanded`, and its classes.
     let mut open: Vec<(usize, String)> = Vec::new();
@@ -597,11 +600,11 @@ fn expand_spans(text: &str, modifier: &str) -> String {
                 let Some((content_start, classes)) = open.pop() else { continue };
                 let content = expanded.split_off(content_start);
                 let classes: Vec<&str> = classes.split_whitespace().collect();
-                let other_platform = classes.iter().any(|class| matches!(*class, "windows-only" | "linux-only"));
-                if other_platform && !classes.contains(&"mac-only") {
+                let platform_only = classes.iter().any(|class| matches!(*class, "mac-only" | "windows-only" | "linux-only"));
+                if platform_only && !classes.contains(&current_platform) {
                     continue;
                 }
-                let content = if classes.contains(&"multi-cursor-modifier") { modifier.to_owned() } else { content };
+                let content = if classes.contains(&"multi-cursor-modifier") { modifier.to_string() } else { content };
                 match classes.contains(&"shortcut") && !content.starts_with('`') {
                     true => expanded.push_str(&format!("`` {content} ``")),
                     false => expanded.push_str(&content),

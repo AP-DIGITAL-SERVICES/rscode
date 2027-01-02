@@ -386,6 +386,55 @@ fn layout_density_is_in_the_manage_menu_with_the_current_density_checked() {
     assert_eq!(checked, [("workbench.action.setLayoutDensity.default", false), ("workbench.action.setLayoutDensity.compact", true)]);
 }
 
+/// toggleRenderWhitespace.ts: Render Whitespace sits in Appearance's `4_editor` group between Sticky Scroll and
+/// Render Control Characters, and its five actions are checked by `editor.renderWhitespace`.
+#[test]
+fn render_whitespace_is_in_appearance_with_the_current_value_checked() {
+    let registry = workbench_menus();
+    let context = HashMap::from([("config.editor.renderWhitespace".to_owned(), json!("trailing"))]);
+    let actions = menu_actions(&registry, MenuId::MenubarAppearanceMenu, &context);
+    let appearance = ids(&actions);
+    let at = appearance.iter().position(|id| *id == "Render Whitespace").expect("the submenu");
+    assert_eq!(appearance[at - 1], "editor.action.toggleStickyScroll");
+    assert_eq!(appearance[at + 1], "editor.action.toggleRenderControlCharacter");
+    let options = menu_actions(&registry, MenuId::EditorRenderWhitespaceSubmenu, &context);
+    let checked: Vec<_> = options.iter().map(|action| match action {
+        MenuAction::Command { id, checked, .. } => (id.as_str(), *checked),
+        _ => unreachable!(),
+    }).collect();
+    assert_eq!(checked, [
+        ("editor.action.renderWhitespace.none", false),
+        ("editor.action.renderWhitespace.boundary", false),
+        ("editor.action.renderWhitespace.selection", false),
+        ("editor.action.renderWhitespace.trailing", true),
+        ("editor.action.renderWhitespace.all", false),
+    ]);
+}
+
+/// toggleRenderWhitespace.ts: the submenu is absent from the reference dump's `nlsKeys`, so its titles
+/// resolve by their own keys.
+#[test]
+fn render_whitespace_titles_follow_their_own_keys() {
+    let _pack = crate::nls::test_pack::set(json!({
+        "vs/workbench/contrib/codeEditor/browser/toggleRenderWhitespace": {
+            "renderWhitespace": "Leerzeichen anzeigen",
+            "renderWhitespace.setNone": "Keine",
+            "renderWhitespace.setBoundary": "Grenze",
+            "renderWhitespace.setSelection": "Auswahl",
+            "renderWhitespace.setTrailing": "Nachlaufend",
+            "renderWhitespace.setAll": "Alle",
+        },
+    }));
+    let registry = workbench_menus();
+    let titles: Vec<_> = registry
+        .iter()
+        .filter(|item| matches!(item.menu, MenuId::MenubarAppearanceMenu | MenuId::EditorRenderWhitespaceSubmenu))
+        .filter(|item| item.title == "Leerzeichen anzeigen" || item.menu == MenuId::EditorRenderWhitespaceSubmenu)
+        .map(|item| item.title.as_str())
+        .collect();
+    assert_eq!(titles, ["Leerzeichen anzeigen", "Keine", "Grenze", "Auswahl", "Nachlaufend", "Alle"]);
+}
+
 #[test]
 fn mnemonic_menu_label_drops_mnemonics() {
     assert_eq!(mnemonic_menu_label("Save A&&ll"), "Save All");

@@ -3,25 +3,26 @@
 #if InstallTarget == "system"
   #define SetupName "SystemSetup"
   #define PathFlags "; Flags: preservestringtype"
-  #define AppId Arch == "arm64" ? "{{96309A7C-9550-4B14-A754-BD1BA9B82DC8}" : "{{CD9DBE94-3332-47DC-BB79-B1254C595EE0}"
+  #define AppId Arch == "arm64" ? AppIdSystemArm64 : AppIdSystemX64
   #define EnvKey "System\CurrentControlSet\Control\Session Manager\Environment"
   #define OwnershipKey "Software\" + NameShort + "\SystemSetup"
 #else
   #define SetupName "UserSetup"
   #define PathFlags ""
-  #define AppId Arch == "arm64" ? "{{F8F0DCDE-7FF8-4EA7-ACCD-EC89BD74389B}" : "{{E0BD6F48-F8CA-41CD-B30A-442D302CE819}"
+  #define AppId Arch == "arm64" ? AppIdUserArm64 : AppIdUserX64
   #define EnvKey "Environment"
 #endif
 #define RegValueName NameShort
+#define ProtocolKey "Software\Classes\" + UrlProtocol
 
 [Setup]
 AppId={#AppId}
 AppName={#NameLong}
 AppVerName={#NameLong} {#Version}
 AppPublisher={#NameLong}
-AppPublisherURL=https://github.com/rokartur/rscode
-AppSupportURL=https://github.com/rokartur/rscode/issues
-AppUpdatesURL=https://github.com/rokartur/rscode/releases
+AppPublisherURL={#PublisherUrl}
+AppSupportURL={#SupportUrl}
+AppUpdatesURL={#UpdatesUrl}
 DefaultGroupName={#NameLong}
 AllowNoIcons=yes
 OutputDir={#OutputDir}
@@ -34,6 +35,7 @@ UninstallDisplayIcon={app}\{#ApplicationName}.exe
 UninstallDisplayName={#NameLong} {#Version} (All Users)
 #endif
 ChangesEnvironment=true
+ChangesAssociations=true
 MinVersion=10.0
 SourceDir={#SourceDir}
 AppVersion={#Version}
@@ -101,8 +103,48 @@ Root: HKA; Subkey: "{#OwnershipKey}"; ValueType: string; ValueName: "PathSuffix"
 Root: HKA; Subkey: "{#EnvKey}"; ValueType: expandsz; ValueName: "Path"; ValueData: "{code:AddToPath|{app}\bin}"; Tasks: addtopath; Check: NeedsAddToPath(ExpandConstant('{app}\bin')){#PathFlags}
 ; App Paths: the Run dialog and Explorer's address bar find the app by name.
 Root: HKA; Subkey: "Software\Microsoft\Windows\CurrentVersion\App Paths\{#ApplicationName}.exe"; ValueType: string; ValueName: ""; ValueData: "{app}\{#ApplicationName}.exe"; Flags: uninsdeletekey
+; electronUrlListener.ts setAsDefaultProtocolClient. Uninstall checks ownership in RemoveProtocolRegistration.
+Root: HKA; Subkey: "{#ProtocolKey}\shell\open\command"; ValueType: string; ValueName: ""; ValueData: "{code:ProtocolCommand}"; Check: MayRegisterProtocol
+Root: HKA; Subkey: "{#ProtocolKey}"; ValueType: string; ValueName: ""; ValueData: "URL:{#UrlProtocol}"; Flags: createvalueifdoesntexist; Check: OwnsProtocol
+Root: HKA; Subkey: "{#ProtocolKey}"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""; Flags: createvalueifdoesntexist; Check: OwnsProtocol
 
 [Code]
+function ProtocolCommand(Param: String): String;
+begin
+  Result := ExpandConstant('"{app}\{#ApplicationName}.exe" --open-url -- "%1"');
+end;
+
+function OwnsProtocol: Boolean;
+var
+  Current: String;
+begin
+  Result := RegQueryStringValue(HKA, '{#ProtocolKey}\shell\open\command', '', Current) and
+            (Current = ProtocolCommand(''));
+end;
+
+function MayRegisterProtocol: Boolean;
+begin
+  // A silent upgrade must leave a replacement handler in this scope alone.
+  Result := not RegKeyExists(HKA, '{#ProtocolKey}') or OwnsProtocol;
+end;
+
+procedure RemoveProtocolRegistration;
+var
+  Current: String;
+begin
+  // Another installation can take over this scheme in the same scope.
+  if not OwnsProtocol then exit;
+  if not RegDeleteValue(HKA, '{#ProtocolKey}\shell\open\command', '') then exit;
+  if RegQueryStringValue(HKA, '{#ProtocolKey}', '', Current) and (Current = 'URL:{#UrlProtocol}') then
+    RegDeleteValue(HKA, '{#ProtocolKey}', '');
+  if RegQueryStringValue(HKA, '{#ProtocolKey}', 'URL Protocol', Current) and (Current = '') then
+    RegDeleteValue(HKA, '{#ProtocolKey}', 'URL Protocol');
+  RegDeleteKeyIfEmpty(HKA, '{#ProtocolKey}\shell\open\command');
+  RegDeleteKeyIfEmpty(HKA, '{#ProtocolKey}\shell\open');
+  RegDeleteKeyIfEmpty(HKA, '{#ProtocolKey}\shell');
+  RegDeleteKeyIfEmpty(HKA, '{#ProtocolKey}');
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Manifest: String;
@@ -118,7 +160,7 @@ begin
   if FileSize(Manifest, Size) and (Size <= 65536) then
     if LoadStringFromFile(Manifest, Product) and
       (Pos(#10#9 + '"target": "{#InstallTarget}"', Product) > 0) then exit;
-  Result := 'Choose a separate folder. This folder already contains a different or unrecognized RSCode installation.';
+  Result := 'Choose a separate folder. This folder already contains a different or unrecognized {#NameShort} installation.';
 end;
 
 #if InstallTarget == "system"
@@ -205,6 +247,7 @@ begin
   if CurUninstallStep <> usUninstall then begin
     exit;
   end;
+  RemoveProtocolRegistration;
   if not RegQueryStringValue(HKA, '{#EnvKey}', 'Path', Path)
   then begin
     exit;

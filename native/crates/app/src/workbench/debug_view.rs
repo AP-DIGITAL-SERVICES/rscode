@@ -202,7 +202,7 @@ impl Workbench {
         }
         let panes = ids.iter().filter(|id| self.debug_views().iter().any(|(view, _)| view == *id)).map(|&id| self.debug_view_pane(id, window, cx)).collect();
         let ordered = self.ordered_panes(&ids, panes, window, cx);
-        frame.child(self.pane_view_element(container, ordered, window, cx)).child(div().h(px(5.)).flex_none())
+        frame.child(self.pane_view_element(container, ordered, window, cx)).children(self.modern_ui().then(|| div().h(px(5.)).flex_none()))
     }
 
     /// welcomeView.ts contents with the debuggers' `viewsWelcome` for the `debug` view.
@@ -786,18 +786,22 @@ impl Workbench {
         }
         let label_background = self.color("debugView.stateLabelBackground");
         let label_foreground = self.color("debugView.stateLabelForeground");
-        // callStackView.ts: the state labels are `.monaco-count-badge.long`, which modernUI padding.css and
-        // roundedCorners.css pad 2px 4px to an 18px minimum height with 4px corners.
-        let state_label = |text: String| div().ml_auto().mr(px(8.)).px(px(4.)).py(px(2.)).min_h(px(18.)).flex().items_center().rounded(px(4.)).text_size(px(10.)).bg(label_background).text_color(label_foreground).child(text.to_uppercase());
+        let modern = self.modern_ui();
+        let state_label = |text: String, session: bool| {
+            let (label, font, margin) = call_stack_state(&text, session, modern);
+            div()
+                .when(session, |badge| badge.flex_none())
+                .ml_auto().mr(px(margin)).py(px(2.)).flex().items_center()
+                .when(modern, |badge| badge.px(px(4.)).min_h(px(18.)).rounded(px(4.)))
+                .when(!modern, |badge| badge.px(px(3.)).rounded(px(2.)))
+                .text_size(px(font)).bg(label_background).text_color(label_foreground).child(label)
+        };
         for (session, session_depth) in shown {
             let depth = session_depth + usize::from(several);
             if several {
                 // `SessionsRenderer`: the state of the session's first stopped thread.
                 let state = session.threads.iter().find(|thread| thread.stopped).map_or_else(|| crate::nls::localize_key(Some("vs/workbench/contrib/debug/browser/callStackView#running"), "Running").into_owned(), |thread| thread.state_label());
-                // modernUI fontRamp.css: session state labels are `text-transform: capitalize` at `fontSize.label2`, and
-                // padding.css drops their right margin.
-                let state = super::capitalize_words(&state);
-                let state = div().flex_none().ml_auto().px(px(4.)).py(px(2.)).min_h(px(18.)).flex().items_center().rounded(px(4.)).text_size(px(11.)).bg(label_background).text_color(label_foreground).child(state);
+                let state = state_label(state, true);
                 let item = CallStackItem::Session(session.id.clone());
                 rows.push((self.debug_row(format!("session/{}", session.id), session_depth, Some(true), false, list_focused, cx).child(self.icon("bug", 16., 16., self.foreground_or("icon.foreground"))).child(div().min_w_0().truncate().child(session.name.clone())).child(state).on_mouse_down(MouseButton::Right, call_stack_menu(item)).into_any_element(), session_depth, false));
             }
@@ -807,7 +811,7 @@ impl Workbench {
                 let show_thread = session.threads.len() > 1;
                 if show_thread {
                     let item = CallStackItem::Thread(session.id.clone(), thread.id);
-                    rows.push((self.debug_row(thread_key.clone(), depth, Some(true), false, list_focused, cx).child(thread.name.clone()).child(state_label(thread.state_label())).on_mouse_down(MouseButton::Right, call_stack_menu(item)).into_any_element(), depth, false));
+                    rows.push((self.debug_row(thread_key.clone(), depth, Some(true), false, list_focused, cx).child(thread.name.clone()).child(state_label(thread.state_label(), false)).on_mouse_down(MouseButton::Right, call_stack_menu(item)).into_any_element(), depth, false));
                 }
                 let frame_depth = depth + usize::from(show_thread);
                 let frames = &thread.frames;
@@ -1226,6 +1230,16 @@ pub(super) fn set_hovered(hovered: &mut Option<String>, key: &str, entered: bool
     }
 }
 
+/// debugViewlet.css applies uppercase at 0.8em (10.4px) to both states. Modern UI's fontRamp.css
+/// capitalizes only session labels, and padding.css removes their trailing margin.
+fn call_stack_state(text: &str, session: bool, modern: bool) -> (String, f32, f32) {
+    match (modern, session) {
+        (false, _) => (text.to_uppercase(), 10.4, 10.),
+        (true, false) => (text.to_uppercase(), 10., 8.),
+        (true, true) => (super::capitalize_words(text), 11., 0.),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
@@ -1237,6 +1251,15 @@ mod tests {
     use crate::host_sync::HostSync;
     use crate::languages::Languages;
     use crate::theme::load_theme;
+
+    #[test]
+    fn modern_ui_only_capitalizes_session_badges_in_the_modern_call_stack() {
+        for session in [true, false] {
+            assert_eq!(call_stack_state("on pause", session, false), ("ON PAUSE".into(), 10.4, 10.));
+        }
+        assert_eq!(call_stack_state("on pause", true, true), ("On Pause".into(), 11., 0.));
+        assert_eq!(call_stack_state("on pause", false, true), ("ON PAUSE".into(), 10., 8.));
+    }
 
     #[gpui::test]
     fn the_breakpoints_header_warns_of_an_unverified_breakpoint_in_the_debuggers_language(cx: &mut TestAppContext) {

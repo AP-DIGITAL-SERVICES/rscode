@@ -19,6 +19,9 @@
 		"rscode/editor/comment": {
 			"blockCommentLines": "Alihkan Komentar Blok di Sekitar Baris"
 		},
+		"rscode/mediaPreview": {
+			"copyImageError": "Tidak dapat menyalin gambar ke papan klip."
+		},
 		"rscode/update": {
 			"downloadCanceled": "Unduhan dibatalkan",
 			"downloadFailed": "Tidak dapat mengunduh pembaruan: {0}",
@@ -174,6 +177,9 @@
 			"destinationUnavailable": "Tidak dapat menyimpan '{0}' dengan aman saat menutup. Tujuan sedang terbuka, baca-saja, atau telah berubah. Coba Simpan Sebagai atau pilih tujuan lain.",
 			"draftSaving": "Draf ini sedang disimpan.",
 			"sourceActionStopped": "Simpan Sebagai dihentikan karena tindakan sumber tidak dapat diterapkan dengan aman ke draf ini."
+		},
+		"rscode/workbench/workspaceEditing": {
+			"backupMoveFailed": "Tidak dapat membuka ruang kerja '{0}'. Folder cadangan '{1}' tidak tersedia ({2}). Ruang kerja saat ini masih terbuka."
 		},
 		"vs/base/browser/ui/button/button": {
 			"button dropdown more actions": "Tindakan Lainnya..."

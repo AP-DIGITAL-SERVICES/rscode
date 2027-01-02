@@ -7,6 +7,9 @@
 //! The fixture crate lives in `tests/fixture-napi-rs/` with its own workspace and lockfile; the
 //! prebuilt `.node` is never committed (platform-specific artifact).
 
+// Windows addons use R4's forwarding-DLL design, not this direct dlopen path.
+#![cfg(not(windows))]
+
 use std::ffi::CStr;
 use std::path::PathBuf;
 use std::process::Command;
@@ -42,7 +45,7 @@ fn build_fixture() -> PathBuf {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    target.join("release/libnapi_rs_fixture.dylib")
+    target.join("release").join(format!("{}napi_rs_fixture{}", std::env::consts::DLL_PREFIX, std::env::consts::DLL_SUFFIX))
 }
 
 /// Fetch the env's last-error message as an owned string.

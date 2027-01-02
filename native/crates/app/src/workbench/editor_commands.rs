@@ -333,6 +333,14 @@ impl Workbench {
             cx.notify();
             Outcome::done()
         });
+        // toggleRenderWhitespace.ts: the five Set Render Whitespace actions of the Appearance submenu.
+        for value in ["none", "boundary", "selection", "trailing", "all"] {
+            self.commands.register(&format!("editor.action.renderWhitespace.{value}"), move |workbench, _, _, cx| {
+                workbench.update_setting("editor.renderWhitespace", json!(value));
+                cx.notify();
+                Outcome::done()
+            });
+        }
         self.commands.register("editor.action.showContextMenu", |workbench, _, window, cx| {
             workbench.show_editor_context_menu_at_cursor(window, cx);
             Outcome::done()

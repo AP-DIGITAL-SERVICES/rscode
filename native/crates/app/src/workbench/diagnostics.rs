@@ -241,7 +241,7 @@ impl Workbench {
         let (margin, padding) = self.status_item_spacing();
         // floatingPanels.css: the `first-visible-item` label has no margin and 6px padding, 4px in compact density.
         let (margin_left, padding_left) = match first_visible {
-            true => (0., if self.compact_density() { 4. } else { 6. }),
+            true => self.status_label_spacing(false, true),
             false => (margin, padding),
         };
         let mut item = div()
@@ -250,9 +250,9 @@ impl Workbench {
             .h_full()
             .cursor_pointer()
             .ml(px(margin_left))
-            .mr(px(margin))
+            .mr(px(if first_visible && !self.modern_ui() { 0. } else { margin }))
             .pl(px(padding_left))
-            .pr(px(padding))
+            .pr(px(if first_visible && !self.modern_ui() { padding_left } else { padding }))
             .flex()
             .items_center()
             .on_click(cx.listener(|workbench, _, window, cx| drop(workbench.execute_command("workbench.actions.view.toggleProblems", Vec::new(), window, cx))));

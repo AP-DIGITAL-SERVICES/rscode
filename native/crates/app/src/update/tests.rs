@@ -9,45 +9,29 @@ fn build() -> Build {
     Build { version: semver::Version::parse("1.148.0").unwrap(), release: 0, commit: "aaaa".into(), timestamp: 1_000 }
 }
 
-/// The running platform, the key the manifest's `platforms` map carries (VS Code's target platform name).
-const PLATFORM: &str = "darwin-arm64";
-
-/// A manifest's `released` field: the test timestamps are ms since the epoch.
-fn released(timestamp: i64) -> String {
-    chrono::DateTime::from_timestamp_millis(timestamp).unwrap().to_rfc3339()
-}
-
 fn entry(version: &str, timestamp: i64) -> Vec<u8> {
     release(version, "1.148.0", timestamp)
 }
 
-/// A channel manifest: the Factory's `update-manifest.json`, one platform's artifact under `platforms`.
 fn release(version: &str, product_version: &str, timestamp: i64) -> Vec<u8> {
-    json!({
-        "channel": "stable",
-        "version": product_version,
-        "commit": version,
-        "quality": "stable",
-        "released": released(timestamp),
-        "platforms": { PLATFORM: { "name": "cfly-factory-darwin-arm64.zip", "url": "cfly-factory-darwin-arm64.zip", "sha256": "AB".repeat(32) } },
-    })
-    .to_string()
-    .into_bytes()
+    json!({ "version": version, "productVersion": product_version, "timestamp": timestamp, "url": "RSCode-darwin-arm64.zip", "sha256hash": "AB".repeat(32) }).to_string().into_bytes()
 }
 
-const FEED: &str = "https://ide-downloads.cfly.ai/ide/rscode/stable/update-manifest.json";
+const FEED: &str = "https://github.com/rokartur/rscode/releases/latest/download/darwin-arm64.json";
 
 #[test]
-fn each_channel_has_its_manifest_under_the_factory_cdn() {
-    let cdn = "https://ide-downloads.cfly.ai/ide/rscode";
-    assert_eq!(feed_url(cdn, "latest"), FEED);
-    assert_eq!(feed_url(&format!("{cdn}/"), "pre-release"), "https://ide-downloads.cfly.ai/ide/rscode/dev/update-manifest.json");
+fn each_channel_has_its_feed_under_the_releases_url() {
+    let releases = "https://github.com/rokartur/rscode/releases";
+    assert_eq!(feed_url(releases, "darwin-arm64", "latest"), FEED);
+    assert_eq!(feed_url(&format!("{releases}/"), "darwin-arm64", "pre-release"), "https://github.com/rokartur/rscode/releases/download/pre-release/darwin-arm64-prerelease.json");
+    assert_eq!(feed_url(releases, "darwin-x64", "latest"), "https://github.com/rokartur/rscode/releases/latest/download/darwin-x64.json");
+    assert_eq!(feed_url(releases, "darwin-x64", "pre-release"), "https://github.com/rokartur/rscode/releases/download/pre-release/darwin-x64-prerelease.json");
 }
 
 #[test]
 fn a_higher_version_is_an_update_and_a_lower_one_never() {
     let on = |version: &str, timestamp: i64| Build { version: semver::Version::parse(version).unwrap(), release: 0, commit: "aaaa".into(), timestamp };
-    let offered = |feed: &[u8], build: &Build| parse_feed(FEED, 200, feed, PLATFORM, build).unwrap().map(|update| update.product_version);
+    let offered = |feed: &[u8], build: &Build| parse_feed(FEED, 200, feed, build).unwrap().map(|update| update.product_version);
     // Only stable releases: the next stable.
     assert_eq!(offered(&release("bbbb", "1.148.0", 2_000), &on("1.147.0", 1_000)).as_deref(), Some("1.148.0"));
     // A newer Insiders build on the pre-release channel, then a later build of the same Insiders version.
@@ -59,84 +43,88 @@ fn a_higher_version_is_an_update_and_a_lower_one_never() {
     assert_eq!(offered(&release("cccc", "1.148.0", 4_000), &on("1.149.0-insider", 3_000)), None);
     // The same version: only a later build.
     assert_eq!(offered(&release("cccc", "1.148.0", 2_500), &on("1.148.0", 2_000)).as_deref(), Some("1.148.0"));
-    assert!(parse_feed(FEED, 200, &release("cccc", "next", 4_000), PLATFORM, &on("1.148.0", 2_000)).is_err());
+    assert!(parse_feed(FEED, 200, &release("cccc", "next", 4_000), &on("1.148.0", 2_000)).is_err());
 }
 
 #[test]
 fn the_vscode_version_then_the_release_then_the_timestamp_decide() {
     let on = |version: &str, release: u64, timestamp: i64| Build { version: semver::Version::parse(version).unwrap(), release, commit: "aaaa".into(), timestamp };
-    // The manifest's `version` is the display version: its fourth number is the release (`with_release`).
-    let offered = |display: &str, timestamp: i64, build: &Build| parse_feed(FEED, 200, &release("bbbb", display, timestamp), PLATFORM, build).unwrap().map(|update| update.product_version);
+    let offered = |release: Option<u64>, product_version: &str, timestamp: i64, build: &Build| {
+        let mut feed = json!({ "version": "bbbb", "productVersion": product_version, "timestamp": timestamp, "url": "RSCode-darwin-arm64.zip", "sha256hash": "ab".repeat(32) });
+        if let Some(release) = release {
+            feed["release"] = json!(release);
+        }
+        parse_feed(FEED, 200, feed.to_string().as_bytes(), build).unwrap().map(|update| update.product_version)
+    };
     // The same VS Code version, a higher release: an update even when built earlier.
-    assert_eq!(offered("1.148.0.2", 500, &on("1.148.0", 1, 1_000)).as_deref(), Some("1.148.0.2"));
+    assert_eq!(offered(Some(2), "1.148.0", 500, &on("1.148.0", 1, 1_000)).as_deref(), Some("1.148.0.2"));
     // A lower release is never one, even built later.
-    assert_eq!(offered("1.148.0.1", 2_000, &on("1.148.0", 2, 1_000)), None);
+    assert_eq!(offered(Some(1), "1.148.0", 2_000, &on("1.148.0", 2, 1_000)), None);
     // The same release: only a later build.
-    assert_eq!(offered("1.148.0.2-insider", 2_000, &on("1.148.0-insider", 2, 1_000)).as_deref(), Some("1.148.0.2-insider"));
-    assert_eq!(offered("1.148.0.2", 1_000, &on("1.148.0", 2, 1_000)), None);
+    assert_eq!(offered(Some(2), "1.148.0-insider", 2_000, &on("1.148.0-insider", 2, 1_000)).as_deref(), Some("1.148.0.2-insider"));
+    assert_eq!(offered(Some(2), "1.148.0", 1_000, &on("1.148.0", 2, 1_000)), None);
     // A higher VS Code version with release 1 beats a lower one with release 9, and never the other way.
-    assert_eq!(offered("1.149.0.1", 500, &on("1.148.0", 9, 1_000)).as_deref(), Some("1.149.0.1"));
-    assert_eq!(offered("1.148.0.9", 2_000, &on("1.149.0", 1, 1_000)), None);
-    // A display version without a release is release 0, as is a build without one.
-    assert_eq!(offered("1.148.0", 2_000, &on("1.148.0", 1, 1_000)), None);
-    assert_eq!(offered("1.148.0.1", 500, &on("1.148.0", 0, 1_000)).as_deref(), Some("1.148.0.1"));
-    assert_eq!(offered("1.148.0", 2_000, &on("1.148.0", 0, 1_000)).as_deref(), Some("1.148.0"));
+    assert_eq!(offered(Some(1), "1.149.0", 500, &on("1.148.0", 9, 1_000)).as_deref(), Some("1.149.0.1"));
+    assert_eq!(offered(Some(9), "1.148.0", 2_000, &on("1.149.0", 1, 1_000)), None);
+    // An entry without a release (published before releases) is release 0, as is a build without one.
+    assert_eq!(offered(None, "1.148.0", 2_000, &on("1.148.0", 1, 1_000)), None);
+    assert_eq!(offered(Some(1), "1.148.0", 500, &on("1.148.0", 0, 1_000)).as_deref(), Some("1.148.0.1"));
+    assert_eq!(offered(None, "1.148.0", 2_000, &on("1.148.0", 0, 1_000)).as_deref(), Some("1.148.0"));
 }
 
 #[test]
 fn a_release_that_is_not_a_non_negative_integer_is_refused() {
-    for display in ["1.148.0.x", "1.148.0.1.2"] {
-        assert!(parse_feed(FEED, 200, &release("bbbb", display, 2_000), PLATFORM, &build()).is_err(), "{display}");
+    for release in [json!("2"), json!(-1), json!(1.5), json!(null)] {
+        let mut feed: Value = serde_json::from_slice(&entry("bbbb", 2_000)).unwrap();
+        feed["release"] = release.clone();
+        assert!(parse_feed(FEED, 200, feed.to_string().as_bytes(), &build()).is_err(), "{release}");
     }
 }
 
 #[test]
-fn a_later_build_is_an_update_with_its_zip_beside_the_manifest() {
-    let update = parse_feed(FEED, 200, &entry("bbbb", 2_000), PLATFORM, &build()).unwrap().unwrap();
-    assert_eq!(update.url, "https://ide-downloads.cfly.ai/ide/rscode/stable/cfly-factory-darwin-arm64.zip");
+fn a_later_build_is_an_update_with_its_zip_beside_the_feed() {
+    let update = parse_feed(FEED, 200, &entry("bbbb", 2_000), &build()).unwrap().unwrap();
+    assert_eq!(update.url, "https://github.com/rokartur/rscode/releases/latest/download/RSCode-darwin-arm64.zip");
     assert_eq!(update.sha256hash, "ab".repeat(32));
     assert_eq!((update.version.as_str(), update.product_version.as_str(), update.timestamp), ("bbbb", "1.148.0", 2_000));
 }
 
 #[test]
 fn the_same_or_an_older_build_is_no_update() {
-    assert_eq!(parse_feed(FEED, 200, &entry("bbbb", 1_000), PLATFORM, &build()).unwrap(), None);
-    assert_eq!(parse_feed(FEED, 200, &entry("bbbb", 500), PLATFORM, &build()).unwrap(), None);
+    assert_eq!(parse_feed(FEED, 200, &entry("bbbb", 1_000), &build()).unwrap(), None);
+    assert_eq!(parse_feed(FEED, 200, &entry("bbbb", 500), &build()).unwrap(), None);
 }
 
 #[test]
-fn no_content_and_a_missing_or_private_manifest_are_no_update() {
+fn no_content_and_a_missing_or_private_release_are_no_update() {
     for status in [204, 401, 403, 404] {
-        assert_eq!(parse_feed(FEED, status, b"Not Found", PLATFORM, &build()).unwrap(), None, "{status}");
+        assert_eq!(parse_feed(FEED, status, b"Not Found", &build()).unwrap(), None, "{status}");
     }
-    assert!(parse_feed(FEED, 500, b"", PLATFORM, &build()).is_err());
-    assert!(parse_feed(FEED, 200, b"<html>", PLATFORM, &build()).is_err());
+    assert!(parse_feed(FEED, 500, b"", &build()).is_err());
+    assert!(parse_feed(FEED, 200, b"<html>", &build()).is_err());
 }
 
 #[test]
-fn a_manifest_without_a_version_commit_release_date_or_platforms_is_no_update() {
-    for key in ["version", "commit", "released", "platforms"] {
+fn an_entry_without_url_version_or_product_version_is_no_update() {
+    for key in ["url", "version", "productVersion", "timestamp"] {
         let mut feed: Value = serde_json::from_slice(&entry("bbbb", 2_000)).unwrap();
         feed.as_object_mut().unwrap().remove(key);
-        assert_eq!(parse_feed(FEED, 200, feed.to_string().as_bytes(), PLATFORM, &build()).unwrap(), None, "{key}");
+        assert_eq!(parse_feed(FEED, 200, feed.to_string().as_bytes(), &build()).unwrap(), None, "{key}");
     }
-    // A manifest without an artifact for the running platform is no update either.
-    let other = json!({ "version": "1.148.0", "commit": "bbbb", "released": released(2_000), "platforms": { "darwin-x64": { "url": "x.zip", "sha256": "ab".repeat(32) } } });
-    assert_eq!(parse_feed(FEED, 200, other.to_string().as_bytes(), PLATFORM, &build()).unwrap(), None);
 }
 
 #[test]
-fn a_manifest_without_a_sha256_or_with_a_plain_http_zip_is_refused() {
+fn a_feed_without_a_sha256_or_with_a_plain_http_zip_is_refused() {
     let mut feed: Value = serde_json::from_slice(&entry("bbbb", 2_000)).unwrap();
-    feed["platforms"][PLATFORM]["sha256"] = json!("abc");
-    assert!(parse_feed(FEED, 200, feed.to_string().as_bytes(), PLATFORM, &build()).is_err());
-    feed["platforms"][PLATFORM]["sha256"] = json!("ab".repeat(32));
-    feed["platforms"][PLATFORM]["url"] = json!("http://example.com/cfly-factory.zip");
-    assert!(parse_feed(FEED, 200, feed.to_string().as_bytes(), PLATFORM, &build()).is_err());
-    feed["platforms"][PLATFORM]["url"] = json!("file:///tmp/cfly-factory.zip");
-    assert!(parse_feed(FEED, 200, feed.to_string().as_bytes(), PLATFORM, &build()).is_err());
-    let local = parse_feed("http://127.0.0.1:8080/stable/update-manifest.json", 200, &entry("bbbb", 2_000), PLATFORM, &build()).unwrap().unwrap();
-    assert_eq!(local.url, "http://127.0.0.1:8080/stable/cfly-factory-darwin-arm64.zip");
+    feed["sha256hash"] = json!("abc");
+    assert!(parse_feed(FEED, 200, feed.to_string().as_bytes(), &build()).is_err());
+    feed["sha256hash"] = json!("ab".repeat(32));
+    feed["url"] = json!("http://example.com/RSCode.zip");
+    assert!(parse_feed(FEED, 200, feed.to_string().as_bytes(), &build()).is_err());
+    feed["url"] = json!("file:///tmp/RSCode.zip");
+    assert!(parse_feed(FEED, 200, feed.to_string().as_bytes(), &build()).is_err());
+    let local = parse_feed("http://127.0.0.1:8080/darwin-arm64.json", 200, &entry("bbbb", 2_000), &build()).unwrap().unwrap();
+    assert_eq!(local.url, "http://127.0.0.1:8080/RSCode-darwin-arm64.zip");
 }
 
 /// Answers each request with the next reply, on 127.0.0.1: the releases URL and the requested paths.
@@ -157,7 +145,7 @@ fn serve(replies: &'static [&'static str]) -> (String, std::sync::mpsc::Receiver
 }
 
 fn service_with(config: Result<Config, DisablementReason>, cx: &mut gpui::TestAppContext) -> (Entity<UpdateService>, std::rc::Rc<std::cell::RefCell<Vec<State>>>) {
-    let service = cx.new(|_| UpdateService { state: State::Uninitialized, config, mode: None, channel: "latest".into(), schedule: 0, metered: false, deferred: false });
+    let service = cx.new(|_| UpdateService { state: State::Uninitialized, config, mode: None, channel: "latest".into(), schedule: 0, download_attempt: 0, metered: false, deferred: false });
     let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     let seen = events.clone();
     cx.update(|cx| cx.subscribe(&service, move |_, state: &State, _| seen.borrow_mut().push(state.clone())).detach());
@@ -251,7 +239,8 @@ fn the_release_channel_picks_the_feed_from_the_next_check(cx: &mut gpui::TestApp
         service.check_for_updates(true, cx);
     });
     cx.run_until_parked();
-    assert_eq!(paths.try_iter().collect::<Vec<_>>(), ["/dev/update-manifest.json", "/stable/update-manifest.json"]);
+    let platform = exthost::stores::CURRENT_TARGET_PLATFORM;
+    assert_eq!(paths.try_iter().collect::<Vec<_>>(), [format!("/download/pre-release/{platform}-prerelease.json"), format!("/latest/download/{platform}.json")]);
 }
 
 #[gpui::test]
@@ -270,7 +259,7 @@ fn a_metered_connection_defers_the_automatic_check_until_it_is_not_metered(cx: &
     service.update(cx, |service, cx| service.set_metered(false, cx));
     cx.executor().advance_clock(Duration::from_millis(1));
     cx.run_until_parked();
-    assert_eq!(paths.try_iter().collect::<Vec<_>>(), ["/stable/update-manifest.json"]);
+    assert_eq!(paths.try_iter().collect::<Vec<_>>(), [format!("/latest/download/{}.json", exthost::stores::CURRENT_TARGET_PLATFORM)]);
     assert!(events.borrow().contains(&State::CheckingForUpdates { explicit: false }));
 }
 
@@ -337,7 +326,7 @@ fn an_update_found_on_linux_waits_and_download_opens_the_download_page(cx: &mut 
     assert_eq!(service.read_with(cx, |service, _| service.state().type_name()), "available for download");
     service.update(cx, |service, cx| service.download_update(true, cx));
     // port/product.json `downloadUrl`: the feed's archive would not upgrade a .deb, .rpm or AppImage install.
-    assert_eq!(cx.opened_url().as_deref(), Some("https://factory.cfly.ai/docs/getting-started/installing"));
+    assert_eq!(cx.opened_url().as_deref(), Some("https://github.com/rokartur/rscode/releases/latest"));
     assert_eq!(service.read_with(cx, |service, _| service.state().type_name()), "idle");
 }
 
@@ -350,10 +339,10 @@ fn a_user_setup_install_downloads_the_setup_of_its_feed(cx: &mut gpui::TestAppCo
     let bundle = writable_bundle("user-setup");
     let setup = "MZ the next setup";
     let hash: String = sha2::Sha256::digest(setup).iter().map(|byte| format!("{byte:02x}")).collect();
-    let platform = format!("{}-user", exthost::stores::CURRENT_TARGET_PLATFORM);
-    let feed = json!({ "version": "1.149.0", "commit": "bbbb", "quality": "stable", "released": released(2_000), "platforms": { platform: { "name": "CFly-FactoryUserSetup.exe", "url": "CFly-FactoryUserSetup.exe", "sha256": hash } } }).to_string();
+    let feed = json!({ "version": "bbbb", "productVersion": "1.149.0", "timestamp": 2_000, "url": "RSCodeUserSetup.exe", "sha256hash": hash }).to_string();
     let reply = |body: &str| -> &'static str { Box::leak(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).into_boxed_str()) };
     let (url, paths) = serve(Box::leak(Box::new([reply(&feed), reply(setup)])));
+    let platform = format!("{}-user", exthost::stores::CURRENT_TARGET_PLATFORM);
     let (service, _) = service_with(Ok(Config { platform: platform.clone(), in_place: true, ..config(url, &bundle) }), cx);
     service.update(cx, |service, cx| {
         service.reconfigure("manual", "latest", cx);
@@ -369,9 +358,9 @@ fn a_user_setup_install_downloads_the_setup_of_its_feed(cx: &mut gpui::TestAppCo
         std::thread::sleep(Duration::from_millis(50));
     }
     let State::Ready { app, .. } = service.read_with(cx, |service, _| service.state().clone()) else { panic!("not ready") };
-    assert_eq!(app, bundle.with_file_name("staging").join(format!("{}Setup-bbbb.exe", crate::product::name_short())));
+    assert_eq!(app, bundle.with_file_name("staging").join("RSCodeSetup-bbbb.exe"));
     assert_eq!(std::fs::read_to_string(&app).unwrap(), setup);
-    assert_eq!(paths.try_iter().collect::<Vec<_>>(), ["/stable/update-manifest.json".to_owned(), "/stable/CFly-FactoryUserSetup.exe".to_owned()]);
+    assert_eq!(paths.try_iter().collect::<Vec<_>>(), [format!("/latest/download/{platform}.json"), "/latest/download/RSCodeUserSetup.exe".to_owned()]);
 }
 
 #[gpui::test]
@@ -403,7 +392,7 @@ fn the_content_length_is_the_last_responses() {
 #[test]
 fn fetch_feed_reads_the_status_and_body_of_a_local_feed() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}/update-manifest.json", listener.local_addr().unwrap());
+    let url = format!("http://{}/darwin-arm64.json", listener.local_addr().unwrap());
     let server = std::thread::spawn(move || {
         for reply in ["HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: close\r\n\r\nNot Found", "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\n{\n}\n"] {
             let (mut stream, _) = listener.accept().unwrap();
@@ -420,22 +409,69 @@ fn fetch_feed_reads_the_status_and_body_of_a_local_feed() {
 #[test]
 fn a_refused_feed_is_explained_in_the_display_language() {
     let _pack = crate::nls::test_pack::set(crate::nls::test_pack::gaps("de"));
-    let refused = |status, value: Value| {
-        parse_feed(FEED, status, value.to_string().as_bytes(), PLATFORM, &build()).unwrap_err().to_string()
+    let refused = |status, key: &str, value: Value| {
+        let mut feed: Value = serde_json::from_slice(&entry("bbbb", 2_000)).unwrap();
+        feed[key] = value;
+        parse_feed(FEED, status, feed.to_string().as_bytes(), &build()).unwrap_err().to_string()
     };
-    let valid = || serde_json::from_slice::<Value>(&entry("bbbb", 2_000)).unwrap();
-    assert_eq!(refused(500, valid()), "Der Server hat 500 zurückgegeben");
-    assert_eq!(parse_feed(FEED, 200, b"<html>", PLATFORM, &build()).unwrap_err().to_string(), "Der Updatefeed ist kein JSON");
-    let mut feed = valid();
-    feed["platforms"][PLATFORM]["sha256"] = json!("ab");
-    assert_eq!(refused(200, feed), "Der Updatefeed enthält keinen SHA-256-Hash");
-    let mut feed = valid();
-    feed["platforms"][PLATFORM]["url"] = json!("http://example.com/a.zip");
-    assert_eq!(refused(200, feed), "Die Update-URL muss https verwenden: http://example.com/a.zip");
-    let mut feed = valid();
-    feed["version"] = json!("next");
-    assert_eq!(refused(200, feed), "Die Version next des Updates ist keine semantische Version");
-    let mut feed = valid();
-    feed["version"] = json!("1.148.0.x");
-    assert_eq!(refused(200, feed), "Die Releasenummer x des Updates ist keine nicht negative ganze Zahl");
+    assert_eq!(refused(500, "release", json!(1)), "Der Server hat 500 zurückgegeben");
+    assert_eq!(refused(200, "sha256hash", json!("ab")), "Der Updatefeed enthält keinen SHA-256-Hash");
+    assert_eq!(refused(200, "url", json!("http://example.com/a.zip")), "Die Update-URL muss https verwenden: http://example.com/a.zip");
+    assert_eq!(refused(200, "productVersion", json!("next")), "Die Version next des Updates ist keine semantische Version");
+    assert_eq!(refused(200, "release", json!(-1)), "Die Releasenummer -1 des Updates ist keine nicht negative ganze Zahl");
+}
+
+#[gpui::test]
+fn a_cancelled_download_awaiting_proxy_resolution_does_not_overwrite_a_newer_download(cx: &mut gpui::TestAppContext) {
+    let bundle = writable_bundle("download-attempt");
+    let staging = bundle.with_file_name("staging");
+    let _ = std::fs::remove_dir_all(&staging);
+    let (service, _) = service_with(Ok(Config { in_place: true, ..config("http://127.0.0.1:9".into(), &bundle) }), cx);
+    let update_a = Update { version: "aaaa".into(), product_version: "1.149.0".into(), timestamp: 2_000, url: "http://127.0.0.1:9/a.zip".into(), sha256hash: "aa".repeat(32) };
+    let update_b = Update { version: "bbbb".into(), product_version: "1.150.0".into(), timestamp: 3_000, url: "http://127.0.0.1:9/b.zip".into(), sha256hash: "bb".repeat(32) };
+
+    let (release_a, await_a) = futures::channel::oneshot::channel::<anyhow::Result<CurlCommand>>();
+    let (release_b, await_b) = futures::channel::oneshot::channel::<anyhow::Result<CurlCommand>>();
+
+    service.update(cx, |service, cx| {
+        service.reconfigure("manual", "latest", cx);
+        service.download_with(update_a.clone(), true, move |_: &mut AsyncApp| async move { await_a.await.unwrap() }, cx);
+    });
+    cx.run_until_parked();
+    let attempt_a = service.read_with(cx, |service, _| service.download_attempt);
+
+    service.update(cx, |service, cx| {
+        service.reconfigure("none", "latest", cx);
+        service.reconfigure("manual", "latest", cx);
+        service.download_with(update_b.clone(), true, move |_: &mut AsyncApp| async move { await_b.await.unwrap() }, cx);
+    });
+    cx.run_until_parked();
+    let attempt_b = service.read_with(cx, |service, _| service.download_attempt);
+    assert!(attempt_b > attempt_a);
+
+    std::fs::create_dir_all(&staging).unwrap();
+    let marker = staging.join("b-marker");
+    std::fs::write(&marker, "keep").unwrap();
+
+    assert!(!service.update(cx, |service, cx| service.set_progress(attempt_a, 123, Some(456), cx)));
+
+    // Even if cancellation regresses, the fixture cannot launch curl or contact a service.
+    release_a.send(Ok(CurlCommand { command: Command::new(bundle.join("missing-curl")), _config: None })).unwrap();
+    cx.run_until_parked();
+
+    assert!(marker.exists(), "cancelled download A must not clear or overwrite download B's staging folder");
+    let state = service.read_with(cx, |service, _| service.state().clone());
+    match state {
+        State::Downloading { update, downloaded_bytes, .. } => {
+            assert_eq!(update.version, "bbbb");
+            assert_eq!(downloaded_bytes, 0);
+        }
+        other => panic!("expected download B to remain Downloading, got {other:?}"),
+    }
+
+    assert!(service.update(cx, |service, cx| service.set_progress(attempt_b, 50, Some(100), cx)));
+    service.update(cx, |service, cx| service.reconfigure("none", "latest", cx));
+    release_b.send(Err(anyhow::anyhow!("cancelled in test"))).unwrap();
+    cx.run_until_parked();
+    let _ = std::fs::remove_dir_all(bundle.parent().unwrap());
 }

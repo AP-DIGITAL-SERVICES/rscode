@@ -518,13 +518,13 @@ mod tests {
     /// out-of-subset probe surfaces the FR-006 named error, and the load lands in the native-load
     /// queue with the addon path and the activating extension's id.
     ///
-    /// macOS-only: the fixture addon and the `-undefined dynamic_lookup` dlopen path are the
-    /// task-25 leg; Windows addons are R4's forwarding-DLL design (NFR-004).
+    /// macOS and Linux exercise the direct dlopen path; Windows addons use R4's forwarding-DLL
+    /// design (NFR-004), and other targets have no task-25 fixture contract yet.
     #[cfg(feature = "engine-llrt")]
     #[test]
     fn native_addon_activates_through_the_engine_and_logs() {
-        if std::env::consts::OS != "macos" {
-            eprintln!("skipping: the napi-rs fixture and dlopen path are macOS-only per NFR-004");
+        if !matches!(std::env::consts::OS, "macos" | "linux") {
+            eprintln!("skipping: the napi-rs fixture and dlopen path are not supported on this target");
             return;
         }
         let Some(mut engine) = super::engine() else {
@@ -554,7 +554,7 @@ mod tests {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
-        let artifact = target.join("release/libnapi_rs_fixture.dylib");
+        let artifact = target.join("release").join(format!("{}napi_rs_fixture{}", std::env::consts::DLL_PREFIX, std::env::consts::DLL_SUFFIX));
         assert!(artifact.is_file(), "fixture artifact at {artifact:?}");
 
         // The extension: a directory with the addon copied to a `.node` name and an entry that

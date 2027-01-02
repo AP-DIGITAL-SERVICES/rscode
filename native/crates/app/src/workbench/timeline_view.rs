@@ -18,7 +18,6 @@ use serde_json::{Map, Value, json};
 use super::Workbench;
 use super::hover::{HoverContent, HoverOptions};
 use super::scm_view::{INDENT, ROW_HEIGHT, stop_action_mouse_down};
-use super::search_view::SideBarView;
 use crate::commands::Outcome;
 use crate::contextkey::{Expr, JsRegex};
 use crate::list_tree::{ListScroll, reveal_scroll_top};
@@ -254,7 +253,8 @@ impl Workbench {
             None => explorer_row.map(|path| crate::editor::uri_value("file", &path)).or_else(|| self.timeline_target()),
         };
         if !self.open_moved_view(TIMELINE_VIEW_ID, cx) {
-            self.side_bar_view = SideBarView::Explorer;
+            // `openView`: the Explorer container opens where it is, also when it moved as a whole.
+            self.show_view_container(super::view_locations::EXPLORER_CONTAINER, cx);
             self.expand_pane(super::view_panes::PaneContainer::Explorer, TIMELINE_VIEW_ID, cx);
         }
         self.timeline.shown = self.timeline_visible();

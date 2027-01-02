@@ -1,7 +1,7 @@
 use super::*;
 
 fn command(id: &str, label: &str, category: Option<&str>) -> CommandPick {
-    CommandPick { id: id.into(), label: label.into(), category: category.map(Into::into), description: None }
+    CommandPick { id: id.into(), label: label.into(), category: category.map(Into::into), alias: None, description: None }
 }
 
 fn commands() -> Vec<CommandPick> {
@@ -187,6 +187,11 @@ fn strip_icons_like_icon_labels_test() {
     assert_eq!(strip_icons("$(Hello World"), "$(Hello World");
     assert_eq!(strip_icons("$(Hello) World"), " World");
     assert_eq!(strip_icons("$(Hello) W$(oi)rld"), " Wrld");
+    assert_eq!(strip_icons("$(bad$(ok)"), "$(bad");
+    assert_eq!(strip_icons(r"\$(gear~spin) $(ok) word"), r"\$(gear~spin)  word");
+    assert_eq!(strip_icons("$(gear~) $(naïve)"), "$(gear~) $(naïve)");
+    let malformed = "$(".repeat(10_000);
+    assert_eq!(strip_icons(&malformed), malformed);
 }
 
 fn extension(description: Value) -> ScannedExtension {
@@ -414,7 +419,7 @@ fn a_language_pack_fills_the_arguments_of_formatted_titles() {
 #[test]
 #[ignore]
 fn command_palette_keystroke_time() {
-    let commands: Vec<CommandPick> = menu(&[]).iter().map(|item| CommandPick { id: item.id.clone(), label: strip_icons(&item.label()), category: item.category.clone(), description: item.description.clone() }).collect();
+    let commands: Vec<CommandPick> = menu(&[]).iter().map(|item| CommandPick { id: item.id.clone(), label: strip_icons(&item.label()), category: item.category.clone(), alias: item.alias.clone(), description: item.description.clone() }).collect();
     let history = CommandsHistory::new(DEFAULT_HISTORY_LENGTH);
     let mut tf_idf = CommandsTfIdf::default();
     let query = "toggle word wrap";
@@ -464,7 +469,7 @@ fn translated_command_tooltips_keep_the_original_only_in_search() {
         "vs/workbench/browser/parts/panel/panelActions": { "openAndClosePanel": "Pokaż lub ukryj panel" }
     }));
     let item = menu(&[]).into_iter().find(|item| item.id == "workbench.action.togglePanel").unwrap();
-    let pick = CommandPick { id: item.id.clone(), label: item.label(), category: item.category, description: item.description };
+    let pick = CommandPick { id: item.id.clone(), label: item.label(), category: item.category, alias: item.alias, description: item.description };
     assert!(tf_idf_chunk(&pick).ends_with("Pokaż lub ukryj panel (Open/Show and Close/Hide Panel)"));
     let entries = command_picks(&[pick], "", &CommandsHistory::new(DEFAULT_HISTORY_LENGTH), &mut CommandsTfIdf::default());
     assert!(matches!(&entries[0], PaletteEntry::Pick(pick) if pick.tooltip.as_deref() == Some("Pokaż lub ukryj panel")));
@@ -481,4 +486,57 @@ fn localized_focus_view_recovers_the_template_and_uses_the_view_scope() {
     assert_eq!(palette_text("other", None, "Show Testing"), "Show Testing");
     assert_eq!(palette_text("extension.focus", None, "Focus on Output View"), "Fokus na widok Output");
     assert_eq!(palette_text("other", None, "Focus on Output View"), "Focus on Output View");
+}
+
+/// commandsQuickAccess.ts `_getPicks`: the English title finds a translated command, by its words and by TF-IDF, and
+/// shows under the label with the highlights of the match (`showAlias`). The translated title still finds it.
+#[test]
+fn a_translated_command_matches_its_english_alias() {
+    let contributed = || extension(serde_json::json!({ "contributes": { "commands": [
+        { "command": "projectManager.listProjectsNewWindow", "title": { "value": "列出项目以在新窗口中打开", "original": "List Projects to Open in New Window" }, "category": { "value": "项目管理器", "original": "Project Manager" } },
+        { "command": "ext.sameCategory", "title": { "value": "停止", "original": "Stop" }, "category": "Ext" },
+        { "command": "ext.plain", "title": "Restart", "category": { "value": "项目管理器", "original": "Project Manager" } }
+    ] } }));
+    let commands = || enabled_commands(&contributed_commands(&contributed()), &std::collections::HashMap::new(), &Commands::default());
+    let picks = |filter: &str| -> Vec<(String, Option<String>, Matches, Matches)> {
+        command_picks(&commands(), filter, &CommandsHistory::new(DEFAULT_HISTORY_LENGTH), &mut CommandsTfIdf::default())
+            .into_iter()
+            .filter_map(|entry| match entry {
+                PaletteEntry::Pick(pick) => Some((pick.id, pick.detail, pick.label_highlights, pick.detail_highlights)),
+                PaletteEntry::Separator(_) => None,
+            })
+            .collect()
+    };
+    let list = || "projectManager.listProjectsNewWindow".to_owned();
+    let alias = || Some("Project Manager: List Projects to Open in New Window".to_owned());
+    {
+        let _pack = crate::nls::test_pack::set(serde_json::json!({}));
+        assert_eq!(picks("pmow"), [(list(), alias(), vec![], vec![0..1, 8..9, 34..35, 46..47])], "the words of the alias");
+        assert_eq!(picks("列出项目"), [(list(), alias(), vec![7..11], vec![])], "the label");
+        assert_eq!(picks("window listing"), [(list(), alias(), vec![], vec![])], "similar commands read the alias");
+        assert_eq!(picks("ext: stop"), [("ext.sameCategory".to_owned(), Some("Ext: Stop".to_owned()), vec![], vec![0..9])], "a plain category stays in the alias");
+        assert_eq!(commands()[2].alias, None, "a plain title has no alias");
+    }
+    assert_eq!(picks("pmow"), [(list(), None, vec![], vec![0..1, 8..9, 34..35, 46..47])], "English matches the alias and does not show it");
+}
+
+/// `localize2`: the workbench's own commands and the editor's actions keep their English title; without a pack no
+/// command has an alias.
+#[test]
+fn translated_workbench_commands_keep_their_english_alias() {
+    let context = std::collections::HashMap::from([("editorIsOpen".to_owned(), Value::Bool(true))]);
+    assert!(menu(&[]).iter().all(|item| item.alias.is_none()) && editor_action_picks(&context).iter().all(|pick| pick.alias.is_none()));
+    let _pack = crate::nls::test_pack::set(serde_json::json!({
+        "vs/platform/action/common/actionCommonCategories": { "view": "보기" },
+        "vs/workbench/services/views/browser/viewsService": { "focus view": "{0} 보기에 포커스" },
+        "vs/workbench/contrib/output/browser/output.contribution": { "output": "출력" },
+        "vs/editor/contrib/find/browser/findController": { "startFindAction": "찾기" }
+    }));
+    let menu = menu(&[]);
+    let alias = |id: &str| menu.iter().find(|item| item.id == id).unwrap().alias.as_deref();
+    assert_eq!(alias("workbench.action.togglePanel"), Some("View: Toggle Panel Visibility"), "a translated category is enough");
+    assert_eq!(palette_original("workbench.panel.output.focus", None, "Focus on Output View"), "Focus on 출력 View", "as upstream, the view's name is translated in both");
+    assert_eq!(alias("undo"), None);
+    let find = editor_action_picks(&context).into_iter().find(|pick| pick.id == "actions.find").unwrap();
+    assert_eq!((find.label.as_str(), find.alias.as_deref()), ("찾기", Some("Find")));
 }

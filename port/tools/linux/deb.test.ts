@@ -60,6 +60,14 @@ test.skipIf(skip)('the control file names the package, its version, arch and dep
 	expect(control).not.toMatch(/microsoft|visual-studio/i);
 });
 
+test.skipIf(skip)('the control file takes the product\'s maintainer and homepage', () => {
+	const product = { ...stable, nameShort: 'CFly Factory', nameLong: 'CFly Factory', applicationName: 'cfly-factory', maintainer: 'CFly Factory <factory@cfly.ai>', homepageUrl: 'https://factory.cfly.ai' };
+	const { code, control } = build(product);
+	expect(code).toBe(0);
+	expect(field(control, 'Maintainer')).toBe('CFly Factory <factory@cfly.ai>');
+	expect(field(control, 'Homepage')).toBe('https://factory.cfly.ai');
+});
+
 test.skipIf(skip)('an insider build sorts before the stable build of the same version', () => {
 	const { code, control } = build({ ...stable, version: '1.150.0-insider', release: 2, quality: 'insider' });
 	expect(code).toBe(0);

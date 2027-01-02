@@ -14,6 +14,22 @@
 	"updateUrl": "https://ide-downloads.cfly.ai/ide/rscode",
 	"downloadUrl": "https://factory.cfly.ai/docs/getting-started/installing",
 	"releaseNotesUrl": "https://docs.factory.cfly.ai/release-notes",
+	"publisherUrl": "https://factory.cfly.ai",
+	"supportUrl": "https://factory.cfly.ai/docs",
+	"homepageUrl": "https://factory.cfly.ai",
+	"releasesUrl": "https://github.com/ap-digital-services/rscode",
+	"appImageName": "CFly Factory",
+	"maintainer": "CFly Factory <factory@cfly.ai>",
+	"win32AppId": {
+		"user": {
+			"x64": "{{D872F23A-4947-440E-9D56-BFD79B41AAE4}",
+			"arm64": "{{5309A03A-BEF5-40B2-AF53-DAF529572D0D}"
+		},
+		"system": {
+			"x64": "{{401A5C95-80B9-4BBD-88CD-FF9BBB8404E8}",
+			"arm64": "{{7A9E4A45-CAFE-40C1-A661-C6CE6E469EEF}"
+		}
+	},
 	"release": 6,
 	"extensionEnabledApiProposals": {
 		"cfly.cfactory": [
@@ -444,6 +460,13 @@
 			"name": "Open VSX",
 			"type": "vscode",
 			"url": "https://open-vsx.org/vscode/gallery"
+		},
+		{
+			"id": "zed-community",
+			"name": "Zed Community",
+			"type": "zed",
+			"url": "https://github.com/zed-industries/extensions",
+			"verify": "none"
 		}
 	],
 	"portBuiltInExtensions": [

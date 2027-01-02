@@ -98,6 +98,7 @@ Traps:
 - The result callback runs on the search thread. It sends or collects; it does not touch the workbench.
 - ripgrep is the binary under `node_modules/@vscode/ripgrep-universal` of the app root. A test that searches needs the app root of a checkout with its node modules.
 - The searches report paths relative to the folder and match globs against them with `/` separators. An exclude key that starts with `/` is matched against the absolute path. `files/src/glob.rs` has no relative patterns (`IRelativePattern`): convert before calling.
+- A relative path has `/` on Windows too. Join it to its folder with `search/src/ripgrep.rs::absolute_path` when the path opens an editor. `Path::join` keeps the `/`, and the path then differs as text from the one the Explorer builds for the same file.
 
 ## Check a change
 

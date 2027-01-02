@@ -534,7 +534,7 @@ mod tests {
         workbench.update_in(cx, |workbench, window, cx| {
             let dir = std::env::temp_dir().join(format!("rscode-unattended-restart-host-{}", std::process::id()));
             let shared_storage = std::sync::Arc::new(std::sync::Mutex::new(storage::Storage::in_memory()));
-            cx.set_global(crate::AppState { args: vec!["rscode".into()], runtime: exthost::Runtime::Bun, user_data: dir.clone(), app_root: dir.clone(), builtins: Vec::new(), user_extensions_folder: dir.join("extensions"), shared_storage });
+            cx.set_global(crate::AppState { args: vec!["rscode".into()], user_data: dir.clone(), app_root: dir.clone(), builtins: Vec::new(), user_extensions_folder: dir.join("extensions"), shared_storage });
             workbench.restored_at = Some(Instant::now() - 2 * EVENTUALLY);
             workbench.settings.lock().unwrap().update_value("update.restartWhenIdle", Some(&serde_json::json!(true)), config::service::Target::User, None, &[]).unwrap();
             workbench.register_update_actions(window, cx);

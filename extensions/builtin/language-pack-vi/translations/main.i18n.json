@@ -19,6 +19,9 @@
 		"rscode/editor/comment": {
 			"blockCommentLines": "Bật/tắt chú thích khối quanh các dòng"
 		},
+		"rscode/mediaPreview": {
+			"copyImageError": "Không thể sao chép hình ảnh vào bảng tạm."
+		},
 		"rscode/update": {
 			"downloadCanceled": "Đã hủy tải xuống",
 			"downloadFailed": "Không thể tải xuống bản cập nhật: {0}",
@@ -174,6 +177,9 @@
 			"destinationUnavailable": "Không thể lưu '{0}' một cách an toàn khi đang đóng. Đích đang mở, chỉ đọc hoặc đã thay đổi. Hãy thử Lưu dưới dạng hoặc chọn một đích khác.",
 			"draftSaving": "Bản nháp này đang được lưu.",
 			"sourceActionStopped": "Lưu dưới dạng đã dừng vì không thể áp dụng một hành động nguồn cho bản nháp này một cách an toàn."
+		},
+		"rscode/workbench/workspaceEditing": {
+			"backupMoveFailed": "Không thể mở không gian làm việc '{0}'. Thư mục sao lưu '{1}' không khả dụng ({2}). Không gian làm việc hiện tại vẫn đang mở."
 		},
 		"vs/base/browser/ui/button/button": {
 			"button dropdown more actions": "Hành động khác..."
