@@ -11,3 +11,4 @@
 
 *.vsix
 /registry/out/
+/native/crates/exthost_napi/tests/fixture/*.node

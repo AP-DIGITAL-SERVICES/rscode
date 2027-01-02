@@ -85,6 +85,7 @@ mod tests {
     /// The queue hands out increasing local ids and drains in FIFO order.
     #[test]
     fn outgoing_calls_queue_and_drain() {
+        let _guard = crate::test_support::lock();
         let first = send_guest_call(
             "MainThreadCommands".into(),
             "$getCommands".into(),
@@ -108,6 +109,7 @@ mod tests {
     /// Host-call settlements queue and drain the same way.
     #[test]
     fn host_settlements_queue_and_drain() {
+        let _guard = crate::test_support::lock();
         host_call_settled(7, true, "{\"x\":1}".into());
         host_call_settled(8, false, "{\"message\":\"boom\"}".into());
         let drained = take_host_settlements();
