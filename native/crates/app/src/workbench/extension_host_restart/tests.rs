@@ -250,7 +250,7 @@ fn notebook_host_restart_keeps_the_interactive_scratchpad_after_a_failed_workspa
     std::fs::write(user_data.join("Backups").join(&id), "occupied").unwrap();
     cx.update(|_, cx| {
         let shared_storage = std::sync::Arc::new(std::sync::Mutex::new(storage::Storage::in_memory()));
-        cx.set_global(crate::AppState { args: Vec::new(), runtime: exthost::Runtime::Bun, user_data: user_data.clone(), app_root: dir.clone(), builtins: Vec::new(), user_extensions_folder: dir.join("extensions"), shared_storage });
+        cx.set_global(crate::AppState { args: Vec::new(), user_data: user_data.clone(), app_root: dir.clone(), builtins: Vec::new(), user_extensions_folder: dir.join("extensions"), shared_storage });
     });
     workbench.update_in(cx, |w, window, cx| {
         w.start_backups(&user_data, None, window, cx);

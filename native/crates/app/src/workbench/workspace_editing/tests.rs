@@ -210,7 +210,7 @@ fn adding_a_folder_enters_an_untitled_workspace_in_the_same_window(cx: &mut Test
     let (sender, messages) = std::sync::mpsc::channel();
     cx.update(|cx| {
         let shared_storage = Arc::new(Mutex::new(storage::Storage::in_memory()));
-        cx.set_global(crate::AppState { args: Vec::new(), runtime: exthost::Runtime::Bun, user_data: user_data.clone(), app_root: dir.clone(), builtins: Vec::new(), user_extensions_folder: dir.join("extensions"), shared_storage });
+        cx.set_global(crate::AppState { args: Vec::new(), user_data: user_data.clone(), app_root: dir.clone(), builtins: Vec::new(), user_extensions_folder: dir.join("extensions"), shared_storage });
     });
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), Some(workspace), Languages::new(&[]), settings.clone(), HostSync::new(sender), cx));
     workbench.update(cx, |workbench, _| workbench.workspace_storage.lock().unwrap().set("memento/sample", "kept".into()));
@@ -264,7 +264,7 @@ fn workspace_backup_move_blocked_destination_keeps_the_untitled_workspace_until_
     std::fs::write(&draft, "a").unwrap();
     cx.update(|_, cx| {
         let shared_storage = Arc::new(Mutex::new(storage::Storage::in_memory()));
-        cx.set_global(crate::AppState { args: Vec::new(), runtime: exthost::Runtime::Bun, user_data: dir.clone(), app_root: dir.clone(), builtins: Vec::new(), user_extensions_folder: dir.join("extensions"), shared_storage });
+        cx.set_global(crate::AppState { args: Vec::new(), user_data: dir.clone(), app_root: dir.clone(), builtins: Vec::new(), user_extensions_folder: dir.join("extensions"), shared_storage });
     });
     cx.executor().allow_parking();
     workbench.update_in(cx, |w, window, cx| {
@@ -389,7 +389,7 @@ fn changing_the_folders_of(name: &str, window_on: impl Fn(&Path) -> Workspace, c
     let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), user_data.join("User"), Some(workspace.clone()))));
     cx.update(|cx| {
         let shared_storage = Arc::new(Mutex::new(storage::Storage::in_memory()));
-        cx.set_global(crate::AppState { args: Vec::new(), runtime: exthost::Runtime::Bun, user_data: user_data.clone(), app_root: dir.clone(), builtins: Vec::new(), user_extensions_folder: dir.join("extensions"), shared_storage })
+        cx.set_global(crate::AppState { args: Vec::new(), user_data: user_data.clone(), app_root: dir.clone(), builtins: Vec::new(), user_extensions_folder: dir.join("extensions"), shared_storage })
     });
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), Some(workspace), Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
     cx.run_until_parked();
@@ -447,7 +447,7 @@ fn a_new_workspace_keeps_the_window_profile(cx: &mut TestAppContext) {
     std::fs::create_dir_all(dir.join("a")).unwrap();
     cx.update(|cx| {
         let shared_storage = Arc::new(Mutex::new(storage::Storage::in_memory()));
-        cx.set_global(crate::AppState { args: Vec::new(), runtime: exthost::Runtime::Bun, user_data: user_data.clone(), app_root: dir.clone(), builtins: Vec::new(), user_extensions_folder: dir.join("extensions"), shared_storage });
+        cx.set_global(crate::AppState { args: Vec::new(), user_data: user_data.clone(), app_root: dir.clone(), builtins: Vec::new(), user_extensions_folder: dir.join("extensions"), shared_storage });
     });
     let mut request = crate::WindowRequest::default();
     request.profile.name = Some("Work".into());
@@ -1009,7 +1009,6 @@ fn entering_an_untrusted_workspace_shows_the_workspace_trust_prompt(cx: &mut Tes
     cx.update(|cx| {
         cx.set_global(crate::AppState {
             args: Vec::new(),
-            runtime: exthost::Runtime::Bun,
             user_data: user_data.clone(),
             app_root: dir.clone(),
             builtins: Vec::new(),

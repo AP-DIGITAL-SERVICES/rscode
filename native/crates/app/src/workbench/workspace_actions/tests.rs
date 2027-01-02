@@ -175,7 +175,7 @@ fn open_folder_of_an_untitled_workspace_opens_its_file(cx: &mut TestAppContext) 
     std::fs::write(&file, json!({ "folders": [{ "path": dir.join("project").to_string_lossy() }] }).to_string()).unwrap();
     cx.update(|_, cx| {
         let shared_storage = std::sync::Arc::new(std::sync::Mutex::new(storage::Storage::in_memory()));
-        cx.set_global(crate::AppState { args: Vec::new(), runtime: exthost::Runtime::Bun, user_data: user_data.clone(), app_root: dir.clone(), builtins: Vec::new(), user_extensions_folder: dir.join("extensions"), shared_storage });
+        cx.set_global(crate::AppState { args: Vec::new(), user_data: user_data.clone(), app_root: dir.clone(), builtins: Vec::new(), user_extensions_folder: dir.join("extensions"), shared_storage });
     });
     run(&workbench, cx, "vscode.openFolder", vec![json!({ "scheme": "untitled", "authority": "", "path": "1234" }), json!(true)]).unwrap();
     assert_eq!(window_folders(cx), [None, Some(file)]);

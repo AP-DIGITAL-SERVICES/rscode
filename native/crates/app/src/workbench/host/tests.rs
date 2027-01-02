@@ -32,7 +32,7 @@ fn empty_window(cx: &mut TestAppContext) -> (gpui::Entity<Workbench>, gpui::AnyW
     // Closing the last window saves the windows state on Linux and Windows (lifecycle.rs `save_windows_state`), which reads AppState.
     cx.update(|cx| {
         let shared_storage = Arc::new(Mutex::new(storage::Storage::in_memory()));
-        cx.set_global(crate::AppState { args: Vec::new(), runtime: exthost::Runtime::Bun, user_data: user_data.clone(), app_root: app_root.clone(), builtins: Vec::new(), user_extensions_folder: user_data.join("extensions"), shared_storage });
+        cx.set_global(crate::AppState { args: Vec::new(), user_data: user_data.clone(), app_root: app_root.clone(), builtins: Vec::new(), user_extensions_folder: user_data.join("extensions"), shared_storage });
     });
     let (workbench, vcx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root, None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
     vcx.run_until_parked();

@@ -264,16 +264,6 @@ fn run(main_log: &mut Option<PathBuf>) -> anyhow::Result<()> {
     zed_extensions::set_cache_directory(user_data.join("CachedData/zed-extensions"));
     treesitter::set_module_cache_directory(user_data.join("CachedData/tree-sitter"));
     log_panics_to(main_log_path(&user_data));
-    // The extension host runtime of every window (design §9.3): `--ext-host-runtime` beats
-    // `RSCODE_EXTHOST_RUNTIME` beats the `rscode.extensionHost.runtime` setting; the default is Bun (FR-023).
-    // `--node` stays as the first flag of the triple's kind. Each window's Window log names the choice (NFR-008).
-    let runtime = {
-        let flag = flag_value("--ext-host-runtime").or_else(|| args.iter().any(|arg| arg == "--node").then(|| "node".to_owned()));
-        let env = std::env::var("RSCODE_EXTHOST_RUNTIME").ok().filter(|value| !value.is_empty());
-        let user_settings = Settings::load(Registry::with_extensions(&[]), user_data.join("User"), None);
-        let setting = user_settings.get_value(Some("rscode.extensionHost.runtime"), &Overrides::default()).and_then(|value| value.as_str().map(str::to_owned));
-        Runtime::select(flag.as_deref(), env.as_deref(), setting.as_deref())?
-    };
     if args.iter().any(|arg| arg == "--version" || arg == "-v") {
         println!("{}", cli::version_message());
         return Ok(());
@@ -356,7 +346,7 @@ fn run(main_log: &mut Option<PathBuf>) -> anyhow::Result<()> {
     let restores = !(development.is_some() || cli_profile.is_forced() || screenshot.is_some() || export_default_keybindings.is_some() || open_url.is_some());
     // Read once: a change of argv.json needs a restart, as upstream.
     let window_args = [args.as_slice(), &exthost::proposed_api::argv_json_arguments(&output::log_levels::argv_file(&home))].concat();
-    let app = AppState { args: window_args, runtime, user_data, app_root, builtins, user_extensions_folder: extensions_folder, shared_storage };
+    let app = AppState { args: window_args, user_data, app_root, builtins, user_extensions_folder: extensions_folder, shared_storage };
     let mut startup: Vec<_> = startup_requests(command_line, WindowRequest { development, host_debug: ExtensionHostDebug::from_args(&args), open_url, screenshot, screenshot_keys, screenshot_input, export_default_keybindings, profile: cli_profile, ..WindowRequest::default() }).collect();
     #[cfg(target_os = "macos")]
     touch_bar::ignore_stale_finder_observations();
@@ -455,7 +445,6 @@ fn run(main_log: &mut Option<PathBuf>) -> anyhow::Result<()> {
 /// application storage.
 pub(crate) struct AppState {
     args: Vec<String>,
-    runtime: Runtime,
     pub user_data: PathBuf,
     app_root: PathBuf,
     builtins: Vec<ScannedExtension>,
@@ -563,6 +552,8 @@ pub(crate) struct CliProfile {
     pub disabled_extensions: Vec<String>,
     /// `--disable-workspace-trust` of the command line that opens the window.
     pub disable_workspace_trust: bool,
+    /// `--ext-host-runtime`, with `--node` as its fallback, of the command line that opens the window.
+    pub runtime_flag: Option<String>,
 }
 
 impl CliProfile {
@@ -574,12 +565,21 @@ impl CliProfile {
         let disable_extensions = parsed.flag("disable-extensions");
         let disabled_extensions = parsed.strings("disable-extension").into_iter().map(str::to_owned).collect();
         let disable_workspace_trust = parsed.flag("disable-workspace-trust");
-        CliProfile { name, temp: args.iter().any(|arg| arg == "--profile-temp"), session_arguments, launched_from_cli, disable_extensions, disabled_extensions, disable_workspace_trust }
+        let runtime_flag = parsed.string("ext-host-runtime").map(str::to_owned).or_else(|| parsed.flag("node").then(|| "node".to_owned()));
+        CliProfile { name, temp: args.iter().any(|arg| arg == "--profile-temp"), session_arguments, launched_from_cli, disable_extensions, disabled_extensions, disable_workspace_trust, runtime_flag }
     }
 
     pub fn is_forced(&self) -> bool {
         self.name.is_some() || self.temp
     }
+}
+
+/// The window's flag, then the initial process's, the environment and its final settings; the default is Bun.
+fn resolve_window_runtime(initial_args: &[String], profile: &CliProfile, env: Option<&str>, settings: &Settings) -> anyhow::Result<Runtime> {
+    let initial = CliProfile::from_args(initial_args, false);
+    let flag = profile.runtime_flag.as_deref().or(initial.runtime_flag.as_deref());
+    let setting = settings.get_value(Some("rscode.extensionHost.runtime"), &Overrides::default()).and_then(|value| value.as_str().map(str::to_owned));
+    Runtime::select(flag, env, setting.as_deref())
 }
 
 /// extensionEnablementService.ts `_isDisabledInEnv` reads `environmentService.disableExtensions` of the window, which
@@ -603,6 +603,92 @@ fn the_disable_flags_come_from_the_window_s_own_command_line() {
     );
     // A later flag-less window does not inherit the first launch's flags: its own command line is what it reads.
     assert_eq!(of(&["code"]), (false, Vec::new(), false));
+}
+
+#[test]
+fn the_runtime_flag_accepts_equals_syntax_and_the_last_value() {
+    let flag = |args: &[&str]| {
+        let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+        CliProfile::from_args(&args, false).runtime_flag
+    };
+    assert_eq!(flag(&["rscode", "--ext-host-runtime=rust"]), Some("rust".to_owned()));
+    assert_eq!(flag(&["rscode", "--ext-host-runtime", "bun", "--ext-host-runtime=node", "/work"]), Some("node".to_owned()));
+}
+
+#[test]
+fn the_runtime_flag_uses_node_only_as_a_fallback() {
+    let flag = |args: &[&str]| {
+        let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+        CliProfile::from_args(&args, false).runtime_flag
+    };
+    assert_eq!(flag(&["rscode", "--node", "/work"]), Some("node".to_owned()));
+    assert_eq!(flag(&["rscode", "--node", "--ext-host-runtime=rust"]), Some("rust".to_owned()));
+    assert_eq!(flag(&["rscode", "/work"]), None);
+}
+
+#[test]
+fn the_runtime_flag_prefers_window_then_initial_process_then_environment_then_setting() {
+    let args = |args: &[&str]| args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<String>>();
+    let root = std::env::temp_dir().join(format!("rscode-runtime-precedence-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("User")).unwrap();
+    std::fs::write(root.join("User/settings.json"), r#"{ "rscode.extensionHost.runtime": "rust" }"#).unwrap();
+    let settings = Settings::load(Registry::with_extensions(&[]), root.join("User"), None);
+    let initial_args = args(&["rscode"]);
+    let no_window = CliProfile::default();
+    assert_eq!(resolve_window_runtime(&initial_args, &no_window, None, &settings).unwrap(), Runtime::Rust, "the final setting applies");
+    assert_eq!(resolve_window_runtime(&initial_args, &no_window, Some("node"), &settings).unwrap(), Runtime::Node, "the environment beats the setting");
+
+    let initial_args = args(&["rscode", "--ext-host-runtime=bun"]);
+    assert_eq!(resolve_window_runtime(&initial_args, &no_window, Some("node"), &settings).unwrap(), Runtime::Bun, "the initial process flag beats the environment");
+    let window = CliProfile::from_args(&args(&["rscode", "--node"]), false);
+    assert_eq!(resolve_window_runtime(&initial_args, &window, Some("bun"), &settings).unwrap(), Runtime::Node, "the window flag beats the initial process flag");
+
+    let defaults = Settings::load(Registry::with_extensions(&[]), root.join("missing/User"), None);
+    assert_eq!(resolve_window_runtime(&args(&["rscode"]), &no_window, None, &defaults).unwrap(), Runtime::Bun);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn the_runtime_flag_rejects_each_selected_invalid_value() {
+    let args = |args: &[&str]| args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<String>>();
+    let settings = Settings::load(Registry::with_extensions(&[]), PathBuf::from("/nonexistent/User"), None);
+    let initial_args = args(&["rscode", "--ext-host-runtime=node"]);
+    let window = CliProfile::from_args(&args(&["rscode", "--ext-host-runtime=quickjs"]), false);
+    let error = resolve_window_runtime(&initial_args, &window, Some("invalid"), &settings).unwrap_err().to_string();
+    assert!(error.contains("--ext-host-runtime") && error.contains("quickjs"), "{error}");
+
+    let initial_args = args(&["rscode", "--ext-host-runtime=quickjs"]);
+    let error = resolve_window_runtime(&initial_args, &CliProfile::default(), Some("node"), &settings).unwrap_err().to_string();
+    assert!(error.contains("--ext-host-runtime") && error.contains("quickjs"), "{error}");
+    let error = resolve_window_runtime(&args(&["rscode"]), &CliProfile::default(), Some("quickjs"), &settings).unwrap_err().to_string();
+    assert!(error.contains("RSCODE_EXTHOST_RUNTIME") && error.contains("quickjs"), "{error}");
+
+    let root = std::env::temp_dir().join(format!("rscode-runtime-invalid-setting-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("User")).unwrap();
+    std::fs::write(root.join("User/settings.json"), r#"{ "rscode.extensionHost.runtime": "quickjs" }"#).unwrap();
+    let settings = Settings::load(Registry::with_extensions(&[]), root.join("User"), None);
+    let error = resolve_window_runtime(&args(&["rscode"]), &CliProfile::default(), None, &settings).unwrap_err().to_string();
+    assert!(error.contains("rscode.extensionHost.runtime") && error.contains("quickjs"), "{error}");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn the_runtime_flag_uses_each_windows_workspace_settings() {
+    let root = std::env::temp_dir().join(format!("rscode-runtime-workspace-settings-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let workspace = root.join("workspace");
+    std::fs::create_dir_all(root.join("User")).unwrap();
+    std::fs::create_dir_all(workspace.join(".vscode")).unwrap();
+    std::fs::write(root.join("User/settings.json"), r#"{ "rscode.extensionHost.runtime": "node" }"#).unwrap();
+    std::fs::write(workspace.join(".vscode/settings.json"), r#"{ "rscode.extensionHost.runtime": "rust" }"#).unwrap();
+    let user = Settings::load(Registry::with_extensions(&[]), root.join("User"), None);
+    let workspace = Settings::load(Registry::with_extensions(&[]), root.join("User"), Some(Workspace::folder(workspace)));
+    let args = vec!["rscode".to_owned()];
+    assert_eq!(resolve_window_runtime(&args, &CliProfile::default(), None, &user).unwrap(), Runtime::Node);
+    assert_eq!(resolve_window_runtime(&args, &CliProfile::default(), None, &workspace).unwrap(), Runtime::Rust);
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 /// windows.ts `defaultBrowserWindowOptions`: use the product's short name to opt into macOS window tabs.
@@ -790,7 +876,7 @@ struct PreparedWindow {
 fn prepare_window(request: WindowRequest, cx: &mut App) -> anyhow::Result<(PreparedWindow, Option<windows_state::UiState>)> {
     let WindowRequest { workspace, files, development, host_debug, open_url, screenshot, screenshot_keys, screenshot_input, export_default_keybindings, backup_folder, ui, profile: cli_profile, no_recent_entry, native_title_bar } = request;
     let app = cx.global::<AppState>();
-    let (args, runtime, user_data, app_root, builtins, shared_storage) = (app.args.clone(), app.runtime, app.user_data.clone(), app.app_root.clone(), app.builtins.clone(), app.shared_storage.clone());
+    let (args, user_data, app_root, builtins, shared_storage) = (app.args.clone(), app.user_data.clone(), app.app_root.clone(), app.builtins.clone(), app.shared_storage.clone());
     let flag_value = |flag: &str| args.iter().position(|arg| arg == flag).and_then(|i| args.get(i + 1)).cloned();
     let user_extensions_folder = app.user_extensions_folder.clone();
     let (profile, default_profile, profiles_home) = cx.update_global(|service: &mut user_data_profile::UserDataProfilesService, _| {
@@ -903,6 +989,8 @@ fn prepare_window(request: WindowRequest, cx: &mut App) -> anyhow::Result<(Prepa
             settings = load_settings(&extensions);
         }
     }
+    let env = std::env::var("RSCODE_EXTHOST_RUNTIME").ok().filter(|value| !value.is_empty());
+    let runtime = resolve_window_runtime(&args, &cli_profile, env.as_deref(), &settings)?;
     let theme = match flag_value("--theme") {
         Some(theme_id) => load_theme(&extensions, &theme_id)?,
         None => settings_theme(&extensions, &settings, cx)?,

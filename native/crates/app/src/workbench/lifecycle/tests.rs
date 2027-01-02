@@ -192,7 +192,7 @@ fn quit_the_only_window((workbench, cx, dir): (gpui::Entity<Workbench>, &mut Vis
 fn use_app_state(dir: &Path, cx: &mut VisualTestContext) {
     std::fs::create_dir_all(dir.join("User/globalStorage")).unwrap();
     let shared_storage = Arc::new(Mutex::new(storage::Storage::in_memory()));
-    let app_state = crate::AppState { args: Vec::new(), runtime: exthost::Runtime::Bun, user_data: dir.to_path_buf(), app_root: dir.to_path_buf(), builtins: Vec::new(), user_extensions_folder: dir.join("extensions"), shared_storage };
+    let app_state = crate::AppState { args: Vec::new(), user_data: dir.to_path_buf(), app_root: dir.to_path_buf(), builtins: Vec::new(), user_extensions_folder: dir.join("extensions"), shared_storage };
     cx.update(|_, cx| cx.set_global(app_state));
 }
 

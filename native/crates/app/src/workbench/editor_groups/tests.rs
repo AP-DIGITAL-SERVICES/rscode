@@ -988,7 +988,7 @@ fn folders_dropped_from_outside_enter_an_untitled_workspace(cx: &mut TestAppCont
     let user_data = dir.join("user-data");
     cx.update(|_, cx| {
         let shared_storage = std::sync::Arc::new(std::sync::Mutex::new(storage::Storage::in_memory()));
-        cx.set_global(crate::AppState { args: Vec::new(), runtime: exthost::Runtime::Bun, user_data: user_data.clone(), app_root: dir.clone(), builtins: Vec::new(), user_extensions_folder: dir.join("extensions"), shared_storage });
+        cx.set_global(crate::AppState { args: Vec::new(), user_data: user_data.clone(), app_root: dir.clone(), builtins: Vec::new(), user_extensions_folder: dir.join("extensions"), shared_storage });
     });
     let target = workbench.update(cx, |workbench, _| workbench.editor_group_id());
     workbench.update_in(cx, |workbench, window, cx| workbench.drop_external_paths(folders.to_vec(), target, window, cx));
